@@ -126,7 +126,7 @@ describe('useContractCall', () => {
         sender: 'z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f',
         targetContract: CONTRACT_ID,
         payload: selectorHex('get'),
-        plasmaLimit: 1000000,
+        plasmaLimit: 10000000,
       })
       expect(c.details.value?.returnValue).toEqual({ total: 9n })
       expect(c.details.value?.method).toBe('get')

@@ -18,7 +18,7 @@ const ANONYMOUS_SENDER = 'z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f'
 /** Margin added to a simulated gas figure when suggesting a limit. */
 const GAS_MARGIN = 1.25
 
-export const DEFAULT_PLASMA_LIMIT = '1000000'
+export const DEFAULT_PLASMA_LIMIT = '10000000'
 
 export interface CallContext {
   domainId: Ref<number>
