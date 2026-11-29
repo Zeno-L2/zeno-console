@@ -16,7 +16,10 @@ const OUTBOX_ID = proof0.outboxId as string
 const batch0 = result<Record<string, any>>('outbox getBatch') // eslint-disable-line @typescript-eslint/no-explicit-any
 
 /** The Settlement entry for batch 0, built from the `outbox getBatch` result. */
-const settlementEntry = (outboxRoot = batch0.outboxRoot as string) => ({ outboxRoot: Hash.parse(outboxRoot) })
+const settlementEntry = (outboxRoot = batch0.outboxRoot as string) => ({
+  outboxRoot: Hash.parse(outboxRoot),
+  isFinalized: true,
+})
 
 /** The roots Settlement holds, as the gateway client reads them. */
 const roots = async (_domain: number, batchId: number) => (batchId === 0 ? ({ ...settlementEntry(), ...rootsOf(batch0) } as never) : null)
@@ -30,7 +33,10 @@ const rootsOf = (b: Record<string, any>) => ({ // eslint-disable-line @typescrip
   isFinalized: false,
 })
 
-function serve(extra: RecordedCall[] = [], entry: { outboxRoot: Hash } | null = settlementEntry()) {
+function serve(
+  extra: RecordedCall[] = [],
+  entry: Awaited<ReturnType<WithdrawalReads['getBatch']>> = settlementEntry()
+) {
   useRecordedGateway(extra, roots)
   const getBatch = vi.fn(async () => entry)
   const reads: WithdrawalReads = {

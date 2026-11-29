@@ -8,6 +8,18 @@ describe('verificationState', () => {
     expect(verificationState({ verified: true, check: full })).toBe('verified')
   })
 
+  it('shows partial verification when the Settlement root was unchecked', () => {
+    expect(verificationState({ verified: true, check: { ...full, rootChecked: false } })).toBe(
+      'partial'
+    )
+  })
+
+  it('shows partial verification when returned proofs have unchecked paths', () => {
+    expect(verificationState({ verified: true, check: { ...full, pathsChecked: false } })).toBe(
+      'partial'
+    )
+  })
+
   it('is pending for a result the gateway did not verify', () => {
     expect(verificationState({ verified: false })).toBe('pending')
   })
@@ -31,7 +43,9 @@ describe('verificationNote', () => {
   })
 
   it('warns when the Settlement root was not compared', () => {
-    expect(verificationNote({ verified: true, check: { ...full, rootChecked: false } })).toMatch(/not compared with Settlement/)
+    expect(verificationNote({ verified: true, check: { ...full, rootChecked: false } })).toMatch(
+      /not fully verified against Settlement/
+    )
   })
 
   it('warns when proofs were checked but paths were not', () => {

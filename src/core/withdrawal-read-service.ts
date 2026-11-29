@@ -1,5 +1,5 @@
 import { Hash, settlement } from 'znn-typescript-sdk'
-import type { SettlementPauseInfo } from 'znn-typescript-sdk'
+import type { SettlementBatch, SettlementPauseInfo } from 'znn-typescript-sdk'
 import type { GatewayClient, OutboxItem, OutboxProofResult } from 'zeno-client'
 import { GatewayService } from './gateway-service'
 import { SettlementService } from './settlement-service'
@@ -9,8 +9,8 @@ const fromHex = (hex: string): Uint8Array => Uint8Array.from(Buffer.from(hex, 'h
 /**
  * Where one withdrawal stands:
  *
- * - `pending`: its batch is not accepted on L1 yet.
- * - `relayable`: the batch is accepted and Settlement has not registered the message.
+ * - `pending`: its batch has yet to finalize on Settlement.
+ * - `relayable`: the batch is finalized and Settlement has not registered the message.
  * - `queued`: Settlement registered it and holds it in the release queue.
  * - `released`: registered and no longer queued.
  */
@@ -36,8 +36,11 @@ export interface WithdrawalReads {
   isOutboxProcessed(outboxId: Hash): Promise<boolean>
   getReleaseQueue(domainId: number, pageIndex: number, pageSize: number): Promise<{ list: { outboxId: Hash }[] }>
   getPauseState(): Promise<SettlementPauseInfo>
-  /** The batch entry Settlement holds, for the outbox root. */
-  getBatch(domainId: number, batchId: number): Promise<{ outboxRoot: Hash } | null>
+  /** The batch outbox root and finality reported by Settlement. */
+  getBatch(
+    domainId: number,
+    batchId: number
+  ): Promise<Pick<SettlementBatch, 'outboxRoot' | 'isFinalized'> | null>
 }
 
 /** Raised when an outbox inclusion proof fails a check. */
@@ -132,15 +135,22 @@ export class WithdrawalReadService {
   async statesOf(domainId: number, items: OutboxItem[]): Promise<Map<string, WithdrawalState>> {
     const withdrawals = items.filter((i) => i.kind === 'L1_WITHDRAWAL')
     const states = new Map<string, WithdrawalState>()
-    const verified = withdrawals.filter((i) => i.verified)
-    for (const item of withdrawals) {
-      if (!item.verified) states.set(item.outboxId, 'pending')
-    }
-    if (verified.length === 0) return states
+    for (const item of withdrawals) states.set(item.outboxId, 'pending')
+    const verified = withdrawals.filter((item) => item.verified === true)
+    const batchIds = new Set(verified.map((item) => item.batchId))
+    const finality = new Map(
+      await Promise.all(
+        [...batchIds].map(
+          async (id) => [id, (await this.deps.reads.getBatch(domainId, id))?.isFinalized === true] as const
+        )
+      )
+    )
+    const eligible = verified.filter((item) => finality.get(item.batchId))
+    if (eligible.length === 0) return states
 
     const queued = await this.queuedIds(domainId)
     await Promise.all(
-      verified.map(async (item) => {
+      eligible.map(async (item) => {
         const processed = await this.deps.reads.isOutboxProcessed(Hash.parse(item.outboxId))
         states.set(item.outboxId, !processed ? 'relayable' : queued.has(item.outboxId) ? 'queued' : 'released')
       })

@@ -15,6 +15,15 @@ describe('VerificationBadge', () => {
     expect(w.find('[data-slot="verification-badge"]').attributes('data-state')).toBe('verified')
   })
 
+  it('shows Partially verified when some verification checks are incomplete', () => {
+    const w = render({
+      verified: true,
+      check: { proofs: 1, rootChecked: true, pathsChecked: false },
+    })
+    expect(w.text()).toBe('Partially verified')
+    expect(w.find('[data-slot="verification-badge"]').attributes('data-state')).toBe('partial')
+  })
+
   it('shows Pending for a result built by the executor', () => {
     const w = render({ verified: false })
     expect(w.text()).toBe('Pending')

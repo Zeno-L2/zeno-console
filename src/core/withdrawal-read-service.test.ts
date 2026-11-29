@@ -16,6 +16,7 @@ interface Rig {
     pause: { global: { relayPaused: boolean } | null; domains: { domainId: number; relayPaused: boolean }[] }
     proof: Record<string, unknown>
     batchRoot: string | null
+    batchFinalized: boolean
     queueReads: number
     processedReads: number
     batchReads: number
@@ -32,6 +33,7 @@ function rig(): Rig {
     pause: { global: null, domains: [] },
     proof: result('outbox getOutboxProof 0'),
     batchRoot: result<{ outboxRoot: string }>('outbox getOutboxProof 0').outboxRoot,
+    batchFinalized: true,
     queueReads: 0,
     processedReads: 0,
     batchReads: 0,
@@ -64,7 +66,9 @@ function rig(): Rig {
       getPauseState: async () => state.pause as never,
       getBatch: async () => {
         state.batchReads++
-        return state.batchRoot ? { outboxRoot: Hash.parse(state.batchRoot) } : null
+        return state.batchRoot
+          ? { outboxRoot: Hash.parse(state.batchRoot), isFinalized: state.batchFinalized }
+          : null
       },
     },
   })
@@ -190,6 +194,19 @@ describe('WithdrawalReadService.statesOf', () => {
     expect(states.get('01'.repeat(32))).toBe('pending')
     expect(r.state.processedReads).toBe(0)
     expect(r.state.queueReads).toBe(0)
+  })
+
+  it('keeps accepted withdrawals pending until their batch finalizes', async () => {
+    const r = rig()
+    const id = '01'.repeat(32)
+    const entries = [item(id)] as never
+    r.state.batchFinalized = false
+    expect((await r.service.statesOf(1, entries)).get(id)).toBe('pending')
+    expect(r.state.queueReads).toBe(0)
+
+    r.state.batchFinalized = true
+    expect((await r.service.statesOf(1, entries)).get(id)).toBe('relayable')
+    expect(r.state.batchReads).toBe(2)
   })
 
   it('gives other kinds no entry', async () => {

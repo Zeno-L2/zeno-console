@@ -169,7 +169,7 @@ describe('ContractDetail', () => {
       wrapper.unmount()
     })
 
-    it('shows no Native address row for another runtimeKind whose chainInfo sets no nativeAddresses', async () => {
+    it('shows partial verification and no Native address row for an unknown runtime', async () => {
       useRecordedGateway([
         altered('chainInfo', (r) => {
           r.runtimeKind = 'OTHER'
@@ -177,7 +177,7 @@ describe('ContractDetail', () => {
         }),
       ])
       const { wrapper } = await render()
-      expect(state(wrapper)).toBe('verified')
+      expect(state(wrapper)).toBe('partial')
       expect(wrapper.text()).toContain('IMMUTABLE')
       expect(wrapper.text()).not.toContain('Native address')
       wrapper.unmount()
@@ -452,11 +452,23 @@ describe('ContractDetail', () => {
   })
 
   describe('contract route', () => {
-    /** Every recorded call for domain 1, repeated for the given domain. */
-    const onDomain = (domainId: number) =>
-      calls
-        .filter((c) => c.params[0] === 1)
-        .map((c) => ({ ...c, params: [domainId, ...c.params.slice(1)] }))
+    /** Replays the same contract data for a second domain with its own accepted head. */
+    const serveDomain = (domainId: number) => {
+      const extra = calls
+        .filter((call) => call.params[0] === 1)
+        .map((call) => {
+          const result = call.response.result
+          return {
+            ...call,
+            params: [domainId, ...call.params.slice(1)],
+            response:
+              result && typeof result === 'object' && 'domainId' in result
+                ? { ...call.response, result: { ...result, domainId } }
+                : call.response,
+          }
+        })
+      useRecordedGateway(extra, undefined, undefined, [1, domainId])
+    }
 
     it('opens Call for #call without a wallet', async () => {
       useRecordedGateway()
@@ -466,7 +478,7 @@ describe('ContractDetail', () => {
     })
 
     it('simulates a Call preview in the route domain while Settings holds another', async () => {
-      useRecordedGateway(onDomain(2))
+      serveDomain(2)
       const simulate = vi.fn(async () => {
         throw new Error('stop here')
       })
@@ -482,7 +494,7 @@ describe('ContractDetail', () => {
     })
 
     it('empties the Call form when the route moves to another domain', async () => {
-      useRecordedGateway(onDomain(2))
+      serveDomain(2)
       const { wrapper, router } = await render(`/contracts/1/${CONTRACT_ID}#call`)
       await wrapper.find('#raw-payload').setValue('aabb')
       await router.push(`/contracts/2/${CONTRACT_ID}#call`)

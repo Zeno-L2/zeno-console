@@ -20,7 +20,9 @@ export class GatewayService {
   private clientNode: string | null = null
 
   constructor(
-    private readonly settlement: Pick<SettlementService, 'getBatch' | 'getAccountBlock'> = SettlementService.getInstance(),
+    private readonly settlement: Pick<
+      SettlementService, 'getBatch' | 'getBatchHead' | 'getAccountBlock'
+    > = SettlementService.getInstance(),
     private readonly nodeUrl: () => string = () => ZenonService.getInstance().getNodeUrl()
   ) {}
 
@@ -50,13 +52,24 @@ export class GatewayService {
     if (!this.pending) {
       this.clientNode = node
       const connecting = GatewayClient.connect(this.url, {
-        batches: async (domainId, batchId) => {
-          try {
-            return await this.settlement.getBatch(domainId, batchId)
-          } catch (error) {
-            throw new NodeReadError(error)
+        batches: Object.assign(
+          async (domainId: number, batchId: number) => {
+            try {
+              return await this.settlement.getBatch(domainId, batchId)
+            } catch (error) {
+              throw new NodeReadError(error)
+            }
+          },
+          {
+            head: async (domainId: number, tag: 'latest' | 'finalized') => {
+              try {
+                return await this.settlement.getBatchHead(domainId, tag)
+              } catch (error) {
+                throw new NodeReadError(error)
+              }
+            },
           }
-        },
+        ),
         // The same node as `batches`. A missing send throws a typed error, so the
         // receipt check waits for a lagging node instead of failing the read.
         sends: async (hash) => {

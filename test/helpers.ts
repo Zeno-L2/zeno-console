@@ -18,10 +18,21 @@ export const gatewayService = new GatewayService({ getBatch: async () => null } 
 export function useRecordedGateway(
   extra: RecordedCall[] = [],
   roots: typeof settlementBatches = settlementBatches,
-  sends: SendSource = recordedSends
+  sends: SendSource = recordedSends,
+  settledDomains: readonly number[] = [1]
 ) {
   const { client, requests } = replayClient(extra)
-  vi.spyOn(gatewayService, 'client').mockResolvedValue(new GatewayClient(client, { batches: roots, sends }))
+  const batches = Object.assign(
+    (domainId: number, batchId: number) => roots(domainId, batchId),
+    // The L1 model for this recording has accepted batch 3 and no finalized batch.
+    {
+      head: async (domainId: number, tag: 'latest' | 'finalized') =>
+        settledDomains.includes(domainId) && tag === 'latest' ? 3 : null,
+    }
+  )
+  vi.spyOn(gatewayService, 'client').mockResolvedValue(
+    new GatewayClient(client, { batches, sends })
+  )
   vi.spyOn(GatewayService, 'getInstance').mockReturnValue(gatewayService)
   return requests
 }
