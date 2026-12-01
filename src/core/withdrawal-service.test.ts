@@ -156,8 +156,28 @@ describe('WithdrawalService relay', () => {
 
   it('sends the relay through the wallet', async () => {
     const r = rig()
+    r.state.pause.domains = [{ domainId: 2, relayPaused: true }]
     expect(await r.service.relay(1, ID0)).toBe('cd'.repeat(32))
     expect(r.sent).toHaveLength(1)
+  })
+
+  it('checks the current relay pause before asking the wallet', async () => {
+    const r = rig()
+    for (const pause of [
+      { global: { relayPaused: true }, domains: [] },
+      { global: null, domains: [{ domainId: 1, relayPaused: true }] },
+    ]) {
+      r.state.pause = pause
+      await expect(r.service.relay(1, ID0)).rejects.toThrow(/paused relays/)
+    }
+    expect(r.sent).toHaveLength(0)
+  })
+
+  it('refuses a withdrawal already registered by Settlement', async () => {
+    const r = rig()
+    r.state.processed.add(ID0)
+    await expect(r.service.relay(1, ID0)).rejects.toThrow(/already registered/)
+    expect(r.sent).toHaveLength(0)
   })
 
   it('refuses before any send when the proof does not rebuild the named root', async () => {
@@ -212,5 +232,12 @@ describe('WithdrawalService.release', () => {
     const r = rig()
     await r.service.release(1)
     expect(Buffer.from(r.sent[0].data).toString('hex').startsWith(sighash('ReleaseWithdrawals'))).toBe(true)
+  })
+
+  it('checks the current pause before asking the wallet to release', async () => {
+    const r = rig()
+    r.state.pause.domains = [{ domainId: 1, relayPaused: true }]
+    await expect(r.service.release(1)).rejects.toThrow(/paused relays/)
+    expect(r.sent).toHaveLength(0)
   })
 })

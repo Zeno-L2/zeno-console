@@ -16,7 +16,7 @@ export interface WithdrawalDeps {
   wallet: Pick<WalletProviderService, 'send'>
 }
 
-/** Raised when a relay is refused before any send. */
+/** Raised when a withdrawal action is refused before any send. */
 export class RelayRefusedError extends Error {
   constructor(message: string) {
     super(message)
@@ -88,6 +88,11 @@ export class WithdrawalService {
       throw error
     }
 
+    await this.requireRelayUnpaused(domainId)
+    if (await this.deps.reads.isOutboxProcessed(proofId)) {
+      throw new RelayRefusedError('Settlement has already registered this withdrawal.')
+    }
+
     return {
       template: this.deps.writer.relayMessage(domainId, batchId, message, inclusionProof),
       batchId,
@@ -102,7 +107,14 @@ export class WithdrawalService {
 
   /** The permissionless crank that pays out the withdrawals whose delay has passed. */
   async release(domainId: number): Promise<string> {
+    await this.requireRelayUnpaused(domainId)
     return hashOf(await this.deps.wallet.send(this.deps.writer.releaseWithdrawals(domainId)))
+  }
+
+  private async requireRelayUnpaused(domainId: number): Promise<void> {
+    if (await this.reader.relayPaused(domainId)) {
+      throw new RelayRefusedError('Settlement has paused relays and releases for this domain.')
+    }
   }
 }
 
