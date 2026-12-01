@@ -41,7 +41,7 @@ function serve(
   const getBatch = vi.fn(async () => entry)
   const reads: WithdrawalReads = {
     isOutboxProcessed: async () => false,
-    getReleaseQueue: async () => ({ list: [] }),
+    getReleaseQueue: async () => ({ head: 0, tail: 0, count: 0, list: [] }),
     getPauseState: async () => ({ global: null, domains: [] }) as never,
     getBatch,
   }

@@ -97,6 +97,15 @@ describe('Withdrawals page', () => {
     expect(w.find('tr[data-state="queued"] button').exists()).toBe(false)
   })
 
+  it('shows an unconfirmed release status for a registered withdrawal', async () => {
+    await connectWallet()
+    fake([row('05', 'registered')])
+    const w = await render()
+    const entry = w.get('tr[data-state="registered"]')
+    expect(entry.text()).toContain('Registered, release unconfirmed')
+    expect(entry.find('button').exists()).toBe(false)
+  })
+
   it('relays the chosen withdrawal and shows the sent hash', async () => {
     await connectWallet()
     const relays = fake(rows)

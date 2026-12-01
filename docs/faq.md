@@ -133,7 +133,11 @@ A withdrawal a contract registers is paid out in three stages, and the Withdrawa
 
 The executor also relays the withdrawals of a final batch on its own, so a withdrawal can already be queued when you open the page.
 
-The page shows each withdrawal as "Ready to relay", "Queued for release" or "Released". Settlement rejects relays and releases while the administrator has paused relaying, and the page shows "Relaying is paused". The console rereads the pause state before either wallet request and checks the registration status before relaying.
+The page shows each withdrawal as "Ready to relay", "Queued for release" or "Released".
+It shows "Registered, release unconfirmed" when the release queue changes during the read
+or the available pages leave that withdrawal unresolved. Settlement rejects relays and releases
+while the administrator has paused relaying, and the page shows "Relaying is paused".
+The console rereads the pause state before either wallet request and checks the registration status before relaying.
 
 ### What does "Test before deploy" do?
 

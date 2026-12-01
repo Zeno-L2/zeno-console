@@ -97,7 +97,12 @@ function rig(): Rig {
     },
     reads: {
       isOutboxProcessed: async (id) => state.processed.has(id.toString()),
-      getReleaseQueue: async () => ({ list: state.queue.map((id) => ({ outboxId: Hash.parse(id) })) }),
+      getReleaseQueue: async () => ({
+        head: 0,
+        tail: state.queue.length,
+        count: state.queue.length,
+        list: state.queue.map((id, registrationIndex) => ({ outboxId: Hash.parse(id), registrationIndex })),
+      }),
       getPauseState: async () => state.pause as never,
       getBatch: async () => {
         state.batchReads++

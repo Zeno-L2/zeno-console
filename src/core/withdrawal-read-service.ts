@@ -12,9 +12,10 @@ const fromHex = (hex: string): Uint8Array => Uint8Array.from(Buffer.from(hex, 'h
  * - `pending`: its batch has yet to finalize on Settlement.
  * - `relayable`: the batch is finalized and Settlement has not registered the message.
  * - `queued`: Settlement registered it and holds it in the release queue.
+ * - `registered`: Settlement registered it and the release queue read is incomplete.
  * - `released`: registered and no longer queued.
  */
-export type WithdrawalState = 'pending' | 'relayable' | 'queued' | 'released'
+export type WithdrawalState = 'pending' | 'relayable' | 'queued' | 'registered' | 'released'
 
 export interface Withdrawal {
   item: OutboxItem
@@ -34,7 +35,16 @@ export interface WithdrawalList {
 
 export interface WithdrawalReads {
   isOutboxProcessed(outboxId: Hash): Promise<boolean>
-  getReleaseQueue(domainId: number, pageIndex: number, pageSize: number): Promise<{ list: { outboxId: Hash }[] }>
+  getReleaseQueue(
+    domainId: number,
+    pageIndex: number,
+    pageSize: number
+  ): Promise<{
+    head: number
+    tail: number
+    count: number
+    list: { outboxId: Hash; registrationIndex: number }[]
+  }>
   getPauseState(): Promise<SettlementPauseInfo>
   /** The batch outbox root and finality reported by Settlement. */
   getBatch(
@@ -88,6 +98,7 @@ export interface WithdrawalReadDeps {
 }
 
 const QUEUE_PAGE_SIZE = 100
+const QUEUE_PAGE_LIMIT = 5
 
 /** The read-only half of the withdrawal flow: states, pause and proof checks. */
 export class WithdrawalReadService {
@@ -148,23 +159,52 @@ export class WithdrawalReadService {
     const eligible = verified.filter((item) => finality.get(item.batchId))
     if (eligible.length === 0) return states
 
-    const queued = await this.queuedIds(domainId)
+    const registered = new Set<string>()
     await Promise.all(
       eligible.map(async (item) => {
         const processed = await this.deps.reads.isOutboxProcessed(Hash.parse(item.outboxId))
-        states.set(item.outboxId, !processed ? 'relayable' : queued.has(item.outboxId) ? 'queued' : 'released')
+        if (processed) registered.add(item.outboxId)
+        else states.set(item.outboxId, 'relayable')
       })
     )
+    if (registered.size === 0) return states
+
+    const { queued, complete } = await this.queuedIds(domainId, registered)
+    for (const id of registered) {
+      states.set(id, queued.has(id) ? 'queued' : complete ? 'released' : 'registered')
+    }
     return states
   }
 
-  private async queuedIds(domainId: number): Promise<Set<string>> {
-    const ids = new Set<string>()
-    for (let page = 0; ; page++) {
-      const queue = await this.deps.reads.getReleaseQueue(domainId, page, QUEUE_PAGE_SIZE)
-      for (const entry of queue.list) ids.add(entry.outboxId.toString())
-      if (queue.list.length < QUEUE_PAGE_SIZE) return ids
+  private async queuedIds(domainId: number, registered: ReadonlySet<string>) {
+    const queued = new Set<string>()
+    let bounds: { head: number; tail: number } | undefined
+    for (let page = 0; page < QUEUE_PAGE_LIMIT; page++) {
+      const { head, tail, count, list } = await this.deps.reads.getReleaseQueue(
+        domainId,
+        page,
+        QUEUE_PAGE_SIZE
+      )
+      const offset = page * QUEUE_PAGE_SIZE
+      // Each RPC page reads the frontier independently.
+      if (
+        !Number.isSafeInteger(head) || !Number.isSafeInteger(tail) || head < 0 || tail < head ||
+        count !== tail - head || (bounds && (bounds.head !== head || bounds.tail !== tail)) ||
+        list.length !== Math.min(QUEUE_PAGE_SIZE, count - offset) ||
+        list.some((entry, index) => entry.registrationIndex !== head + offset + index)
+      ) {
+        queued.clear()
+        break
+      }
+      bounds ??= { head, tail }
+      for (const entry of list) {
+        const id = entry.outboxId.toString()
+        if (registered.has(id)) queued.add(id)
+      }
+      if (offset + list.length === count) return { queued, complete: true }
+      if (queued.size === registered.size) break
     }
+    return { queued, complete: false }
   }
 
   /** True when relay sends are paused for the domain, globally or for it alone. */
