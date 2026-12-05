@@ -253,6 +253,7 @@ describe('ContractDetail', () => {
       const storage = vi.fn(async () => ({
         result: { present: true, value: '0000000000000010' },
         verified: true,
+        check: { proofs: 1, rootChecked: true, pathsChecked: true },
         batchId: 3,
       }))
       useFakeClient({
@@ -282,6 +283,7 @@ describe('ContractDetail', () => {
       const storage = vi.fn(async () => ({
         result: { present: true, value: (250).toString(16).padStart(64, '0') },
         verified: true,
+        check: { proofs: 1, rootChecked: true, pathsChecked: true },
         batchId: 3,
       }))
       useFakeClient({

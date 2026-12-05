@@ -33,7 +33,12 @@ const mark = (label: string, checked: boolean) => (checked ? label : `${label} (
   <div class="space-y-6" data-slot="receipt-view">
     <div class="flex flex-wrap items-center gap-3">
       <Badge :variant="details.tone">{{ mark(details.status, checked) }}</Badge>
-      <VerificationBadge :verified="verified" :failed="proof?.state === 'failed'" :domain-status="domainStatus" />
+      <VerificationBadge
+        :verified="verified"
+        :check="verified ? { rootChecked: true } : null"
+        :failed="proof?.state === 'failed'"
+        :domain-status="domainStatus"
+      />
       <span class="text-ledger text-muted-foreground">read at {{ receipt.tag }}<span v-if="!verified"> (unchecked)</span></span>
     </div>
 

@@ -9,7 +9,7 @@ export interface VerificationInput {
    */
   verified: boolean
   /** The client's own checks, when the read ran them. */
-  check?: VerificationReport | null
+  check?: VerificationReport | Pick<VerificationReport, 'rootChecked'> | null
   /** The domain's status from `zeno_getHead`. */
   domainStatus?: DomainStatus | null
   /** True when an SDK check threw. */
@@ -33,11 +33,12 @@ export function verificationState(input: VerificationInput): VerificationState {
 /** A note for the badge when a check did not run, or null when there is nothing to add. */
 export function verificationNote(input: VerificationInput): string | null {
   const check = input.check
-  if (!check || !input.verified) return null
-  if (!check.rootChecked) {
+  if (!input.verified) return null
+  if (!check || !check.rootChecked) {
     return 'The reported batch was not fully verified against Settlement.'
   }
-  if (check.proofs > 0 && !check.pathsChecked) {
+  if ('pathsChecked' in check && !check.pathsChecked) {
+    if (check.proofs === 0) return 'The view did not return proofs for the requested paths.'
     return 'The values are in the committed state, but they are not confirmed to belong to the requested contract.'
   }
   return null

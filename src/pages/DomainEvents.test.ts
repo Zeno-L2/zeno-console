@@ -148,14 +148,14 @@ describe('DomainEvents', () => {
     wrapper.unmount()
   })
 
-  it('shows Pending for an item with verified: false and Verified for the others', async () => {
+  it('shows Pending and Partially verified when event rows have only the gateway flag', async () => {
     registry([])
     useFakeClient({
       getEvents: vi.fn(async () => pageOf([event({ verified: false }), event({ eventIndex: 1 })])),
     })
     const { wrapper } = await render()
     const states = wrapper.findAll('[data-slot="event-table"] [data-slot="verification-badge"]').map((b) => b.attributes('data-state'))
-    expect(states).toEqual(['pending', 'verified'])
+    expect(states).toEqual(['pending', 'partial'])
     wrapper.unmount()
   })
 

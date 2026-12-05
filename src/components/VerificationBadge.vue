@@ -18,7 +18,7 @@ const LABELS = {
 } as const
 
 const DESCRIPTIONS = {
-  verified: 'Accepted on Settlement, with every proof checked against its batch root.',
+  verified: 'The console checked this result against Settlement.',
   partial: 'Some verification checks are incomplete.',
   pending: 'Built by the executor and not yet accepted on L1.',
   inconsistent: 'The domain is inconsistent or a check failed. Treat this value as untrusted.',

@@ -33,7 +33,14 @@ describe('verificationState', () => {
   })
 
   it('does not call a syncing domain inconsistent', () => {
-    expect(verificationState({ verified: true, domainStatus: 'SYNCING' })).toBe('verified')
+    expect(verificationState({ verified: true, domainStatus: 'SYNCING', check: full })).toBe(
+      'verified'
+    )
+  })
+
+  it('requires a local check before displaying Verified', () => {
+    expect(verificationState({ verified: true })).toBe('partial')
+    expect(verificationState({ verified: true, check: { rootChecked: true } })).toBe('verified')
   })
 })
 
@@ -54,8 +61,10 @@ describe('verificationNote', () => {
     )
   })
 
-  it('has no path warning for a view without proofs', () => {
-    expect(verificationNote({ verified: true, check: { proofs: 0, rootChecked: true, pathsChecked: false } })).toBeNull()
+  it('warns when a view has zero proofs and its paths were unchecked', () => {
+    const input = { verified: true, check: { proofs: 0, rootChecked: true, pathsChecked: false } }
+    expect(verificationNote(input)).toMatch(/did not return proofs/)
+    expect(verificationState(input)).toBe('partial')
   })
 
   it('has no note for a pending result', () => {

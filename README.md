@@ -18,7 +18,7 @@ The app is built on [nom-ui](https://github.com/digitalSloth/nom-ui), `znn-types
 | Playground | Send one raw `zeno_*` request to the gateway, unverified |
 | Send tracker | One send from publish to finalized receipt |
 
-Every L2 value carries a verification badge: Verified (proofs checked against the Settlement batch root), Pending, or Inconsistent.
+Verification badges show whether the console checked the result against Settlement, whether checks are incomplete, whether the result is pending, or whether a check failed.
 
 ## Run
 
@@ -27,4 +27,4 @@ npm install
 npm run dev
 ```
 
-The console needs a znnd node with the Settlement spork active (default `ws://localhost:35998`) and a gateway (default `http://127.0.0.1:35999`). Both are set in the app.
+The console defaults to the [local Zeno devnet](https://github.com/Zeno-L2/zeno-devnet) at `ws://localhost:35998`, with chain ID and network ID both set to 69. It also needs a gateway at `http://127.0.0.1:35999` by default. Set the endpoints and IDs in the app when connecting to a different deployment.

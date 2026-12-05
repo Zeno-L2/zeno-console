@@ -59,9 +59,7 @@ const isPending = computed(
 const isMissing = computed(
   () => l1.value === null && batch.l2Missing.value && batch.error.value === null
 )
-const check = computed(() =>
-  l2.value ? { proofs: 0, rootChecked: l2.value.check.rootChecked, pathsChecked: false } : null
-)
+const check = computed(() => l2.value?.check ?? null)
 
 const roots = computed(() => {
   const b = l2.value

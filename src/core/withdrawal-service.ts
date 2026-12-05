@@ -71,7 +71,7 @@ export class WithdrawalService {
       decoded.inputIndex,
       decoded.outboxIndex
     )
-    if (proofId.toString() !== outboxId) {
+    if (proofId.toString() !== outboxId.toLowerCase()) {
       throw new RelayRefusedError('The proof identifies a different outbox id.')
     }
 

@@ -10,7 +10,7 @@ const render = (props: VerificationInput) =>
 
 describe('VerificationBadge', () => {
   it('shows Verified for a verified result', () => {
-    const w = render({ verified: true })
+    const w = render({ verified: true, check: { rootChecked: true } })
     expect(w.text()).toBe('Verified')
     expect(w.find('[data-slot="verification-badge"]').attributes('data-state')).toBe('verified')
   })
@@ -18,7 +18,7 @@ describe('VerificationBadge', () => {
   it('shows Partially verified when some verification checks are incomplete', () => {
     const w = render({
       verified: true,
-      check: { proofs: 1, rootChecked: true, pathsChecked: false },
+      check: { proofs: 0, rootChecked: true, pathsChecked: false },
     })
     expect(w.text()).toBe('Partially verified')
     expect(w.find('[data-slot="verification-badge"]').attributes('data-state')).toBe('partial')
