@@ -8,6 +8,18 @@ describe('verificationState', () => {
     expect(verificationState({ verified: true, check: full })).toBe('verified')
   })
 
+  it('shows partial verification when the Settlement root was unchecked', () => {
+    expect(verificationState({ verified: true, check: { ...full, rootChecked: false } })).toBe(
+      'partial'
+    )
+  })
+
+  it('shows partial verification when returned proofs have unchecked paths', () => {
+    expect(verificationState({ verified: true, check: { ...full, pathsChecked: false } })).toBe(
+      'partial'
+    )
+  })
+
   it('is pending for a result the gateway did not verify', () => {
     expect(verificationState({ verified: false })).toBe('pending')
   })
@@ -21,7 +33,14 @@ describe('verificationState', () => {
   })
 
   it('does not call a syncing domain inconsistent', () => {
-    expect(verificationState({ verified: true, domainStatus: 'SYNCING' })).toBe('verified')
+    expect(verificationState({ verified: true, domainStatus: 'SYNCING', check: full })).toBe(
+      'verified'
+    )
+  })
+
+  it('requires a local check before displaying Verified', () => {
+    expect(verificationState({ verified: true })).toBe('partial')
+    expect(verificationState({ verified: true, check: { rootChecked: true } })).toBe('verified')
   })
 })
 
@@ -31,7 +50,9 @@ describe('verificationNote', () => {
   })
 
   it('warns when the Settlement root was not compared', () => {
-    expect(verificationNote({ verified: true, check: { ...full, rootChecked: false } })).toMatch(/not compared with Settlement/)
+    expect(verificationNote({ verified: true, check: { ...full, rootChecked: false } })).toMatch(
+      /not fully verified against Settlement/
+    )
   })
 
   it('warns when proofs were checked but paths were not', () => {
@@ -40,8 +61,10 @@ describe('verificationNote', () => {
     )
   })
 
-  it('has no path warning for a view without proofs', () => {
-    expect(verificationNote({ verified: true, check: { proofs: 0, rootChecked: true, pathsChecked: false } })).toBeNull()
+  it('warns when a view has zero proofs and its paths were unchecked', () => {
+    const input = { verified: true, check: { proofs: 0, rootChecked: true, pathsChecked: false } }
+    expect(verificationNote(input)).toMatch(/did not return proofs/)
+    expect(verificationState(input)).toBe('partial')
   })
 
   it('has no note for a pending result', () => {

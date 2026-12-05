@@ -1,6 +1,8 @@
 import { ref } from 'vue'
 import { ZenonService } from '../zenon-service'
 import {
+  DEFAULT_CHAIN_ID,
+  DEFAULT_NETWORK_ID,
   DEFAULT_NODE_URL,
   STORAGE_KEY_CHAIN_ID,
   STORAGE_KEY_NETWORK_ID,
@@ -14,8 +16,8 @@ const currentNode = ref(DEFAULT_NODE_URL)
 const isChecking = ref(false)
 const error = ref<string | null>(null)
 const currentMomentum = ref<number>(0)
-const chainId = ref<number>(1)
-const networkId = ref<number>(1)
+const chainId = ref(DEFAULT_CHAIN_ID)
+const networkId = ref(DEFAULT_NETWORK_ID)
 // True once chainId, networkId and currentNode hold the persisted values
 const isInitialized = ref(false)
 

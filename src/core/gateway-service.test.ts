@@ -26,8 +26,12 @@ function setup(getBatch: () => Promise<unknown> = async () => null) {
     return hash.toString() === KNOWN ? MARKER : null
   })
   const node = { url: 'ws://node-a' }
-  const service = new GatewayService({ getBatch, getAccountBlock } as never, () => node.url)
-  return { fakes, options, getAccountBlock, service, send, node }
+  const getBatchHead = vi.fn(async () => 4)
+  const service = new GatewayService(
+    { getBatch, getBatchHead, getAccountBlock } as never,
+    () => node.url
+  )
+  return { fakes, options, getAccountBlock, getBatchHead, service, send, node }
 }
 
 describe('GatewayService', () => {
@@ -51,6 +55,17 @@ describe('GatewayService', () => {
     await service.client()
     await expect(send(0, Hash.parse('ee'.repeat(32)))).rejects.toBeInstanceOf(NodeReadError)
     await expect(options[0].batches?.(1, 0)).rejects.toBeInstanceOf(NodeReadError)
+  })
+
+  it('supplies the node head reader alongside the batch reader', async () => {
+    const { getBatchHead, options, service } = setup()
+    await service.client()
+    const reader = options[0].batches as {
+      head?: (domain: number, tag: 'finalized') => Promise<number>
+    }
+    expect(reader.head).toBeTypeOf('function')
+    expect(await reader.head?.(3, 'finalized')).toBe(4)
+    expect(getBatchHead).toHaveBeenCalledWith(3, 'finalized')
   })
 
   it('connects again after the node changes and closes the first client', async () => {

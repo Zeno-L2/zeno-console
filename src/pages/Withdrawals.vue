@@ -85,7 +85,11 @@ const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'que
           <Label for="withdrawals-mine">Mine only</Label>
         </div>
       </div>
-      <Button variant="outline" :disabled="w.isReleasing.value || !wallet.isConnected.value" @click="w.release(domainId)">
+      <Button
+        variant="outline"
+        :disabled="w.relayPaused.value || w.isReleasing.value || !wallet.isConnected.value"
+        @click="w.release(domainId)"
+      >
         {{ w.isReleasing.value ? 'Waiting for wallet' : 'Release withdrawals' }}
       </Button>
     </div>
@@ -102,7 +106,7 @@ const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'que
       <TriangleAlertIcon />
       <div>
         <AlertTitle>Relaying is paused</AlertTitle>
-        <AlertDescription>Settlement rejects relays for this domain until the administrator lifts the pause.</AlertDescription>
+        <AlertDescription>Settlement rejects relays and releases for this domain until the administrator lifts the pause.</AlertDescription>
       </div>
     </Alert>
 

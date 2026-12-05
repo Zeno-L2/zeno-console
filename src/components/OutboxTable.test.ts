@@ -58,10 +58,10 @@ describe('OutboxTable', () => {
     expect(w.text()).toContain('Queued for release')
   })
 
-  it('shows verified, pending and inconsistent badges', () => {
+  it('shows partial, pending and inconsistent badges', () => {
     const items = [withdrawal, { ...withdrawal, outboxId: 'cd'.repeat(32), verified: false }]
     const ok = render({ items, domainId: 5, states: new Map(), domainStatus: 'OK' })
-    expect(ok.findAll('[data-slot="verification-badge"]').map((b) => b.attributes('data-state'))).toEqual(['verified', 'pending'])
+    expect(ok.findAll('[data-slot="verification-badge"]').map((b) => b.attributes('data-state'))).toEqual(['partial', 'pending'])
     const bad = render({ items, domainId: 5, states: new Map(), domainStatus: 'INCONSISTENT' })
     expect(bad.findAll('[data-slot="verification-badge"]').map((b) => b.attributes('data-state'))).toEqual(['inconsistent', 'inconsistent'])
   })

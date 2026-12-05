@@ -32,6 +32,7 @@ export const WITHDRAWAL_STATE_LABEL: Record<WithdrawalState, { label: string; va
   pending: { label: 'Waiting for the batch', variant: 'pending' },
   relayable: { label: 'Ready to relay', variant: 'warning' },
   queued: { label: 'Queued for release', variant: 'pending' },
+  registered: { label: 'Registered, release unconfirmed', variant: 'pending' },
   released: { label: 'Released', variant: 'success' },
 }
 

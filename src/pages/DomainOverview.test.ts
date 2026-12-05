@@ -37,11 +37,11 @@ describe('DomainOverview', () => {
     useDomainHeads().errors.value = {}
   })
 
-  it('shows the three heads with verified badges and the gateway description', async () => {
+  it('shows the three heads with partial verification badges and the gateway description', async () => {
     const w = await render(1)
     const states = w.findAll('[data-slot="heads-panel"] [data-slot="verification-badge"]').map((b) => b.attributes('data-state'))
     expect(states.length).toBeGreaterThan(0)
-    expect(states.every((s) => s === 'verified')).toBe(true)
+    expect(states.every((s) => s === 'partial')).toBe(true)
     await vi.waitFor(() => expect(w.find('[data-slot="chain-info"]').exists()).toBe(true))
     expect(w.find('[data-slot="chain-info"]').text()).toContain('test')
     expect(w.find('[data-slot="chain-info"]').text()).toContain('WASM')
@@ -51,7 +51,7 @@ describe('DomainOverview', () => {
   it('shows a pending badge for a head the gateway has not verified', async () => {
     const w = await render(1, [head((r) => { r.pending.verified = false })])
     expect(w.find('[data-slot="head-pending"] [data-slot="verification-badge"]').attributes('data-state')).toBe('pending')
-    expect(w.find('[data-slot="head-latest"] [data-slot="verification-badge"]').attributes('data-state')).toBe('verified')
+    expect(w.find('[data-slot="head-latest"] [data-slot="verification-badge"]').attributes('data-state')).toBe('partial')
     w.unmount()
   })
 
@@ -101,7 +101,7 @@ const headOf = (batchId: number): Head => {
 
 /** Domain 3 with a hand-made gateway, so the batch and input reads can be counted. */
 async function renderCounted(first: Head) {
-  useFakeNode()
+  const node = useFakeNode()
   const getInputs = vi.fn(async () => ({ batchId: 3, items: [], nextCursor: null, verified: true }))
   const info = vi.fn(async () => ({ networkName: 'test', chain_id: null, runtimeKind: 'WASM', profiles: [] }))
   vi.spyOn(gatewayService, 'client').mockResolvedValue({ getInputs, info } as never)
@@ -112,7 +112,7 @@ async function renderCounted(first: Head) {
   useDomainHeads().heads.value = { 3: first }
   const { wrapper } = await mountAt('/domains/3', routes)
   await flushPromises()
-  return { wrapper, getBatches, getInputs }
+  return { wrapper, getBatches, getInputs, node }
 }
 
 describe('DomainOverview latest batches and inputs', () => {
@@ -172,9 +172,11 @@ describe('DomainOverview latest batches and inputs', () => {
   it('reloads the batches on a momentum tick', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     try {
-      const { wrapper, getBatches } = await renderCounted(headOf(7))
+      const { wrapper, getBatches, node } = await renderCounted(headOf(7))
       const batchReads = getBatches.mock.calls.length
-      useFakeNode(1001)
+      vi.spyOn(node, 'getZenon').mockReturnValue({
+        ledger: { getFrontierMomentum: async () => ({ height: 1001 }) },
+      })
       await vi.advanceTimersByTimeAsync(BLOCK_TIME_SECONDS * 1000)
       await flushPromises()
       expect(getBatches.mock.calls.length).toBe(batchReads + 1)

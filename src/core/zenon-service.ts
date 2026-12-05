@@ -1,6 +1,8 @@
 import { Zenon } from 'znn-typescript-sdk'
 import {
   CONNECT_TIMEOUT_MS,
+  DEFAULT_CHAIN_ID,
+  DEFAULT_NETWORK_ID,
   DEFAULT_NODE_URL,
   STORAGE_KEY_CHAIN_ID,
   STORAGE_KEY_NETWORK_ID,
@@ -9,13 +11,11 @@ import {
 import { storageService } from './storage/storage-service'
 
 /**
- * Coerce a persisted chain/network ID back to a valid positive integer,
- * falling back to 1. Guards against legacy bad values (e.g. an empty string
- * written before input validation existed), which would otherwise reapply on
- * every boot since nullish coalescing doesn't catch them.
+ * Fall back to the configured default when persisted data is missing or
+ * invalid, including legacy values saved before input validation.
  */
-function sanitizeId(value: unknown): number {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 1
+function sanitizeId(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fallback
 }
 
 /**
@@ -35,8 +35,8 @@ export class ZenonService {
 
   private constructor(
     private nodeUrl: string = DEFAULT_NODE_URL,
-    private chainId: number = 1,
-    private networkId: number = 1
+    private chainId: number = DEFAULT_CHAIN_ID,
+    private networkId: number = DEFAULT_NETWORK_ID
   ) {
     // Configure network settings BEFORE getting the Zenon instance
     if (!ZenonService.networkConfigured) {
@@ -58,11 +58,7 @@ export class ZenonService {
    */
   static getInstance(nodeUrl?: string, chainId?: number, networkId?: number): ZenonService {
     if (!ZenonService.instance) {
-      ZenonService.instance = new ZenonService(
-        nodeUrl ?? DEFAULT_NODE_URL,
-        chainId ?? 1,
-        networkId ?? 1
-      )
+      ZenonService.instance = new ZenonService(nodeUrl, chainId, networkId)
     } else if (
       (nodeUrl !== undefined && nodeUrl !== ZenonService.instance.nodeUrl) ||
       (chainId !== undefined && chainId !== ZenonService.instance.chainId) ||
@@ -132,7 +128,10 @@ export class ZenonService {
       ])
 
       if (storedChainId !== null || storedNetworkId !== null) {
-        ZenonService.updateNetworkConfig(sanitizeId(storedChainId), sanitizeId(storedNetworkId))
+        ZenonService.updateNetworkConfig(
+          sanitizeId(storedChainId, this.chainId),
+          sanitizeId(storedNetworkId, this.networkId)
+        )
       }
       if (storedNode) {
         this.nodeUrl = storedNode

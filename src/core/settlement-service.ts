@@ -1,10 +1,9 @@
-import { Address } from 'znn-typescript-sdk'
+import { Address, SettlementDeployRecordList } from 'znn-typescript-sdk'
 import type { AccountBlock, Hash, SettlementApi } from 'znn-typescript-sdk'
 import type {
   SettlementAssetInfo,
   SettlementBatch,
   SettlementBatchList,
-  SettlementDeployRecordList,
   SettlementDomainInfo,
   SettlementDomainInfoList,
   SettlementExecutorList,
@@ -49,6 +48,54 @@ export class SettlementService extends ChainService {
     return (await this.api()).getBatch(domainId, batchId)
   }
 
+  /** Resolves the latest accepted batch or the end of the contiguous finalized prefix. */
+  async getBatchHead(domainId: number, tag: 'latest' | 'finalized'): Promise<number | null> {
+    const cursor = (await this.getDomain(domainId))?.inputCursor
+    if (!cursor) return null
+
+    const { nextBatchId, recordsSweptThrough } = cursor
+    if (
+      !Number.isSafeInteger(nextBatchId) ||
+      !Number.isSafeInteger(recordsSweptThrough) ||
+      recordsSweptThrough < 0 ||
+      nextBatchId < recordsSweptThrough
+    ) {
+      throw new Error('Settlement returned an invalid batch cursor.')
+    }
+    if (nextBatchId === 0) return null
+    if (tag === 'latest') return nextBatchId - 1
+
+    // Swept records establish a finalized prefix. Read the unswept tail from its first
+    // batch onward because a delay change can finalize a newer batch before an older one.
+    let page: SettlementBatchList | undefined
+    let pageIndex = -1
+    let id = recordsSweptThrough
+    for (; id < nextBatchId; id++) {
+      const offset = nextBatchId - id - 1
+      const index = Math.floor(offset / DEFAULT_PAGE_SIZE)
+      if (index !== pageIndex) {
+        page = await this.getBatches(domainId, index)
+        if (page.count !== nextBatchId) {
+          throw new Error('Settlement’s batch cursor changed during the finality read.')
+        }
+        pageIndex = index
+      }
+      const batch = page?.list[offset % DEFAULT_PAGE_SIZE]
+      if (batch?.batchId !== id || batch.domainId !== domainId) {
+        throw new Error('Settlement omitted a batch from the finality read.')
+      }
+      if (batch.isFinalized !== true) break
+    }
+    const current = (await this.getDomain(domainId))?.inputCursor
+    if (
+      current?.nextBatchId !== nextBatchId ||
+      current.recordsSweptThrough !== recordsSweptThrough
+    ) {
+      throw new Error('Settlement’s batch cursor changed during the finality read.')
+    }
+    return id === 0 ? null : id - 1
+  }
+
   /** Newest first. */
   async getBatches(
     domainId: number,
@@ -58,18 +105,26 @@ export class SettlementService extends ChainService {
     return (await this.api()).getBatches(domainId, pageIndex, pageSize)
   }
 
+  /** Reads an explicit page, or all of the deployer's records when no page is selected. */
   async getDeployRecords(
     domainId: number,
     deployer: string,
-    pageIndex = 0,
+    pageIndex?: number,
     pageSize = DEFAULT_PAGE_SIZE
   ): Promise<SettlementDeployRecordList> {
-    return (await this.api()).getDeployRecordsByDeployer(
-      domainId,
-      Address.parse(deployer),
-      pageIndex,
-      pageSize
-    )
+    const api = await this.api()
+    const address = Address.parse(deployer)
+    const first = await api.getDeployRecordsByDeployer(domainId, address, pageIndex ?? 0, pageSize)
+    if (pageIndex !== undefined || first.list.length === 0 || first.count <= pageSize) return first
+
+    const records = new Map(first.list.map((record) => [record.codeHash.toString(), record]))
+    const pages = Math.ceil(first.count / pageSize)
+    for (let index = 1; index < pages; index++) {
+      const page = await api.getDeployRecordsByDeployer(domainId, address, index, pageSize)
+      if (page.list.length === 0) break
+      for (const record of page.list) records.set(record.codeHash.toString(), record)
+    }
+    return new SettlementDeployRecordList(records.size, [...records.values()])
   }
 
   async getPauseState(): Promise<SettlementPauseInfo> {

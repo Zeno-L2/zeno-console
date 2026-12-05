@@ -16,7 +16,9 @@ interface Rig {
     pause: { global: { relayPaused: boolean } | null; domains: { domainId: number; relayPaused: boolean }[] }
     proof: Record<string, unknown>
     batchRoot: string | null
+    batchFinalized: boolean
     queueReads: number
+    queueMoves: boolean
     processedReads: number
     batchReads: number
   }
@@ -32,7 +34,9 @@ function rig(): Rig {
     pause: { global: null, domains: [] },
     proof: result('outbox getOutboxProof 0'),
     batchRoot: result<{ outboxRoot: string }>('outbox getOutboxProof 0').outboxRoot,
+    batchFinalized: true,
     queueReads: 0,
+    queueMoves: false,
     processedReads: 0,
     batchReads: 0,
   }
@@ -57,14 +61,25 @@ function rig(): Rig {
         state.processedReads++
         return state.processed.has(id.toString())
       },
-      getReleaseQueue: async () => {
+      getReleaseQueue: async (_domainId, page, size) => {
         state.queueReads++
-        return { list: state.queue.map((id) => ({ outboxId: Hash.parse(id) })) }
+        const head = state.queueMoves && page > 0 ? 1 : 0
+        return {
+          head,
+          tail: head + state.queue.length,
+          count: state.queue.length,
+          list: state.queue.slice(page * size, (page + 1) * size).map((id, offset) => ({
+            outboxId: Hash.parse(id),
+            registrationIndex: head + page * size + offset,
+          })),
+        }
       },
       getPauseState: async () => state.pause as never,
       getBatch: async () => {
         state.batchReads++
-        return state.batchRoot ? { outboxRoot: Hash.parse(state.batchRoot) } : null
+        return state.batchRoot
+          ? { outboxRoot: Hash.parse(state.batchRoot), isFinalized: state.batchFinalized }
+          : null
       },
     },
   })
@@ -190,6 +205,60 @@ describe('WithdrawalReadService.statesOf', () => {
     expect(states.get('01'.repeat(32))).toBe('pending')
     expect(r.state.processedReads).toBe(0)
     expect(r.state.queueReads).toBe(0)
+  })
+
+  it('keeps accepted withdrawals pending until their batch finalizes', async () => {
+    const r = rig()
+    const id = '01'.repeat(32)
+    const entries = [item(id)] as never
+    r.state.batchFinalized = false
+    expect((await r.service.statesOf(1, entries)).get(id)).toBe('pending')
+    expect(r.state.queueReads).toBe(0)
+
+    r.state.batchFinalized = true
+    expect((await r.service.statesOf(1, entries)).get(id)).toBe('relayable')
+    expect(r.state.batchReads).toBe(2)
+    expect(r.state.queueReads).toBe(0)
+  })
+
+  it('keeps an unresolved registered withdrawal when the queue exceeds the read budget', async () => {
+    const r = rig()
+    r.state.queue = Array.from({ length: 600 }, (_, i) => i.toString(16).padStart(64, '0'))
+    const [seen, later] = [r.state.queue[0], r.state.queue[550]]
+    r.state.processed = new Set([seen, later])
+    const states = await r.service.statesOf(1, [item(seen), item(later)] as never)
+    expect(r.state.queueReads).toBe(5)
+    expect(states.get(seen)).toBe('queued')
+    expect(states.get(later)).toBe('registered')
+  })
+
+  it('uses the declared total to complete a queue exactly at the read budget', async () => {
+    const r = rig()
+    r.state.queue = Array.from({ length: 500 }, (_, i) => i.toString(16).padStart(64, '0'))
+    const id = 'ff'.repeat(32)
+    r.state.processed = new Set([id])
+    expect((await r.service.statesOf(1, [item(id)] as never)).get(id)).toBe('released')
+    expect(r.state.queueReads).toBe(5)
+  })
+
+  it('does not combine pages after the queue bounds have moved', async () => {
+    const r = rig()
+    r.state.queue = Array.from({ length: 150 }, (_, i) => i.toString(16).padStart(64, '0'))
+    r.state.queueMoves = true
+    const [seen, absent] = [r.state.queue[0], 'ff'.repeat(32)]
+    r.state.processed = new Set([seen, absent])
+    const states = await r.service.statesOf(1, [item(seen), item(absent)] as never)
+    expect(r.state.queueReads).toBe(2)
+    expect([...states.values()]).toEqual(['registered', 'registered'])
+  })
+
+  it('stops as soon as every registered withdrawal in view has been found', async () => {
+    const r = rig()
+    r.state.queue = Array.from({ length: 150 }, (_, i) => i.toString(16).padStart(64, '0'))
+    const id = r.state.queue[0]
+    r.state.processed = new Set([id])
+    expect((await r.service.statesOf(1, [item(id)] as never)).get(id)).toBe('queued')
+    expect(r.state.queueReads).toBe(1)
   })
 
   it('gives other kinds no entry', async () => {

@@ -36,12 +36,12 @@ describe('DomainInputs', () => {
     wrapper.unmount()
   })
 
-  it('shows a verified and a pending badge per row', async () => {
+  it('shows a partial and a pending badge per row', async () => {
     const mixed = [items[0], { ...items[1], verified: false }]
     useFakeClient({ getInputs: vi.fn(async () => pageOf(mixed)) })
     const { wrapper } = await render()
     const states = wrapper.findAll('[data-slot="input-table"] [data-slot="verification-badge"]').map((b) => b.attributes('data-state'))
-    expect(states).toEqual(['verified', 'pending'])
+    expect(states).toEqual(['partial', 'pending'])
     wrapper.unmount()
   })
 

@@ -12,26 +12,32 @@ const note = computed(() => verificationNote(props))
 
 const LABELS = {
   verified: 'Verified',
+  partial: 'Partially verified',
   pending: 'Pending',
   inconsistent: 'Inconsistent',
 } as const
 
 const DESCRIPTIONS = {
-  verified: 'Accepted on Settlement, with every proof checked against its batch root.',
+  verified: 'The console checked this result against Settlement.',
+  partial: 'Some verification checks are incomplete.',
   pending: 'Built by the executor and not yet accepted on L1.',
   inconsistent: 'The domain is inconsistent or a check failed. Treat this value as untrusted.',
 } as const
 
-const variant = computed(
-  () => ({ verified: 'success', pending: 'pending', inconsistent: 'destructive' }) as const
-)
+const variants = {
+  verified: 'success',
+  partial: 'warning',
+  pending: 'pending',
+  inconsistent: 'destructive',
+} as const
+const variant = computed(() => variants[state.value])
 </script>
 
 <template>
   <Tooltip>
     <TooltipTrigger as-child>
       <span class="inline-flex" data-slot="verification-badge" :data-state="state">
-        <Badge :variant="variant[state]">
+        <Badge :variant="variant">
           <CircleCheckIcon v-if="state === 'verified'" />
           <CircleDashedIcon v-else-if="state === 'pending'" />
           <TriangleAlertIcon v-else />

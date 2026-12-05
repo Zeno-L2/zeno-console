@@ -5,6 +5,8 @@
 
 // --- Endpoint defaults: a local go-zenon devnet and a local gateway ---
 export const DEFAULT_NODE_URL = 'ws://localhost:35998'
+export const DEFAULT_CHAIN_ID = 69
+export const DEFAULT_NETWORK_ID = 69
 export const DEFAULT_GATEWAY_URL = 'http://127.0.0.1:35999'
 export const DEFAULT_DOMAIN_ID = 1
 export const DEFAULT_LOCAL_RUNNER_URL = 'http://127.0.0.1:8547'

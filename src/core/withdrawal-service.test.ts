@@ -34,7 +34,7 @@ const leaf1 = sha(Uint8Array.of(0), m1)
 const root = sha(Uint8Array.of(1), leaf0, leaf1)
 const proof0 = cat(u32(1), Uint8Array.of(1), leaf1) // the sibling is the right node
 
-const ID0 = 'a0'.repeat(32)
+const ID0 = settlement.outboxId(1, 5n, 1n, 0).toString()
 
 interface Rig {
   service: WithdrawalService
@@ -42,12 +42,19 @@ interface Rig {
   state: {
     items: Record<string, unknown>[]
     pages: number
-    proof: { batchId: number; outboxRoot: string; message: string; inclusionProof: string }
+    proof: {
+      domainId: number
+      batchId: number
+      outboxRoot: string
+      message: string
+      inclusionProof: string
+    }
     processed: Set<string>
     queue: string[]
     pause: { global: { relayPaused: boolean } | null; domains: { domainId: number; relayPaused: boolean }[] }
     settlementRoot: Hash | null
     batchMissing: boolean
+    batchFinalized: boolean
     batchReads: number
   }
 }
@@ -57,12 +64,19 @@ function rig(): Rig {
   const state: Rig['state'] = {
     items: [],
     pages: 1,
-    proof: { batchId: 5, outboxRoot: hex(root), message: hex(m0), inclusionProof: hex(proof0) },
+    proof: {
+      domainId: 1,
+      batchId: 5,
+      outboxRoot: hex(root),
+      message: hex(m0),
+      inclusionProof: hex(proof0),
+    },
     processed: new Set(),
     queue: [],
     pause: { global: null, domains: [] },
     settlementRoot: new Hash(Buffer.from(root)),
     batchMissing: false,
+    batchFinalized: true,
     batchReads: 0,
   }
   const writer = new SettlementWriteService({ getZenon: () => Zenon.getInstance(), ensureInitialized: async () => undefined })
@@ -83,9 +97,19 @@ function rig(): Rig {
     },
     reads: {
       isOutboxProcessed: async (id) => state.processed.has(id.toString()),
-      getReleaseQueue: async () => ({ list: state.queue.map((id) => ({ outboxId: Hash.parse(id) })) }),
+      getReleaseQueue: async () => ({
+        head: 0,
+        tail: state.queue.length,
+        count: state.queue.length,
+        list: state.queue.map((id, registrationIndex) => ({ outboxId: Hash.parse(id), registrationIndex })),
+      }),
       getPauseState: async () => state.pause as never,
-      getBatch: async () => (state.batchReads++, state.batchMissing || !state.settlementRoot ? null : { outboxRoot: state.settlementRoot }),
+      getBatch: async () => {
+        state.batchReads++
+        return state.batchMissing || !state.settlementRoot
+          ? null
+          : { outboxRoot: state.settlementRoot, isFinalized: state.batchFinalized }
+      },
     },
     writer,
     wallet: {
@@ -114,10 +138,51 @@ describe('WithdrawalService relay', () => {
     expect(Buffer.from(template.data).toString('hex').startsWith(sighash('RelayMessage'))).toBe(true)
   })
 
+  it('waits for Settlement finality before preparing a relay', async () => {
+    const r = rig()
+    r.state.batchFinalized = false
+    await expect(r.service.prepareRelay(1, ID0)).rejects.toThrow(/has not finalized batch 5/)
+    expect(r.sent).toHaveLength(0)
+  })
+
+  it('checks domain selection before reading proof bytes', async () => {
+    const r = rig()
+    r.state.proof.message = ''
+    await expect(r.service.prepareRelay(2, ID0)).rejects.toThrow(/different domain/)
+    expect(r.state.batchReads).toBe(0)
+  })
+
+  it('checks the requested outbox id before reading the inclusion proof', async () => {
+    const r = rig()
+    r.state.proof.inclusionProof = ''
+    await expect(r.service.prepareRelay(1, '00'.repeat(32))).rejects.toThrow(/different outbox id/)
+    expect(r.state.batchReads).toBe(0)
+  })
+
   it('sends the relay through the wallet', async () => {
     const r = rig()
+    r.state.pause.domains = [{ domainId: 2, relayPaused: true }]
     expect(await r.service.relay(1, ID0)).toBe('cd'.repeat(32))
     expect(r.sent).toHaveLength(1)
+  })
+
+  it('checks the current relay pause before asking the wallet', async () => {
+    const r = rig()
+    for (const pause of [
+      { global: { relayPaused: true }, domains: [] },
+      { global: null, domains: [{ domainId: 1, relayPaused: true }] },
+    ]) {
+      r.state.pause = pause
+      await expect(r.service.relay(1, ID0)).rejects.toThrow(/paused relays/)
+    }
+    expect(r.sent).toHaveLength(0)
+  })
+
+  it('refuses a withdrawal already registered by Settlement', async () => {
+    const r = rig()
+    r.state.processed.add(ID0)
+    await expect(r.service.relay(1, ID0)).rejects.toThrow(/already registered/)
+    expect(r.sent).toHaveLength(0)
   })
 
   it('refuses before any send when the proof does not rebuild the named root', async () => {
@@ -172,5 +237,12 @@ describe('WithdrawalService.release', () => {
     const r = rig()
     await r.service.release(1)
     expect(Buffer.from(r.sent[0].data).toString('hex').startsWith(sighash('ReleaseWithdrawals'))).toBe(true)
+  })
+
+  it('checks the current pause before asking the wallet to release', async () => {
+    const r = rig()
+    r.state.pause.domains = [{ domainId: 1, relayPaused: true }]
+    await expect(r.service.release(1)).rejects.toThrow(/paused relays/)
+    expect(r.sent).toHaveLength(0)
   })
 })

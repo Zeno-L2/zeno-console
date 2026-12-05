@@ -96,7 +96,7 @@ describe('DomainOutbox', () => {
     useFakeClient({ getOutbox: vi.fn(async () => pageOf([{ ...withdrawal, verified: false }, messages[0]])) })
     const { wrapper } = await render()
     const states_ = wrapper.findAll('[data-slot="outbox-table"] [data-slot="verification-badge"]').map((b) => b.attributes('data-state'))
-    expect(states_).toEqual(['pending', 'verified'])
+    expect(states_).toEqual(['pending', 'partial'])
     expect(wrapper.find('[data-slot="outbox-table"]').text()).toContain('Waiting for the batch')
     wrapper.unmount()
   })

@@ -45,6 +45,7 @@ type Stored = { present: boolean; value: string | null }
 const view = (stored: Stored, extra: Record<string, unknown> = {}) => ({
   result: stored,
   verified: true,
+  check: { proofs: 1, rootChecked: true, pathsChecked: true },
   batchId: 3,
   ...extra,
 })

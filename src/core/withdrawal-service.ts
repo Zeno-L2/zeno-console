@@ -16,7 +16,7 @@ export interface WithdrawalDeps {
   wallet: Pick<WalletProviderService, 'send'>
 }
 
-/** Raised when a relay is refused before any send. */
+/** Raised when a withdrawal action is refused before any send. */
 export class RelayRefusedError extends Error {
   constructor(message: string) {
     super(message)
@@ -44,34 +44,58 @@ export class WithdrawalService {
 
   /**
    * Builds the relay for `outboxId` after checking everything the client can
-   * before it spends a send: the message is a withdrawal Settlement accepts,
-   * its proof rebuilds the batch's outbox root, and that root is the one
-   * Settlement recorded. Throws `RelayRefusedError` on any failure.
+   * before it spends a send. The proof must identify the requested withdrawal
+   * and match the outbox root of a finalized Settlement batch.
    */
   async prepareRelay(domainId: number, outboxId: string): Promise<{ template: AccountBlockTemplate; batchId: number }> {
     const client = await this.deps.gateway.client()
     const proof = await client.getOutboxProof(outboxId)
-    const message = fromHex(proof.message)
-    const inclusionProof = fromHex(proof.inclusionProof)
+    const { domainId: proofDomainId, batchId } = proof
+    if (proofDomainId !== domainId) {
+      throw new RelayRefusedError('The proof belongs to a different domain.')
+    }
+    if (!Number.isSafeInteger(batchId) || batchId < 0) {
+      throw new RelayRefusedError('The proof has an invalid batch id.')
+    }
 
+    const message = fromHex(proof.message)
+    let decoded: ReturnType<typeof settlement.decodeOutboxWithdrawal>
     try {
-      settlement.decodeOutboxWithdrawal(message)
+      decoded = settlement.decodeOutboxWithdrawal(message)
     } catch (error) {
       throw new RelayRefusedError(`Settlement would reject this message: ${(error as Error).message}`)
     }
+    const proofId = settlement.outboxId(
+      domainId,
+      BigInt(batchId),
+      decoded.inputIndex,
+      decoded.outboxIndex
+    )
+    if (proofId.toString() !== outboxId.toLowerCase()) {
+      throw new RelayRefusedError('The proof identifies a different outbox id.')
+    }
 
-    let rebuilt: string
+    const inclusionProof = fromHex(proof.inclusionProof)
     try {
-      rebuilt = rebuildOutboxRoot(proof)
-      matchSettlementRoot(proof.batchId, rebuilt, await this.deps.reads.getBatch(domainId, proof.batchId))
+      const rebuilt = rebuildOutboxRoot(proof)
+      const batch = await this.deps.reads.getBatch(domainId, batchId)
+      matchSettlementRoot(batchId, rebuilt, batch)
+      if (batch?.isFinalized !== true) {
+        throw new RelayRefusedError(`Settlement has not finalized batch ${batchId}.`)
+      }
     } catch (error) {
       if (error instanceof OutboxProofError) throw new RelayRefusedError(error.message)
       throw error
     }
 
+    await this.requireRelayUnpaused(domainId)
+    if (await this.deps.reads.isOutboxProcessed(proofId)) {
+      throw new RelayRefusedError('Settlement has already registered this withdrawal.')
+    }
+
     return {
-      template: this.deps.writer.relayMessage(domainId, proof.batchId, message, inclusionProof),
-      batchId: proof.batchId,
+      template: this.deps.writer.relayMessage(domainId, batchId, message, inclusionProof),
+      batchId,
     }
   }
 
@@ -83,7 +107,14 @@ export class WithdrawalService {
 
   /** The permissionless crank that pays out the withdrawals whose delay has passed. */
   async release(domainId: number): Promise<string> {
+    await this.requireRelayUnpaused(domainId)
     return hashOf(await this.deps.wallet.send(this.deps.writer.releaseWithdrawals(domainId)))
+  }
+
+  private async requireRelayUnpaused(domainId: number): Promise<void> {
+    if (await this.reader.relayPaused(domainId)) {
+      throw new RelayRefusedError('Settlement has paused relays and releases for this domain.')
+    }
   }
 }
 

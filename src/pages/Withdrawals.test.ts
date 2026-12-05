@@ -97,6 +97,15 @@ describe('Withdrawals page', () => {
     expect(w.find('tr[data-state="queued"] button').exists()).toBe(false)
   })
 
+  it('shows an unconfirmed release status for a registered withdrawal', async () => {
+    await connectWallet()
+    fake([row('05', 'registered')])
+    const w = await render()
+    const entry = w.get('tr[data-state="registered"]')
+    expect(entry.text()).toContain('Registered, release unconfirmed')
+    expect(entry.find('button').exists()).toBe(false)
+  })
+
   it('relays the chosen withdrawal and shows the sent hash', async () => {
     await connectWallet()
     const relays = fake(rows)
@@ -106,12 +115,14 @@ describe('Withdrawals page', () => {
     expect(relays).toEqual(['01'.repeat(32)])
   })
 
-  it('disables Relay and says why when relaying is paused', async () => {
+  it('disables Relay and Release and says why when relaying is paused', async () => {
     await connectWallet()
     fake(rows, { paused: true })
     const w = await render()
     expect(w.find('[data-slot="relay-paused"]').exists()).toBe(true)
     expect(w.find('tr[data-state="relayable"] button').attributes('disabled')).toBeDefined()
+    const release = w.findAll('button').find((button) => button.text() === 'Release withdrawals')
+    expect(release?.attributes('disabled')).toBeDefined()
   })
 
   it('shows why a relay was refused before any send', async () => {
