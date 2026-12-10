@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { Card, CardContent, CursorPagination, EmptyState, Skeleton } from 'nom-ui'
+import { Card, CardContent, CursorPagination, EmptyState, Skeleton } from 'nom-ui-vue'
 import type { TagName } from 'zeno-client'
 import { GatewayService } from '@/core'
 import { TagSelector } from '@/components'
@@ -16,7 +16,7 @@ const answeredTag = ref<TagName>('latest')
 /** `?batch=<n>` narrows the list to one batch. */
 const batch = computed(() => {
   const value = route.query.batch
-  return typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : undefined
+  return typeof value === 'string' && /^\d+$/.test(value) ? BigInt(value) : undefined
 })
 
 const list = useCursorList(async (cursor, limit) => {

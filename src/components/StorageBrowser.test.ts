@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
-import { TooltipProvider } from 'nom-ui'
-import { GatewayVerificationError, parseInterface } from 'zeno-client'
+import { TooltipProvider } from 'nom-ui-vue'
+import { GatewayVerificationError, StaleAnswerError, parseInterface } from 'zeno-client'
 import type { ContractInterface } from 'zeno-client'
 import { useFakeClient } from '../../test/helpers'
+import { STALE_NOTE } from '@/core'
 import StorageBrowser from './StorageBrowser.vue'
 
 const CONTRACT = 'f3'.repeat(32)
@@ -44,8 +45,8 @@ const hex256 = (n: number) => n.toString(16).padStart(64, '0')
 type Stored = { present: boolean; value: string | null }
 const view = (stored: Stored, extra: Record<string, unknown> = {}) => ({
   result: stored,
-  verified: true,
-  batchId: 3,
+  batchId: 3n,
+  check: { proofs: 1, rootChecked: true, pathsChecked: true },
   ...extra,
 })
 
@@ -166,12 +167,70 @@ describe('StorageBrowser', () => {
     w.unmount()
   })
 
-  it('shows Pending for a value the gateway did not verify', async () => {
-    useStorage({ '01': hex64(1) }, { verified: false })
+  it('shows Pending for a value whose root Settlement did not confirm', async () => {
+    const storage = vi.fn(async () => ({
+      unverified: { batchId: 3n, result: { present: true, value: hex64(1) } },
+      check: { proofs: 1, rootChecked: false, pathsChecked: true },
+    }))
+    useFakeClient({ contracts: vi.fn(async () => ({ storage })) })
     const w = await render()
+    expect(entry(w, 'total').find('[data-slot="storage-value"]').text()).toBe('1')
     expect(
       entry(w, 'total').find('[data-slot="verification-badge"]').attributes('data-state')
     ).toBe('pending')
+    w.unmount()
+  })
+
+  it('shows Gateway for a value the gateway sent no proof for', async () => {
+    useStorage({ '01': hex64(1) }, { check: { proofs: 0, rootChecked: true, pathsChecked: false } })
+    const w = await render()
+    expect(
+      entry(w, 'total').find('[data-slot="verification-badge"]').attributes('data-state')
+    ).toBe('gateway')
+    w.unmount()
+  })
+
+  it('shows a stale read as Pending with the stale note, not as a failed check', async () => {
+    const storage = vi.fn(async () => {
+      throw new StaleAnswerError('zeno_read', 'Settlement has not finalized batch 3')
+    })
+    useFakeClient({ contracts: vi.fn(async () => ({ storage })) })
+    const w = await render({ tag: 'finalized' })
+    const card = entry(w, 'total')
+    expect(card.find('[data-slot="verification-badge"]').attributes('data-state')).toBe('pending')
+    expect(card.find('[data-slot="storage-stale"]').text()).toBe(STALE_NOTE)
+    expect(card.find('[role="alert"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('turns a shown result Pending when a later read is stale, and Verified again when the next read passes', async () => {
+    const answers: (() => unknown)[] = [
+      () => view({ present: true, value: hex64(1) }),
+      () => {
+        throw new StaleAnswerError('zeno_read', 'Settlement has not finalized batch 3')
+      },
+      () => view({ present: true, value: hex64(2) }),
+    ]
+    const storage = vi.fn(async () => answers.shift()!())
+    useFakeClient({ contracts: vi.fn(async () => ({ storage })) })
+    const w = await render()
+    const card = entry(w, 'total')
+    const badge = () => card.find('[data-slot="verification-badge"]').attributes('data-state')
+    const readAgain = async () => {
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Refresh')!
+        .trigger('click')
+      await flushPromises()
+    }
+    expect(badge()).toBe('verified')
+    await readAgain()
+    expect(card.find('[data-slot="storage-stale"]').text()).toBe(STALE_NOTE)
+    expect(badge()).toBe('pending')
+    await readAgain()
+    expect(card.find('[data-slot="storage-stale"]').exists()).toBe(false)
+    expect(card.find('[data-slot="storage-value"]').text()).toBe('2')
+    expect(badge()).toBe('verified')
     w.unmount()
   })
 

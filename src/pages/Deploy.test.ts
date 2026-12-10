@@ -2,11 +2,13 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { Hash } from 'znn-typescript-sdk'
+import { WASM_DEPLOYER } from 'zeno-client'
 import { h } from 'vue'
-import { TooltipProvider } from 'nom-ui'
+import { TooltipProvider } from 'nom-ui-vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { AccountService, ContractRegistryService, SettlementService, ZenonService } from '@/core'
-import { connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
+import { DOMAIN_RUNTIME_CONFIG, connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
 import { useNetwork } from '@/core/composables/useNetwork'
 import { setTrackerFactory } from '@/core/composables/useTxTracker'
 import { setDeployService, useDeploy } from '@/core/composables/useDeploy'
@@ -42,8 +44,9 @@ async function render(path: string) {
 function stubNodeServices() {
   useFakeNode()
   vi.spyOn(SettlementService, 'getInstance').mockReturnValue({
-    getPeripheryConfig: async () => ({ znnPerByteOfBytecode: 100n }),
-    getDeployRecords: async () => ({ list: [] }),
+    getPeripheryConfig: async () => ({ znnPerByteOfPayload: 100n }),
+    getDomain: async () => ({ status: 0, runtimeConfig: DOMAIN_RUNTIME_CONFIG }),
+    getChunkedInputRecords: async () => ({ list: [] }),
     getDomains: async () => ({ list: [], count: 0 }),
     getPauseState: async () => null,
     getExecutorSet: async () => ({ list: [] }),
@@ -114,9 +117,12 @@ describe('Deploy page domain', () => {
   let sendHash = TX
   let codeHash = 'aa'.repeat(32)
   let holdResume = false
+  let refused = false
+  const reason = 'Settlement refused the finalize. Domain 1 is paused.'
 
   beforeEach(async () => {
     follow.mockClear()
+    refused = false
     sendHash = TX
     codeHash = 'aa'.repeat(32)
     holdResume = false
@@ -135,10 +141,11 @@ describe('Deploy page domain', () => {
             follow()
             onUpdate({
               sendHash,
+              refused,
               stage: 'finalized',
               proof,
               receipt: {
-                receipt: { status: 'SUCCESS', contractId: DEPLOYED, gasUsed: 1, abortCode: 0 },
+                receipt: { status: 'SUCCESS', contractId: DEPLOYED, gasUsed: 1n, abortCode: 0 },
                 events: [],
                 outbox: [],
                 returnData: '',
@@ -155,11 +162,12 @@ describe('Deploy page domain', () => {
         return []
       },
       journal: async () => null,
-      begin: async (input: { domainId: number; deployer: string }) => {
+      begin: async (input: { domainId: number; deployer: string; mode: string; upgradeContractId: string | null }) => {
         begun.push(input.domainId)
         return {
           id: 'j',
-          kind: 'deploy',
+          kind: input.mode,
+          contractId: input.upgradeContractId ?? undefined,
           domainId: input.domainId,
           deployer: input.deployer,
           codeHash,
@@ -168,6 +176,9 @@ describe('Deploy page domain', () => {
         }
       },
       resume: async () => (holdResume ? new Promise<never>(() => undefined) : 'submitted'),
+      matches: () => true,
+      save: async () => undefined,
+      refusalReason: async () => reason,
     } as unknown as DeployService)
     useDeploy().reset()
     useDeploy().configureUpgrade(null)
@@ -401,6 +412,56 @@ describe('Deploy page domain', () => {
     w.unmount()
   })
 
+  it('shows the upgrade target on the load, review, send and result steps', async () => {
+    const w = await render(`/deploy?upgrade=${CONTRACT}&domain=1`)
+    const target = () => w.find('[data-slot="deploy-target"]').html()
+    expect(target()).toContain(CONTRACT)
+    await useDeploy().loadModule(WASM)
+    await flushPromises()
+    await button(w, 'Continue')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().step.value).toBe(3))
+    await flushPromises()
+    expect(target()).toContain(CONTRACT)
+    holdResume = true
+    await button(w, 'Send')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().step.value).toBe(4))
+    await flushPromises()
+    expect(target()).toContain(CONTRACT)
+    holdResume = false
+    useDeploy().step.value = 5
+    await flushPromises()
+    expect(target()).toContain(CONTRACT)
+    w.unmount()
+  })
+
+  it('returns to the load step when the route moves to another upgrade target at the review', async () => {
+    const other = 'cd'.repeat(32)
+    const w = await render(`/deploy?upgrade=${CONTRACT}&domain=1`)
+    await useDeploy().loadModule(WASM)
+    await flushPromises()
+    await button(w, 'Continue')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().step.value).toBe(3))
+    await router.push(`/deploy?upgrade=${other}&domain=1`)
+    await flushPromises()
+    expect(useDeploy().step.value).toBe(1)
+    expect(useDeploy().reviewed.value).toBeNull()
+    expect(w.find('[data-slot="deploy-target"]').html()).toContain(other)
+    w.unmount()
+  })
+
+  it('ends the finalize step with the cause when the tracker reports the finalize refused', async () => {
+    refused = true
+    const w = await render('/deploy?domain=1')
+    await toReview(w)
+    await button(w, 'Send')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().phase.value).toBe('failed'))
+    await flushPromises()
+    expect(useDeploy().step.value).toBe(4)
+    expect(w.text()).toContain('Domain 1 is paused.')
+    expect(button(w, 'Retry')).toBeDefined()
+    w.unmount()
+  })
+
   describe('a domain change while the plan builds', () => {
     const upgradeTo = (domain: number) => `/deploy?upgrade=${CONTRACT}&domain=${domain}`
 
@@ -415,7 +476,8 @@ describe('Deploy page domain', () => {
       let release: (v: unknown) => void = () => undefined
       vi.mocked(SettlementService.getInstance).mockReturnValue({
         getPeripheryConfig: () => new Promise((resolve) => (release = resolve)),
-        getDeployRecords: async () => ({ list: [] }),
+        getDomain: async () => ({ status: 0, runtimeConfig: DOMAIN_RUNTIME_CONFIG }),
+        getChunkedInputRecords: async () => ({ list: [] }),
         getDomains: async () => ({ list: [], count: 0 }),
         getFrontierHeight: async () => 100,
       } as unknown as SettlementService)
@@ -423,7 +485,7 @@ describe('Deploy page domain', () => {
       await toBuilding(w)
       await router.push(upgradeTo(3))
       await flushPromises()
-      release({ znnPerByteOfBytecode: 100n })
+      release({ znnPerByteOfPayload: 100n })
       await flushPromises()
       expect(useDeploy().step.value).toBe(1)
       expect(useDeploy().plannedDomainId.value).toBeNull()
@@ -484,13 +546,36 @@ describe('Deploy page domain', () => {
     w.unmount()
   })
 
+  it('shows the policy and owner of an unfinished deploy and a link to continue an upgrade', async () => {
+    setDeployService({
+      journals: async () => [
+        { id: 'd', kind: 'deploy', domainId: 1, codeHash: 'bb'.repeat(32), policy: 'OWNER_UPGRADEABLE', owner: 'z1qowner', steps: [{ status: 'waiting' }] },
+        { id: 'o', kind: 'deploy', domainId: 1, codeHash: 'cc'.repeat(32), steps: [{ status: 'waiting' }] },
+        { id: 'u', kind: 'upgrade', domainId: 3, codeHash: 'dd'.repeat(32), contractId: CONTRACT, steps: [{ status: 'waiting' }] },
+      ],
+    } as unknown as DeployService)
+    const w = await render('/deploy')
+    const policies = w.findAll('[data-slot="journal-policy"]').map((e) => e.text())
+    expect(policies[0]).toContain('OWNER_UPGRADEABLE')
+    expect(policies[0]).toContain('z1qowner')
+    expect(policies[1]).toBe('Policy not recorded')
+    const link = w.find('[data-slot="journal-upgrade-link"]')
+    expect(link.text()).toBe(`Continue the upgrade of ${CONTRACT}`)
+    expect(link.attributes('href')).toBe(`/deploy?upgrade=${CONTRACT}&domain=3`)
+    w.unmount()
+  })
+
   it('lists the unfinished deploys on L1 of the page domain', async () => {
     const asked: number[] = []
     vi.mocked(SettlementService.getInstance).mockReturnValue({
-      getDeployRecords: async (domainId: number) => {
+      getDomain: async () => ({ status: 0, runtimeConfig: DOMAIN_RUNTIME_CONFIG }),
+      getChunkedInputRecords: async (domainId: number) => {
         asked.push(domainId)
+        const record = (payloadHash: string, targetContract: unknown) => ({
+          payloadHash: { toString: () => payloadHash }, targetContract, receivedCount: 1, chunkCount: 3, isExpired: false, expiresAtHeight: 150,
+        })
         return {
-          list: [{ codeHash: { toString: () => 'ab'.repeat(32) }, receivedCount: 1, chunkCount: 3, isExpired: false, expiresAtHeight: 150 }],
+          list: [record('ab'.repeat(32), WASM_DEPLOYER), record('cd'.repeat(32), Hash.parse('22'.repeat(32)))],
         }
       },
       getDomains: async () => ({ list: [], count: 0 }),
@@ -504,6 +589,7 @@ describe('Deploy page domain', () => {
     const w = await render('/deploy?domain=2')
     expect(asked).toContain(2)
     expect(w.find('[data-slot="l1-records"]').exists()).toBe(true)
+    expect(w.findAll('[data-slot="l1-records"] tbody tr')).toHaveLength(1)
     w.unmount()
   })
 })

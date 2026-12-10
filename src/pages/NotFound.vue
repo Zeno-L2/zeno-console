@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
-import { Button, Heading, Text } from 'nom-ui'
+import { Button, Heading, Text } from 'nom-ui-vue'
 </script>
 
 <template>

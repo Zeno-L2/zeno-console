@@ -1,6 +1,6 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import type { Ref } from 'vue'
-import type { Page } from 'zeno-client'
+import type { Page, Unverified } from 'zeno-client'
 import { DEFAULT_PAGE_SIZE } from '@/config'
 
 export const CURSOR_PAGE_SIZES = [10, 25, 50, 100]
@@ -11,7 +11,7 @@ export const CURSOR_PAGE_SIZES = [10, 25, 50, 100]
  * page (null for the first) and the page size.
  */
 export function useCursorList<T>(
-  fetchPage: (cursor: string | null, limit: number) => Promise<Page<T>>,
+  fetchPage: (cursor: string | null, limit: number) => Promise<Unverified<Page<T>>>,
   errorMessage = 'Failed to load list'
 ) {
   /** The last page loaded, with its batchId (null when no batch has reached the tag) and verified. */
@@ -41,7 +41,7 @@ export function useCursorList<T>(
     try {
       const result = await fetchPage(stack[stack.length - 1], pageSize.value)
       if (id !== requestId) return
-      page.value = result
+      page.value = result.unverified
       cursors.value = stack
     } catch (err) {
       if (id !== requestId) return

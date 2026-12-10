@@ -7,8 +7,8 @@ import { mountAt } from '../../test/helpers'
 import Settings from './Settings.vue'
 
 const show = vi.fn()
-vi.mock('nom-ui', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('nom-ui')>()),
+vi.mock('nom-ui-vue', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('nom-ui-vue')>()),
   useToast: () => ({ show }),
 }))
 
@@ -20,6 +20,8 @@ async function render() {
   const { wrapper } = await mountAt('/settings', routes)
   return wrapper
 }
+
+const LOOPBACK = 'The local runner URL must be http on 127.0.0.1, localhost or [::1], where zeno-exec serve listens.'
 
 describe('Settings', () => {
   beforeEach(async () => {
@@ -38,13 +40,12 @@ describe('Settings', () => {
       gatewayUrl: 'ws://gw.example:1',
       domainId: 5,
       localRunnerUrl: 'http://127.0.0.1:9000',
-      adminAddress: 'z1admin',
     })
     const w = await render()
     expect((w.find('#gateway-url').element as HTMLInputElement).value).toBe('ws://gw.example:1')
     expect((w.find('#domain-id').element as HTMLInputElement).value).toBe('5')
     expect((w.find('#local-runner-url').element as HTMLInputElement).value).toBe('http://127.0.0.1:9000')
-    expect((w.find('#admin-address').element as HTMLInputElement).value).toBe('z1admin')
+    expect(w.find('#admin-address').exists()).toBe(false)
     expect(w.text()).toContain('WebSocket URL lets the send tracker follow receipts by subscription')
     w.unmount()
   })
@@ -62,7 +63,6 @@ describe('Settings', () => {
     await w.find('#gateway-url').setValue('wss://gw.example:2')
     await w.find('#domain-id').setValue('4')
     await w.find('#local-runner-url').setValue(' http://127.0.0.1:9001 ')
-    await w.find('#admin-address').setValue(' z1admin ')
     await button(w, 'Save').trigger('click')
     await flushPromises()
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_SETTINGS) ?? '{}')
@@ -70,17 +70,16 @@ describe('Settings', () => {
       gatewayUrl: 'wss://gw.example:2',
       domainId: 4,
       localRunnerUrl: 'http://127.0.0.1:9001',
-      adminAddress: 'z1admin',
     })
     expect(show).toHaveBeenCalledWith('Settings saved', 'success')
     w.unmount()
   })
 
-  it('saves an empty administrator address', async () => {
+  it('saves settings that carry no administrator address', async () => {
     const w = await render()
     await button(w, 'Save').trigger('click')
     await flushPromises()
-    expect(useSettings().settings.value.adminAddress).toBe('')
+    expect(useSettings().settings.value).not.toHaveProperty('adminAddress')
     expect(show).toHaveBeenCalledWith('Settings saved', 'success')
     w.unmount()
   })
@@ -95,12 +94,12 @@ describe('Settings', () => {
     w.unmount()
   })
 
-  it('rejects a local runner URL that is not http or https', async () => {
+  it.each(['ws://runner.example', 'https://runner.example', 'https://127.0.0.1:8547'])('rejects the local runner URL %s', async (url) => {
     const w = await render()
-    await w.find('#local-runner-url').setValue('ws://runner.example')
+    await w.find('#local-runner-url').setValue(url)
     await button(w, 'Save').trigger('click')
     await flushPromises()
-    expect(show).toHaveBeenCalledWith('The local runner URL must start with http or https', 'error')
+    expect(show).toHaveBeenCalledWith(LOOPBACK, 'error')
     expect(localStorage.getItem(STORAGE_KEY_SETTINGS)).toBeNull()
     w.unmount()
   })
@@ -148,11 +147,11 @@ describe('Settings', () => {
     await w.find('#local-runner-url').setValue('')
     await button(w, 'Save').trigger('click')
     await flushPromises()
-    expect(show).toHaveBeenCalledWith('The local runner URL must start with http or https', 'error')
+    expect(show).toHaveBeenCalledWith(LOOPBACK, 'error')
     w.unmount()
   })
 
-  it.each(['http://127.0.0.1:8547', 'https://runner.example'])('accepts the local runner URL %s', async (url) => {
+  it.each(['http://127.0.0.1:8547', 'http://[::1]:8547'])('accepts the local runner URL %s', async (url) => {
     const w = await render()
     await w.find('#local-runner-url').setValue(url)
     await button(w, 'Save').trigger('click')
@@ -161,15 +160,13 @@ describe('Settings', () => {
     w.unmount()
   })
 
-  it('restores the local runner URL and clears the administrator address', async () => {
+  it('restores the local runner URL', async () => {
     const defaults = { ...useSettings().settings.value }
-    await useSettings().update({ localRunnerUrl: 'http://127.0.0.1:9', adminAddress: 'z1admin' })
+    await useSettings().update({ localRunnerUrl: 'http://127.0.0.1:9' })
     const w = await render()
     await button(w, 'Restore defaults').trigger('click')
     await flushPromises()
     expect(useSettings().settings.value.localRunnerUrl).toBe(defaults.localRunnerUrl)
-    expect(useSettings().settings.value.adminAddress).toBe(defaults.adminAddress)
-    expect((w.find('#admin-address').element as HTMLInputElement).value).toBe(defaults.adminAddress)
     w.unmount()
   })
 })

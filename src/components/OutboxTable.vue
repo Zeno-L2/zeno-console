@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
-import { Address, Amount, Badge, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui'
+import { Address, Amount, Badge, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui-vue'
 import type { DomainStatus, OutboxItem } from 'zeno-client'
 import { VerificationBadge } from '@/components'
 import { WITHDRAWAL_STATE_LABEL, describeAsset } from '@/core'
@@ -60,7 +60,7 @@ defineProps<{
             {{ WITHDRAWAL_STATE_LABEL[states.get(item.outboxId)!].label }}
           </Badge>
         </TableCell>
-        <TableCell><VerificationBadge :verified="item.verified" :domain-status="domainStatus" /></TableCell>
+        <TableCell><VerificationBadge :check="null" :domain-status="domainStatus" /></TableCell>
       </TableRow>
     </TableBody>
   </Table>

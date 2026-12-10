@@ -1,13 +1,17 @@
-import { settlement } from 'znn-typescript-sdk'
+import { Address, Hash, QSR_ZTS, ZNN_ZTS, settlement } from 'znn-typescript-sdk'
 import type { AccountBlockTemplate } from 'znn-typescript-sdk'
 import { BLOCK_TIME_SECONDS } from '../config'
+import type { NetworkRules } from '../config'
 import { storageService } from './storage/storage-service'
 import type { StorageAdapter } from '../types/index'
 import { hashOf } from './admin-actions'
 import type { AdminAction, Hashed } from './admin-actions'
 import { SettlementWriteService } from './settlement-write-service'
+import { inForce } from './pause'
+import { SendUnconfirmedError, SignerMismatchError } from './wallet-provider'
 import type { WalletProviderService } from './wallet-provider-service'
 import { SettlementService } from './settlement-service'
+import { AccountService } from './account-service'
 import { lazyWallet } from './wallet-loader'
 import { liveLedger } from './tracker-ledger'
 import type { TrackerLedger } from './tx-tracker-service'
@@ -47,7 +51,8 @@ const PAUSE_READ_ATTEMPTS = 6
 export interface AdminDeps {
   writer: SettlementWriteService
   wallet: Pick<WalletProviderService, 'send'>
-  reads: Pick<SettlementService, 'getPauseState'>
+  reads: Pick<SettlementService, 'getPauseState' | 'getFrontierHeight' | 'getAssetInfo'>
+  tokens: Pick<AccountService, 'getTokenOwner'>
   ledger: TrackerLedger
   storage: StorageAdapter
   now: () => number
@@ -66,8 +71,8 @@ export class AdminService {
   constructor(private readonly deps: AdminDeps) {}
 
   /** Parses the typed values for `action`. Throws an Error that names the bad field. */
-  parse(action: AdminAction, texts: Record<string, string>): { params: unknown; hashed: Hashed } {
-    const params = action.parse(texts as never)
+  parse(action: AdminAction, texts: Record<string, string>, rules: NetworkRules | null): { params: unknown; hashed: Hashed } {
+    const params = action.parse(texts as never, rules)
     return { params, hashed: hashOf(action, params) }
   }
 
@@ -87,22 +92,32 @@ export class AdminService {
   }
 
   /**
-   * Publishes `template` through the wallet. Throws AdminSendError when the
-   * wallet reports a signer other than `admin`, because Settlement refuses
-   * an administrator send from any other address.
+   * Publishes `template` through the wallet. Throws AdminSendError when
+   * the wallet reports no signer, or one other than `admin`, which
+   * Settlement refuses, or when the console cannot confirm the send on
+   * its node (not refused: the send may be published).
    */
-  private async publish(template: AccountBlockTemplate, admin: string): Promise<{ hash: string; signerKnown: boolean }> {
-    const published = (await this.deps.wallet.send(template)) as { hash?: unknown; address?: unknown } | null
-    const hash = typeof published?.hash === 'string' ? published.hash : ''
-    const address = published?.address
-    if (typeof address === 'string' && address !== admin) {
+  private async publish(template: AccountBlockTemplate, admin: string): Promise<string> {
+    try {
+      const published = (await this.deps.wallet.send(template, admin)) as { hash?: unknown } | null
+      return typeof published?.hash === 'string' ? published.hash : ''
+    } catch (error) {
+      if (error instanceof SendUnconfirmedError) {
+        throw new AdminSendError(error.message, error.sendHash)
+      }
+      if (!(error instanceof SignerMismatchError)) throw error
+      if (error.signer === null) {
+        throw new AdminSendError(
+          "The wallet did not report which account signed this send, so the console cannot tell whether Settlement accepted it. Check the signer on the send's page before you rely on it.",
+          error.sendHash
+        )
+      }
       throw new AdminSendError(
-        `The wallet signed this send with ${address}, not the administrator ${admin}. Settlement refuses it, so nothing changed. Switch the wallet to the administrator account and send again.`,
-        hash,
-        true,
+        `The wallet signed this send with ${error.signer}, not the administrator ${admin}. Settlement refuses it, so nothing changed. Switch the wallet to the administrator account and send again.`,
+        error.sendHash,
+        true
       )
     }
-    return { hash, signerKnown: typeof address === 'string' }
   }
 
   /**
@@ -110,21 +125,46 @@ export class AdminService {
    * and, once it is due, applies it: Settlement compares the parameters
    * with the pending hash. Resolves with the published block's hash once Settlement's receive block shows success.
    */
-  async send(action: AdminAction, texts: Record<string, string>, admin: string): Promise<string> {
-    const { params, hashed } = this.parse(action, texts)
+  async send(action: AdminAction, texts: Record<string, string>, rules: NetworkRules): Promise<string> {
+    const { params, hashed } = this.parse(action, texts, rules)
+    if (action.method === 'SetAssetConfig') {
+      const { domainId, assetId, maxBatchWithdrawal } = params as {
+        domainId: number
+        assetId: Hash
+        maxBatchWithdrawal: bigint
+      }
+      await this.checkEmbeddedOwned(assetId)
+      const stored = await this.deps.reads.getAssetInfo(domainId, assetId)
+      if (stored !== null && maxBatchWithdrawal < stored.maxBatchWithdrawal) {
+        throw new Error(
+          `Domain ${domainId} holds a limit of ${stored.maxBatchWithdrawal} base units for this asset, and Settlement refuses a lower one.`
+        )
+      }
+    }
     const template = action.build(this.deps.writer, params as never)
-    const { hash, signerKnown } = await this.publish(template, admin)
+    const hash = await this.publish(template, rules.administrator)
     const all = await this.proposals()
     all[hashed.key] = { method: action.method, texts, hash: hashed.hash, sendHash: hash, sentAt: this.deps.now() }
     await this.deps.storage.set(STORAGE_KEY_ADMIN_PROPOSALS, all)
-    if (!signerKnown) {
-      throw new AdminSendError(
-        "The wallet did not report which account signed this send, so the console cannot tell whether Settlement accepted it. Check the signer on the send's page before you rely on it.",
-        hash,
-      )
-    }
     await this.confirmReceived(hash)
     return hash
+  }
+
+  /**
+   * Settlement takes an asset limit only for an embedded-owned asset: ZNN,
+   * QSR, or a token whose owner is an embedded contract. Throws an Error
+   * that names the token otherwise, so no send is built.
+   */
+  private async checkEmbeddedOwned(assetId: Hash): Promise<void> {
+    const zts = settlement.ztsFromAssetId(assetId).toString()
+    if (zts === ZNN_ZTS.toString() || zts === QSR_ZTS.toString()) return
+    const owner = await this.deps.tokens.getTokenOwner(zts)
+    if (owner === null) throw new Error(`No token ${zts} exists on L1, so Settlement refuses a limit for it.`)
+    if (Address.parse(owner).getBytes()[0] !== 1) {
+      throw new Error(
+        `${zts} is a user-issued token: its owner ${owner} is not an embedded contract, so Settlement refuses a limit for it. Its deposits are uncapped.`,
+      )
+    }
   }
 
   /**
@@ -156,12 +196,17 @@ export class AdminService {
     )
   }
 
-  /** Pause and resume apply at once. They are not time-challenged. Resolves once Settlement shows the change. */
-  async pause(request: PauseRequest, admin: string): Promise<string> {
+  /**
+   * Pause and resume apply at once, outside the time challenge.
+   * Resolves once Settlement received the send, did not refuse it and
+   * shows the change.
+   */
+  async pause(request: PauseRequest, rules: NetworkRules): Promise<string> {
     const scopes: number[] = [settlement.PauseScope.PAUSE_SUBMIT, settlement.PauseScope.PAUSE_RELAY]
     if (!scopes.includes(request.scope)) throw new Error('Choose what to pause.')
     const template = this.deps.writer.pause(request.domainId, request.isGlobal, request.scope, request.active)
-    const { hash } = await this.publish(template, admin)
+    const hash = await this.publish(template, rules.administrator)
+    await this.confirmReceived(hash)
     for (let attempt = 0; attempt < PAUSE_READ_ATTEMPTS; attempt++) {
       await this.deps.sleep(BLOCK_TIME_SECONDS * 1000)
       if (await this.pauseShown(request)) return hash
@@ -172,13 +217,24 @@ export class AdminService {
     )
   }
 
-  /** True when Settlement's stored pause state matches `request`. A read error counts as not shown. */
+  /**
+   * True when Settlement's pause state shows `request` took effect.
+   * A pause must be in force (flag set, end height above the
+   * frontier), because a lapsed flag stays set after a refused
+   * re-set. A resume shows once the flag is clear. A read error
+   * counts as not shown.
+   */
   private async pauseShown(request: PauseRequest): Promise<boolean> {
     try {
-      const pause = await this.deps.reads.getPauseState()
+      const [pause, frontier] = await Promise.all([
+        this.deps.reads.getPauseState(),
+        this.deps.reads.getFrontierHeight(),
+      ])
       const entry = request.isGlobal ? pause.global : pause.domains.find((d) => d.domainId === request.domainId)
-      const field = request.scope === settlement.PauseScope.PAUSE_SUBMIT ? 'submitPaused' : 'relayPaused'
-      return (entry?.[field] ?? false) === request.active
+      const submit = request.scope === settlement.PauseScope.PAUSE_SUBMIT
+      const flag = (submit ? entry?.submitPaused : entry?.relayPaused) ?? false
+      const end = (submit ? entry?.submitEndHeight : entry?.relayEndHeight) ?? 0
+      return request.active ? inForce(flag, end, frontier) : !flag
     } catch {
       return false
     }
@@ -190,6 +246,7 @@ export function createAdminService(): AdminService {
     writer: SettlementWriteService.getInstance(),
     wallet: lazyWallet,
     reads: SettlementService.getInstance(),
+    tokens: AccountService.getInstance(),
     ledger: liveLedger(),
     storage: storageService,
     now: Date.now,

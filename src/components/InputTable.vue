@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
-import { Address, Badge, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui'
+import { Address, Badge, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui-vue'
 import type { DomainStatus, InputItem } from 'zeno-client'
 import { VerificationBadge } from '@/components'
 
@@ -23,7 +23,7 @@ defineProps<{ items: InputItem[]; domainId: number; domainStatus: DomainStatus |
       </TableRow>
     </TableHeader>
     <TableBody>
-      <TableRow v-for="item in items" :key="item.globalInputIndex">
+      <TableRow v-for="item in items" :key="item.globalInputIndex.toString()">
         <TableCell class="font-mono tabular-nums">{{ item.globalInputIndex }}</TableCell>
         <TableCell>
           <Address :address="item.sendHash" :link-as="RouterLink" :to="`/tx/${item.sendHash}`" :start="10" :end="8" />
@@ -52,7 +52,7 @@ defineProps<{ items: InputItem[]; domainId: number; domainStatus: DomainStatus |
         <TableCell>
           <Badge :variant="item.receipt.status === 'SUCCESS' ? 'success' : 'destructive'">{{ item.receipt.status }}</Badge>
         </TableCell>
-        <TableCell><VerificationBadge :verified="item.verified" :domain-status="domainStatus" /></TableCell>
+        <TableCell><VerificationBadge :check="null" :domain-status="domainStatus" /></TableCell>
       </TableRow>
     </TableBody>
   </Table>

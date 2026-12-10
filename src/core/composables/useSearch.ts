@@ -1,6 +1,7 @@
 import type { Router } from 'vue-router'
 import { NotFoundError, TagUnavailableError, UnknownDomainError, UnsupportedProfileError } from 'zeno-client'
 import { GatewayService } from '../gateway-service'
+import { answerOf } from '../verification'
 import { useDomains } from './useDomains'
 
 const ADDRESS_PATTERN = /^z1[0-9a-z]{38}$/
@@ -49,7 +50,7 @@ export function useSearch() {
     const targets: [() => Promise<boolean>, string, ((err: unknown) => boolean)?][] = [
       [async () => !!(await (await gateway.client()).getReceipt(id)), `/tx/${id}`],
       [
-        async () => (await (await (await gateway.client()).contracts(domainId)).contract(id)).result.codeHash != null,
+        async () => answerOf(await (await (await gateway.client()).contracts(domainId)).contract(id)).result?.codeHash != null,
         `/contracts/${domainId}/${id}`,
         // A domain without the contracts profile, or one the gateway does not serve, has no contracts.
         (err) => err instanceof UnsupportedProfileError || err instanceof UnknownDomainError,

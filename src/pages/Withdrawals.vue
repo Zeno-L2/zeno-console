@@ -23,9 +23,10 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
 import { WITHDRAWAL_STATE_LABEL, describeAsset, useDomains } from '@/core'
+import { VerificationBadge } from '@/components'
 import DomainSelect from '@/components/DomainSelect.vue'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 import { useWithdrawals } from '@/core/composables/useWithdrawals'
@@ -66,6 +67,7 @@ async function relay(outboxId: string) {
 }
 
 const relayable = computed(() => w.withdrawals.value.filter((x) => x.state === 'relayable').length)
+const awaitingFinality = computed(() => w.withdrawals.value.filter((x) => x.state === 'awaitingFinality').length)
 const emptyText = computed(() => {
   if (w.isLoading.value) return 'Reading the outbox.'
   if (w.more.value) return 'No withdrawals among the newest outbox messages.'
@@ -118,6 +120,7 @@ const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'que
         <CardDescription>
           A relay registers a withdrawal with Settlement. After the domain's delay, anyone can release
           the queue. <span class="font-mono tabular-nums">{{ relayable }}</span> ready to relay,
+          <span class="font-mono tabular-nums">{{ awaitingFinality }}</span> waiting for finality,
           <span class="font-mono tabular-nums">{{ queued }}</span> queued.
         </CardDescription>
       </CardHeader>
@@ -132,6 +135,7 @@ const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'que
               <TableHead>Recipient</TableHead>
               <TableHead>Batch</TableHead>
               <TableHead>State</TableHead>
+              <TableHead>Verification</TableHead>
               <TableHead />
             </TableRow>
           </TableHeader>
@@ -148,6 +152,7 @@ const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'que
               <TableCell>
                 <Badge :variant="WITHDRAWAL_STATE_LABEL[x.state].variant">{{ WITHDRAWAL_STATE_LABEL[x.state].label }}</Badge>
               </TableCell>
+              <TableCell><VerificationBadge :check="null" /></TableCell>
               <TableCell class="text-right">
                 <Button
                   v-if="x.state === 'relayable'"

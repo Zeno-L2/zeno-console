@@ -23,4 +23,13 @@ describe('loadWallet', () => {
     await expect(loadWallet()).rejects.toThrow()
     await expect(loadWallet()).resolves.toEqual({ id: 'adapter' })
   })
+
+  it('passes the signer through the lazy wallet to the adapter', async () => {
+    const send = vi.fn(async () => ({ hash: 'ab', address: 'z1signer' }))
+    vi.doMock('./wallet-provider-service', () => ({ WalletProviderService: { getInstance: () => ({ send }) } }))
+    const { lazyWallet } = await import('./wallet-loader')
+    const template = { id: 'template' } as never
+    await lazyWallet.send(template, 'z1signer')
+    expect(send).toHaveBeenCalledWith(template, 'z1signer')
+  })
 })

@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
-import { TooltipProvider } from 'nom-ui'
-import { Hash, SettlementTimeChallenge } from 'znn-typescript-sdk'
+import { TooltipProvider } from 'nom-ui-vue'
+import { Hash, SettlementTimeChallenge, settlement } from 'znn-typescript-sdk'
 import { SettlementService, useSettings, useSettlement } from '@/core'
 import { fakeZenonService } from '../../test/rpc-fixture'
-import { ADDRESS, connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
+import { DEVNET_ADMIN, connectWallet, disconnectWallet, setNodeChain } from '@/core/composables/call-test-helpers'
+import { NETWORK_RULES } from '@/config'
 import { actionFor, hashOf } from '@/core/admin-actions'
 import { setAdminService, useAdmin } from '@/core/composables/useAdmin'
 import { AdminSendError } from '@/core/admin-service'
@@ -13,10 +14,10 @@ import type { AdminService } from '@/core/admin-service'
 import AdminActionForm from './AdminActionForm.vue'
 
 const action = actionFor('SetPeripheryConfig')
-const texts = { znnPerByteOfBytecode: '100', znnPerByteOfState: '200' }
-const hashed = hashOf(action, action.parse(texts))
+const texts = { znnPerByteOfPayload: '100', znnPerByteOfState: '200', fallbackDelay: '10' }
+const hashed = hashOf(action, action.parse(texts, NETWORK_RULES[69]))
 
-const challenge = (hash: string, due: number) => new SettlementTimeChallenge(hashed.key, Hash.parse(hash), due - 100, due)
+const challenge = (hash: string, due: number) => new SettlementTimeChallenge(hashed.key, Hash.parse(hash), due - 100, due, due + 1000, false)
 
 /** The administrator address each fake send received. */
 const admins: string[] = []
@@ -29,12 +30,12 @@ function fakeService(saved: Record<string, string> | null = null, refusal: Error
   admins.length = 0
   const service = {
     parse: (a: typeof action, t: Record<string, string>) => {
-      const params = a.parse(t as never)
+      const params = a.parse(t as never, NETWORK_RULES[69])
       return { params, hashed: hashOf(a, params) }
     },
-    send: async (_a: unknown, t: Record<string, string>, admin: string) => {
+    send: async (_a: unknown, t: Record<string, string>, rules: { administrator: string }) => {
       sends.push(t)
-      admins.push(admin)
+      admins.push(rules.administrator)
       if (refusal) throw refusal
       return 'cd'.repeat(32)
     },
@@ -44,8 +45,8 @@ function fakeService(saved: Record<string, string> | null = null, refusal: Error
   return sends
 }
 
-async function render() {
-  const wrapper = mount({ render: () => h(TooltipProvider, null, () => h(AdminActionForm, { action, onSent: (hash: string) => emitted.push(hash) })) })
+async function render(shown: typeof action = action) {
+  const wrapper = mount({ render: () => h(TooltipProvider, null, () => h(AdminActionForm, { action: shown, onSent: (hash: string) => emitted.push(hash) })) })
   await flushPromises()
   return wrapper
 }
@@ -62,15 +63,22 @@ describe('AdminActionForm', () => {
 
   beforeEach(async () => {
     vi.spyOn(SettlementService, 'getInstance').mockReturnValue(new SettlementService(fakeZenonService(1000).service))
-    await connectWallet()
-    await useSettings().update({ adminAddress: ADDRESS })
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
     s.challenges.value = []
     s.frontierHeight.value = 1000
+    useAdmin().records.value = new Map()
+    // The click-time overview read keeps the challenges the test set.
+    const svc = new SettlementService(fakeZenonService(1000).service)
+    vi.spyOn(svc, 'getTimeChallenges').mockImplementation(async () => ({ list: s.challenges.value }) as never)
+    vi.spyOn(svc, 'getFrontierHeight').mockImplementation(async () => s.frontierHeight.value)
+    vi.spyOn(SettlementService, 'getInstance').mockReturnValue(svc)
   })
   afterEach(async () => {
     setAdminService(null)
     await useSettings().reset()
     await disconnectWallet()
+    await setNodeChain(null)
     vi.restoreAllMocks()
   })
 
@@ -113,7 +121,7 @@ describe('AdminActionForm', () => {
     await flushPromises()
     expect(w.text()).toContain('The wallet signed this send with z1qother.')
     expect(useAdmin().lastHash.value).toBe(hash)
-    expect(admins).toEqual([ADDRESS])
+    expect(admins).toEqual([DEVNET_ADMIN])
   })
 
   it('blocks Execute before the due height and shows the momentums left', async () => {
@@ -157,7 +165,7 @@ describe('AdminActionForm', () => {
     s.challenges.value = [challenge(hashed.hash, 1800)]
     s.frontierHeight.value = 1800
     const w = await render()
-    await fill(w, { znnPerByteOfBytecode: '100', znnPerByteOfState: '201' })
+    await fill(w, { znnPerByteOfPayload: '100', znnPerByteOfState: '201', fallbackDelay: '10' })
     expect(submit(w).text()).toBe('Replace the pending proposal')
     expect(w.text()).not.toContain('Ready to execute')
     expect(sends).toEqual([])
@@ -166,24 +174,36 @@ describe('AdminActionForm', () => {
   it('explains an invalid value and keeps the button disabled', async () => {
     fakeService()
     const w = await render()
-    await fill(w, { znnPerByteOfBytecode: 'x', znnPerByteOfState: '1' })
+    await fill(w, { znnPerByteOfPayload: 'x', znnPerByteOfState: '1' })
     expect(w.find('[data-slot="admin-problem"]').text()).toContain('whole number')
+    expect(submit(w).attributes('disabled')).toBeDefined()
+  })
+
+  it('explains a runtime config the rules refuse and keeps the button disabled', async () => {
+    fakeService()
+    const registerDomain = actionFor('RegisterDomain')
+    const config = settlement.decodeRuntimeConfig(Uint8Array.from(Buffer.from(registerDomain.fields.find((f) => f.key === 'runtimeConfig')!.default!, 'hex')))
+    const runtimeConfig = Buffer.from(settlement.encodeRuntimeConfig({ ...config, maxReturnData: 40000 })).toString('hex')
+    const w = await render(registerDomain)
+    await fill(w, { domainId: '3', genesisStateRoot: '00'.repeat(32), withdrawalDelay: '100800', runtimeUpgradeDelay: '110000', runtimeConfig })
+    expect(w.find('[data-slot="admin-problem"]').text()).toContain('maxReturnData 40000 is above maxExecutionResult 32768')
     expect(submit(w).attributes('disabled')).toBeDefined()
   })
 
   it('loads the values saved for the same key', async () => {
     fakeService(texts)
     const w = await render()
-    await fill(w, { znnPerByteOfBytecode: '1', znnPerByteOfState: '2' })
+    await fill(w, { znnPerByteOfPayload: '1', znnPerByteOfState: '2', fallbackDelay: '11' })
     await w.findAll('button').find((b) => b.text() === 'Load saved values')?.trigger('click')
     await flushPromises()
-    expect((w.find('#a-znnPerByteOfBytecode').element as HTMLInputElement).value).toBe('100')
+    expect((w.find('#a-znnPerByteOfPayload').element as HTMLInputElement).value).toBe('100')
     expect((w.find('#a-znnPerByteOfState').element as HTMLInputElement).value).toBe('200')
   })
 
   it('refuses to send for an address that is not the administrator', async () => {
     const sends = fakeService()
-    await useSettings().update({ adminAddress: 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7' })
+    await disconnectWallet()
+    const stub = await connectWallet('z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7')
     const w = await render()
     await fill(w, texts)
     await submit(w).trigger('click')
@@ -191,5 +211,404 @@ describe('AdminActionForm', () => {
     expect(sends).toEqual([])
     expect(w.text()).toContain('Only the network administrator can send this.')
     expect(useAdmin().isAdmin.value).toBe(false)
+    expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
+  })
+
+  it('refuses a pause for another account without a wallet call', async () => {
+    fakeService()
+    await disconnectWallet()
+    const stub = await connectWallet('z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7')
+    const admin = useAdmin()
+    await admin.pause({ domainId: 1, isGlobal: false, scope: 2, active: true })
+    expect(admin.error.value).toBe('Only the network administrator can send this.')
+    expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
+  })
+
+  it('sends nothing on a chain whose administrator the console does not know', async () => {
+    const sends = fakeService()
+    await setNodeChain(7)
+    const admin = useAdmin()
+    await admin.send(action, texts)
+    expect(sends).toEqual([])
+    expect(admin.error.value).toContain('does not know Settlement\'s administrator on chain 7')
+  })
+
+  it('sends nothing when no chain is known, even for the account a stored setting names', async () => {
+    const sends = fakeService()
+    await setNodeChain(null)
+    await useSettings().update({ adminAddress: DEVNET_ADMIN } as never)
+    const admin = useAdmin()
+    await admin.send(action, texts)
+    await admin.pause({ domainId: 1, isGlobal: false, scope: 2, active: true })
+    expect(sends).toEqual([])
+    expect(admin.error.value).toContain('on chain unknown')
+  })
+
+  it('sends as the network administrator, not as an account a stored setting names', async () => {
+    const sends = fakeService()
+    await disconnectWallet()
+    const other = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7'
+    await connectWallet(other)
+    await useSettings().update({ adminAddress: other } as never)
+    const admin = useAdmin()
+    await admin.send(action, texts)
+    expect(sends).toEqual([])
+    expect(admin.error.value).toBe('Only the network administrator can send this.')
+  })
+
+  describe('a due RegisterDomain', () => {
+    const register = actionFor('RegisterDomain')
+    const rtexts = (over: Record<string, string> = {}) =>
+      Object.assign(
+        Object.fromEntries(register.fields.map((f) => [f.key, f.default ?? ''])),
+        { domainId: '30', genesisStateRoot: 'ab'.repeat(32), withdrawalDelay: '100800', runtimeUpgradeDelay: '110000' },
+        over
+      )
+    const paramsOf = (t: Record<string, string>) => register.parse(t, NETWORK_RULES[69]) as unknown as Record<string, number | bigint>
+    const recordOf = (t: Record<string, string>, over: Record<string, number> = {}) => {
+      const p = paramsOf(t)
+      return {
+        proposerPolicy: p.proposerPolicy as number,
+        finalityModel: p.finalityModel as number,
+        status: p.status as number,
+        withdrawalDelay: Number(p.withdrawalDelay),
+        runtimeUpgradeDelay: Number(p.runtimeUpgradeDelay),
+        ...over,
+      }
+    }
+    const dueFor = (t: Record<string, string>) => {
+      const h = hashOf(register, paramsOf(t))
+      return new SettlementTimeChallenge(h.key, Hash.parse(h.hash), 1700, 1800, 2800, false)
+    }
+
+    /** A SettlementService whose getDomain reads `box.record`. */
+    function nodeWith(box: {
+      record: ReturnType<typeof recordOf> | null
+      /** When set, the next reads wait for it. */
+      hold?: Promise<void>
+      /** When true, getDomain rejects. */
+      failRead?: boolean
+      /** When set, the overview read returns these challenges. */
+      challenges?: SettlementTimeChallenge[]
+      /** When true, the challenge list read rejects. */
+      failOverview?: boolean
+    }) {
+      const svc = new SettlementService(fakeZenonService(1000).service)
+      const reads: number[] = []
+      vi.spyOn(svc, 'getDomain').mockImplementation(async (id: number) => {
+        reads.push(id)
+        await box.hold
+        if (box.failRead) throw new Error('node down')
+        return box.record as never
+      })
+      // The overview read after a send keeps the due challenge in view.
+      vi.spyOn(svc, 'getTimeChallenges').mockImplementation(async () => {
+        if (box.failOverview) throw new Error('node down')
+        return { list: box.challenges ?? s.challenges.value } as never
+      })
+      vi.spyOn(svc, 'getFrontierHeight').mockResolvedValue(1800)
+      vi.spyOn(SettlementService, 'getInstance').mockReturnValue(svc)
+      return reads
+    }
+
+    /** An admin service that parses for real and runs `onSend`. */
+    function liveService(onSend: () => Promise<string>) {
+      const sends: Record<string, string>[] = []
+      setAdminService({
+        parse: (a: typeof action, t: Record<string, string>, rules: never) => {
+          const params = a.parse(t as never, rules)
+          return { params, hashed: hashOf(a, params) }
+        },
+        send: async (_a: unknown, t: Record<string, string>) => {
+          sends.push(t)
+          return onSend()
+        },
+        pause: async () => 'cd'.repeat(32),
+        saved: async () => null,
+      } as unknown as AdminService)
+      return sends
+    }
+
+    const due = { status: '1' }
+
+    it('shows no ready badge, names the status and disables the button when the status differs', async () => {
+      const t = rtexts(due)
+      nodeWith({ record: recordOf(t, { status: 0 }) })
+      liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = [dueFor(t)]
+      s.frontierHeight.value = 1800
+      const w = await render(register)
+      await fill(w, t)
+      expect(w.text()).not.toContain('Ready to execute')
+      expect(w.find('[data-slot="admin-blocked"]').text()).toContain('Status 1 differs')
+      expect(submit(w).attributes('disabled')).toBeDefined()
+    })
+
+    it('shows the ready badge with the last valid height when the record matches', async () => {
+      const t = rtexts({ status: '0' })
+      nodeWith({ record: recordOf(t) })
+      liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = [dueFor(t)]
+      s.frontierHeight.value = 1800
+      const w = await render(register)
+      await fill(w, t)
+      await vi.waitFor(() => expect(w.text()).toContain('Ready to execute before height 2800'))
+      expect(submit(w).text()).toBe('Execute')
+      expect(submit(w).attributes('disabled')).toBeUndefined()
+    })
+
+    it('reads a domain absent from the overview once', async () => {
+      const t = rtexts({ status: '0' })
+      const reads = nodeWith({ record: recordOf(t) })
+      liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = [dueFor(t)]
+      s.frontierHeight.value = 1800
+      const w = await render(register)
+      await fill(w, t)
+      await vi.waitFor(() => expect(w.text()).toContain('Ready to execute'))
+      expect(reads).toEqual([30])
+    })
+
+    it('refuses a send of a blocked proposal without a wallet call', async () => {
+      const t = rtexts(due)
+      nodeWith({ record: recordOf(t, { status: 0 }) })
+      const sends = liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = [dueFor(t)]
+      s.frontierHeight.value = 1800
+      const admin = useAdmin()
+      await admin.send(register, t)
+      expect(sends).toEqual([])
+      expect(admin.error.value).toContain('Status 1 differs')
+    })
+
+    it('shows Ready to execute after a status-only send, with no remount', async () => {
+      const t = rtexts(due)
+      const box = { record: recordOf(t, { status: 0 }) as ReturnType<typeof recordOf> | null }
+      const reads = nodeWith(box)
+      const sends = liveService(async () => {
+        box.record = recordOf(t)
+        return 'cd'.repeat(32)
+      })
+      s.challenges.value = [dueFor(t)]
+      s.frontierHeight.value = 1800
+      const w = await render(register)
+      await fill(w, t)
+      expect(w.find('[data-slot="admin-blocked"]').exists()).toBe(true)
+      const before = reads.length
+      // A send through the service stands in for the status-only send.
+      await useAdmin().send(actionFor('SetPeripheryConfig'), texts)
+      await flushPromises()
+      expect(sends).toHaveLength(1)
+      await vi.waitFor(() => expect(w.text()).toContain('Ready to execute'))
+      expect(reads.length).toBeGreaterThan(before)
+    })
+
+    it('reads the record again after a send that failed', async () => {
+      const t = rtexts(due)
+      const box = { record: recordOf(t, { status: 0 }) as ReturnType<typeof recordOf> | null }
+      const reads = nodeWith(box)
+      liveService(async () => {
+        box.record = recordOf(t)
+        throw new AdminSendError('Settlement refused this send.', 'cd'.repeat(32), true)
+      })
+      s.challenges.value = [dueFor(t)]
+      s.frontierHeight.value = 1800
+      const w = await render(register)
+      await fill(w, t)
+      const before = reads.length
+      await useAdmin().send(actionFor('SetPeripheryConfig'), texts)
+      await flushPromises()
+      await vi.waitFor(() => expect(w.text()).toContain('Ready to execute'))
+      expect(reads.length).toBeGreaterThan(before)
+    })
+
+    it('keeps the record cache when the gate refuses the account or a proposal is blocked', async () => {
+      const t = rtexts(due)
+      const reads = nodeWith({ record: recordOf(t, { status: 0 }) })
+      const sends = liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = [dueFor(t)]
+      s.frontierHeight.value = 1800
+      const admin = useAdmin()
+      await admin.loadDomain(30)
+      expect(admin.records.value.has(30)).toBe(true)
+      await admin.send(register, t)
+      expect(admin.error.value).toContain('Status 1 differs')
+      expect(admin.records.value.has(30)).toBe(true)
+      await disconnectWallet()
+      await connectWallet('z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7')
+      await admin.send(register, t)
+      expect(admin.error.value).toBe('Only the network administrator can send this.')
+      expect(admin.records.value.has(30)).toBe(true)
+      expect(sends).toEqual([])
+      expect(reads.length).toBeGreaterThan(0)
+    })
+
+    it('rereads the record at the click, so a record that changed after the badge showed blocks the send', async () => {
+      const t = rtexts({ status: '0' })
+      const box = { record: recordOf(t) as ReturnType<typeof recordOf> | null }
+      nodeWith(box)
+      const sends = liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = [dueFor(t)]
+      s.frontierHeight.value = 1800
+      const w = await render(register)
+      await fill(w, t)
+      await vi.waitFor(() => expect(w.text()).toContain('Ready to execute'))
+      box.record = recordOf(t, { withdrawalDelay: 5 })
+      const admin = useAdmin()
+      await admin.send(register, t)
+      expect(sends).toEqual([])
+      expect(admin.error.value).toContain('withdrawalDelay')
+    })
+
+    it('sends once when the button is clicked twice while the record is read', async () => {
+      const t = rtexts({ status: '0' })
+      const box = { record: recordOf(t) as ReturnType<typeof recordOf> | null, hold: undefined as Promise<void> | undefined }
+      nodeWith(box)
+      const sends = liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = [dueFor(t)]
+      s.frontierHeight.value = 1800
+      const w = await render(register)
+      await fill(w, t)
+      await vi.waitFor(() => expect(w.text()).toContain('Ready to execute'))
+      let release: () => void = () => undefined
+      box.hold = new Promise<void>((resolve) => (release = resolve))
+      await submit(w).trigger('click')
+      await submit(w).trigger('click')
+      release()
+      await flushPromises()
+      expect(sends).toHaveLength(1)
+    })
+
+    it('sends nothing when the record cannot be read at the click', async () => {
+      const t = rtexts({ status: '0' })
+      const box = { record: recordOf(t) as ReturnType<typeof recordOf> | null, failRead: false }
+      nodeWith(box)
+      const sends = liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = [dueFor(t)]
+      s.frontierHeight.value = 1800
+      const w = await render(register)
+      await fill(w, t)
+      await vi.waitFor(() => expect(w.text()).toContain('Ready to execute'))
+      box.failRead = true
+      const admin = useAdmin()
+      await admin.send(register, t)
+      expect(sends).toEqual([])
+      expect(admin.error.value).toContain("has not read domain 30's record")
+      expect(admin.records.value.has(30)).toBe(false)
+    })
+
+    it('sends nothing when a change pending since the badge showed would make Settlement refuse', async () => {
+      const t = rtexts({ status: '0' })
+      const box = { record: recordOf(t) as ReturnType<typeof recordOf> | null, challenges: undefined as SettlementTimeChallenge[] | undefined }
+      nodeWith(box)
+      const sends = liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = [dueFor(t)]
+      s.frontierHeight.value = 1800
+      const w = await render(register)
+      await fill(w, t)
+      await vi.waitFor(() => expect(w.text()).toContain('Ready to execute'))
+      const pendingConfig = new SettlementTimeChallenge('SetDomainConfig/30', Hash.parse('cd'.repeat(32)), 1790, 1900, 2900, false)
+      box.challenges = [dueFor(t), pendingConfig]
+      const admin = useAdmin()
+      await admin.send(register, t)
+      expect(sends).toEqual([])
+      expect(admin.error.value).toContain('A SetDomainConfig change is pending')
+    })
+
+    it('does not execute when the pending proposal changed or vanished during the reread', async () => {
+      const t = rtexts({ status: '0' })
+      const box = { record: recordOf(t) as ReturnType<typeof recordOf> | null, challenges: undefined as SettlementTimeChallenge[] | undefined }
+      nodeWith(box)
+      const sends = liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = [dueFor(t)]
+      s.frontierHeight.value = 1800
+      const w = await render(register)
+      await fill(w, t)
+      await vi.waitFor(() => expect(w.text()).toContain('Ready to execute'))
+      const key = hashOf(register, paramsOf(t)).key
+      box.challenges = [new SettlementTimeChallenge(key, Hash.parse('ef'.repeat(32)), 1700, 1800, 2800, false)]
+      const admin = useAdmin()
+      await admin.send(register, t)
+      expect(admin.error.value).toContain('another proposal now holds this key')
+      s.challenges.value = [dueFor(t)]
+      box.challenges = []
+      await admin.send(register, t)
+      expect(admin.error.value).toContain('no change is pending under this key')
+      expect(sends).toEqual([])
+    })
+
+    it('still sends when the pending proposal lapsed during the reread, which starts a new challenge', async () => {
+      const t = rtexts({ status: '0' })
+      const box = { record: recordOf(t) as ReturnType<typeof recordOf> | null, challenges: undefined as SettlementTimeChallenge[] | undefined }
+      nodeWith(box)
+      const sends = liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = [dueFor(t)]
+      s.frontierHeight.value = 1800
+      const w = await render(register)
+      await fill(w, t)
+      await vi.waitFor(() => expect(w.text()).toContain('Ready to execute'))
+      const { key, hash } = hashOf(register, paramsOf(t))
+      box.challenges = [new SettlementTimeChallenge(key, Hash.parse(hash), 1700, 1800, 1800, false)]
+      const admin = useAdmin()
+      await admin.send(register, t)
+      expect(admin.error.value).toBeNull()
+      expect(sends).toHaveLength(1)
+    })
+
+    it('sends nothing when the pending changes cannot be read at the click', async () => {
+      const t = rtexts({ status: '0' })
+      const box = { record: recordOf(t) as ReturnType<typeof recordOf> | null, failOverview: false }
+      nodeWith(box)
+      const sends = liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = [dueFor(t)]
+      s.frontierHeight.value = 1800
+      const w = await render(register)
+      await fill(w, t)
+      await vi.waitFor(() => expect(w.text()).toContain('Ready to execute'))
+      box.failOverview = true
+      const admin = useAdmin()
+      await admin.send(register, t)
+      expect(sends).toEqual([])
+      expect(admin.error.value).toContain('could not read Settlement')
+    })
+
+    it('reads no domain record for a due method that is not RegisterDomain', async () => {
+      const reads = nodeWith({ record: null })
+      liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = [challenge(hashed.hash, 1700)]
+      s.frontierHeight.value = 1800
+      const w = await render()
+      await fill(w, texts)
+      await vi.waitFor(() => expect(w.text()).toContain('Ready to execute'))
+      expect(reads).toEqual([])
+    })
+
+    it('shows a lapsed proposal as Propose with the new-challenge alert', async () => {
+      liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = [challenge(hashed.hash, 1800)]
+      s.frontierHeight.value = 2800
+      const w = await render()
+      await fill(w, texts)
+      expect(w.find('[data-slot="admin-state"]').text()).toContain('Lapsed at height 2800')
+      expect(w.text()).toContain('Sending these values starts a new challenge.')
+      expect(submit(w).text()).toBe('Propose')
+      expect(submit(w).attributes('disabled')).toBeUndefined()
+    })
+  })
+
+  it('names the bound and disables the button for a withdrawal delay below the network minimum', async () => {
+    fakeService()
+    const w = await render(actionFor('SetDomainConfig'))
+    await fill(w, { domainId: '3', withdrawalDelay: '29', runtimeUpgradeDelay: '120000' })
+    expect(w.find('[data-slot="admin-problem"]').text()).toContain('from 30 to 120960')
+    expect(submit(w).attributes('disabled')).toBeDefined()
+  })
+
+  it('names the bound and disables the button for a fallback delay past the network maximum', async () => {
+    fakeService()
+    const w = await render()
+    await fill(w, { znnPerByteOfPayload: '1', znnPerByteOfState: '2', fallbackDelay: '16' })
+    expect(w.find('[data-slot="admin-problem"]').text()).toContain('from 6 to 15')
+    expect(submit(w).attributes('disabled')).toBeDefined()
   })
 })

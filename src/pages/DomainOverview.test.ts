@@ -3,7 +3,7 @@ import { flushPromises } from '@vue/test-utils'
 import type { Head } from 'zeno-client'
 import { BLOCK_TIME_SECONDS } from '@/config'
 import { GatewayService, useDomainHeads, useDomains } from '@/core'
-import { call, emptyPage } from '../../test/replay-client'
+import { call, decoded, emptyPage } from '../../test/replay-client'
 import type { RecordedCall } from '../../test/replay-client'
 import { gatewayService, mountAt, useFakeNode, useRecordedGateway, useRecordedSettlement } from '../../test/helpers'
 import DomainOverview from './DomainOverview.vue'
@@ -37,21 +37,22 @@ describe('DomainOverview', () => {
     useDomainHeads().errors.value = {}
   })
 
-  it('shows the three heads with verified badges and the gateway description', async () => {
+  it('shows the three heads with gateway badges and the gateway description', async () => {
     const w = await render(1)
     const states = w.findAll('[data-slot="heads-panel"] [data-slot="verification-badge"]').map((b) => b.attributes('data-state'))
     expect(states.length).toBeGreaterThan(0)
-    expect(states.every((s) => s === 'verified')).toBe(true)
+    expect(states.every((s) => s === 'gateway')).toBe(true)
     await vi.waitFor(() => expect(w.find('[data-slot="chain-info"]').exists()).toBe(true))
     expect(w.find('[data-slot="chain-info"]').text()).toContain('test')
     expect(w.find('[data-slot="chain-info"]').text()).toContain('WASM')
     w.unmount()
   })
 
-  it('shows a pending badge for a head the gateway has not verified', async () => {
-    const w = await render(1, [head((r) => { r.pending.verified = false })])
-    expect(w.find('[data-slot="head-pending"] [data-slot="verification-badge"]').attributes('data-state')).toBe('pending')
-    expect(w.find('[data-slot="head-latest"] [data-slot="verification-badge"]').attributes('data-state')).toBe('verified')
+  it('shows the gateway badge for each head, whatever its verified flag says', async () => {
+    const w = await render(1, [head((r) => { r.pending.verified = false; r.latest.verified = true })])
+    for (const name of ['pending', 'latest']) {
+      expect(w.find(`[data-slot="head-${name}"] [data-slot="verification-badge"]`).attributes('data-state')).toBe('gateway')
+    }
     w.unmount()
   })
 
@@ -88,22 +89,22 @@ describe('DomainOverview', () => {
   })
 })
 
-const headOf = (batchId: number): Head => {
-  const recorded = structuredClone(call('getHead').response.result) as Head
+const headOf = (batchId: bigint): Head => {
+  const recorded = decoded<Head>(call('getHead').response.result)
   return {
     ...recorded,
     domainId: 3,
     latest: { ...recorded.latest!, batchId },
     pending: { ...recorded.pending!, batchId },
-    finalized: { ...recorded.latest!, batchId: batchId - 1 },
+    finalized: { ...recorded.latest!, batchId: batchId - 1n },
   }
 }
 
 /** Domain 3 with a hand-made gateway, so the batch and input reads can be counted. */
 async function renderCounted(first: Head) {
   useFakeNode()
-  const getInputs = vi.fn(async () => ({ batchId: 3, items: [], nextCursor: null, verified: true }))
-  const info = vi.fn(async () => ({ networkName: 'test', chain_id: null, runtimeKind: 'WASM', profiles: [] }))
+  const getInputs = vi.fn(async () => ({ unverified: { batchId: 3n, items: [], nextCursor: null, verified: true } }))
+  const info = vi.fn(async () => ({ unverified: { networkName: 'test', chain_id: null, runtimeKind: 'WASM', profiles: [] } }))
   vi.spyOn(gatewayService, 'client').mockResolvedValue({ getInputs, info } as never)
   vi.spyOn(GatewayService, 'getInstance').mockReturnValue(gatewayService)
   const { settlement } = useRecordedSettlement({ 'embedded.settlement.getReleaseQueue': emptyQueue })
@@ -124,23 +125,23 @@ describe('DomainOverview latest batches and inputs', () => {
   })
 
   it('reloads the latest inputs and batches when latest.batchId changes', async () => {
-    const { wrapper, getBatches, getInputs } = await renderCounted(headOf(7))
+    const { wrapper, getBatches, getInputs } = await renderCounted(headOf(7n))
     const batchReads = getBatches.mock.calls.length
     const inputReads = getInputs.mock.calls.length
     expect(batchReads).toBeGreaterThan(0)
     expect(inputReads).toBeGreaterThan(0)
 
-    useDomainHeads().heads.value = { 3: headOf(8) }
+    useDomainHeads().heads.value = { 3: headOf(8n) }
     await vi.waitFor(() => expect(getBatches.mock.calls.length).toBe(batchReads + 1))
     await vi.waitFor(() => expect(getInputs.mock.calls.length).toBe(inputReads + 1))
     wrapper.unmount()
   })
 
   it('does not reload on a status-only change to INCONSISTENT', async () => {
-    const { wrapper, getBatches, getInputs } = await renderCounted(headOf(7))
+    const { wrapper, getBatches, getInputs } = await renderCounted(headOf(7n))
     const batchReads = getBatches.mock.calls.length
     const inputReads = getInputs.mock.calls.length
-    useDomainHeads().heads.value = { 3: { ...headOf(7), status: 'INCONSISTENT' } }
+    useDomainHeads().heads.value = { 3: { ...headOf(7n), status: 'INCONSISTENT' } }
     await flushPromises()
     expect(getBatches.mock.calls.length).toBe(batchReads)
     expect(getInputs.mock.calls.length).toBe(inputReads)
@@ -148,11 +149,11 @@ describe('DomainOverview latest batches and inputs', () => {
   })
 
   it('does not reload when only the pending batch changes', async () => {
-    const { wrapper, getBatches, getInputs } = await renderCounted(headOf(7))
+    const { wrapper, getBatches, getInputs } = await renderCounted(headOf(7n))
     const batchReads = getBatches.mock.calls.length
     const inputReads = getInputs.mock.calls.length
     const current = useDomainHeads().heads.value[3]
-    useDomainHeads().heads.value = { 3: { ...current, pending: { ...current.pending!, batchId: 8 } } }
+    useDomainHeads().heads.value = { 3: { ...current, pending: { ...current.pending!, batchId: 8n } } }
     await flushPromises()
     expect(getBatches.mock.calls.length).toBe(batchReads)
     expect(getInputs.mock.calls.length).toBe(inputReads)
@@ -160,10 +161,10 @@ describe('DomainOverview latest batches and inputs', () => {
   })
 
   it('reloads when the first batch arrives after a head with no latest batch', async () => {
-    const { wrapper, getBatches, getInputs } = await renderCounted({ ...headOf(7), latest: null })
+    const { wrapper, getBatches, getInputs } = await renderCounted({ ...headOf(7n), latest: null })
     const batchReads = getBatches.mock.calls.length
     const inputReads = getInputs.mock.calls.length
-    useDomainHeads().heads.value = { 3: headOf(1) }
+    useDomainHeads().heads.value = { 3: headOf(1n) }
     await vi.waitFor(() => expect(getBatches.mock.calls.length).toBe(batchReads + 1))
     await vi.waitFor(() => expect(getInputs.mock.calls.length).toBe(inputReads + 1))
     wrapper.unmount()
@@ -172,7 +173,7 @@ describe('DomainOverview latest batches and inputs', () => {
   it('reloads the batches on a momentum tick', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     try {
-      const { wrapper, getBatches } = await renderCounted(headOf(7))
+      const { wrapper, getBatches } = await renderCounted(headOf(7n))
       const batchReads = getBatches.mock.calls.length
       useFakeNode(1001)
       await vi.advanceTimersByTimeAsync(BLOCK_TIME_SECONDS * 1000)

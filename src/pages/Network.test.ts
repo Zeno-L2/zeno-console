@@ -34,19 +34,19 @@ describe('Network', () => {
 
   it('shows a domain as relay-paused when only the global flag is set', async () => {
     const w = await render({
-      'embedded.settlement.getPauseState': { global: { submitPaused: false, relayPaused: true }, domains: [] },
+      'embedded.settlement.getPauseState': { global: { submitPaused: false, relayPaused: true, relayEndHeight: 5000 }, domains: [] },
     })
-    expect(cells(w, 'pause-global')).toEqual(['All domains', 'Active', 'Paused'])
-    expect(cells(w, 'pause-3')).toEqual(['Domain 3', 'Active', 'Paused'])
-    expect(cells(w, 'pause-4')).toEqual(['Domain 4', 'Active', 'Paused'])
+    expect(cells(w, 'pause-global')).toEqual(['All domains', 'Active', 'Paused, ends at height 5000'])
+    expect(cells(w, 'pause-3')).toEqual(['Domain 3', 'Active', 'Paused, ends at height 5000'])
+    expect(cells(w, 'pause-4')).toEqual(['Domain 4', 'Active', 'Paused, ends at height 5000'])
     w.unmount()
   })
 
   it('shows a domain as submit-paused when only the global submit flag is set', async () => {
     const w = await render({
-      'embedded.settlement.getPauseState': { global: { submitPaused: true, relayPaused: false }, domains: [] },
+      'embedded.settlement.getPauseState': { global: { submitPaused: true, relayPaused: false, submitEndHeight: 5000 }, domains: [] },
     })
-    expect(cells(w, 'pause-3')).toEqual(['Domain 3', 'Paused', 'Active'])
+    expect(cells(w, 'pause-3')).toEqual(['Domain 3', 'Paused, ends at height 5000', 'Active'])
     w.unmount()
   })
 
@@ -54,12 +54,27 @@ describe('Network', () => {
     const w = await render({
       'embedded.settlement.getPauseState': {
         global: { submitPaused: false, relayPaused: false },
-        domains: [{ domainId: 3, submitPaused: false, relayPaused: true }],
+        domains: [{ domainId: 3, submitPaused: false, relayPaused: true, relayEndHeight: 5000 }],
       },
     })
-    expect(cells(w, 'pause-3')).toEqual(['Domain 3', 'Active', 'Paused'])
+    expect(cells(w, 'pause-3')).toEqual(['Domain 3', 'Active', 'Paused, ends at height 5000'])
     expect(cells(w, 'pause-4')).toEqual(['Domain 4', 'Active', 'Active'])
     w.unmount()
+  })
+
+  it('shows a lapsed pause as a cooldown ending at its end plus the network cooldown', async () => {
+    const w = await render({
+      'embedded.settlement.getPauseState': {
+        global: { submitPaused: true, relayPaused: false, submitEndHeight: 960 },
+        domains: [],
+      },
+    })
+    expect(cells(w, 'pause-global')).toEqual(['All domains', 'Ended at height 960', 'Active'])
+    useNetwork().nodeChainId.value = 69
+    await flushPromises()
+    expect(cells(w, 'pause-global')).toEqual(['All domains', 'Cooldown, ends at height 1020', 'Active'])
+    w.unmount()
+    useNetwork().nodeChainId.value = null
   })
 
   it('lists every registered domain and the custody read from Settlement', async () => {

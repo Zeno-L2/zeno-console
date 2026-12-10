@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Zenon } from 'znn-typescript-sdk'
-import { sha3 } from 'zeno-client'
+import { Address, Hash, Zenon, settlement } from 'znn-typescript-sdk'
+import { WASM_DEPLOYER, encodeDeployCall, encodeUpgradeCall, sha3 } from 'zeno-client'
 import { AccountService } from '../account-service'
 import { SettlementService } from '../settlement-service'
 import { DeployService, createDeployService } from '../deploy-service'
 import { StubProvider } from '../stub-provider'
+import { DOMAIN_RUNTIME_CONFIG, stubNodeReads } from './call-test-helpers'
 import { setDeployService, useDeploy } from './useDeploy'
 import { useSettings } from './useSettings'
 import { useWalletProvider } from './useWalletProvider'
@@ -16,19 +17,44 @@ const file = (bytes: Uint8Array, name = 'm.wasm') => new File([bytes as BlobPart
 const MODULE = Uint8Array.from({ length: 40_000 }, (_, i) => (i * 3) % 251)
 const fixture = (name: string) => readFileSync(join(__dirname, '../../../test/fixtures', name))
 
-const getDeployRecords = vi.fn<(domainId: number, deployer: string) => Promise<{ list: unknown[] }>>(async () => ({ list: [] }))
+const getChunkedInputRecords = vi.fn<(domainId: number, caller: string) => Promise<{ list: unknown[] }>>(async () => ({ list: [] }))
 
-function mockReads(opts: { periphery?: { znnPerByteOfBytecode: bigint } | null; balance?: bigint; domainStatus?: number } = {}) {
-  const periphery = 'periphery' in opts ? opts.periphery : { znnPerByteOfBytecode: 100n }
+/** What the node returns for the deploy's chunked-input record. */
+const chunkRecord = vi.fn<() => unknown>(() => null)
+
+const hashOf = (payload: Uint8Array) => Buffer.from(sha3(payload)).toString('hex')
+const ZERO_OWNER = Address.fromCore(Buffer.alloc(20))
+const configWith = (maxChunkedPayload: number) =>
+  Buffer.from(settlement.encodeRuntimeConfig({
+    ...settlement.decodeRuntimeConfig(DOMAIN_RUNTIME_CONFIG),
+    maxChunkedPayload,
+  }))
+
+function mockReads(opts: {
+  periphery?: { znnPerByteOfPayload: bigint } | null
+  balance?: bigint
+  domainStatus?: number
+  config?: Buffer
+  domain?: null
+} = {}) {
+  const periphery = 'periphery' in opts ? opts.periphery : { znnPerByteOfPayload: 100n }
   vi.spyOn(SettlementService, 'getInstance').mockReturnValue({
     getPeripheryConfig: async () => periphery,
-    getDomain: async () => ({ status: opts.domainStatus ?? 0 }),
-    getDeployRecords: getDeployRecords as never,
+    getDomain: async () =>
+      opts.domain === null
+        ? null
+        : { status: opts.domainStatus ?? 0, runtimeConfig: opts.config ?? DOMAIN_RUNTIME_CONFIG },
+    getChunkedInputRecords: getChunkedInputRecords as never,
+    getPauseState: async () => ({ global: null, domains: [] }),
+    getFrontierHeight: async () => 100,
+    getChunkedInputRecord: async () => chunkRecord(),
   } as unknown as SettlementService)
-  vi.spyOn(AccountService, 'getInstance').mockReturnValue({
-    getPlasma: async () => ({ currentPlasma: 500_000 }),
-    getBalance: async () => opts.balance ?? 10n ** 12n,
-  } as unknown as AccountService)
+  vi.spyOn(AccountService, 'getInstance').mockReturnValue(
+    Object.assign(Object.create(AccountService.prototype), {
+      getPlasma: async () => ({ currentPlasma: 500_000 }),
+      getBalance: async () => opts.balance ?? 10n ** 12n,
+    })
+  )
 }
 
 describe('useDeploy', () => {
@@ -37,6 +63,7 @@ describe('useDeploy', () => {
     const stub = new StubProvider()
     stub.results.getAccounts = [ADDRESS]
     window.zenon = stub
+    stubNodeReads()
     await useWalletProvider().connect()
     useDeploy().reset()
     useDeploy().configureUpgrade(null)
@@ -45,7 +72,9 @@ describe('useDeploy', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
-    getDeployRecords.mockClear()
+    getChunkedInputRecords.mockClear()
+    chunkRecord.mockReset()
+    chunkRecord.mockReturnValue(null)
     setDeployService(null)
     delete window.zenon
   })
@@ -111,7 +140,11 @@ describe('useDeploy', () => {
     await d.buildPlan(1)
     expect(d.error.value).toBeNull()
     expect(d.plan.value?.chunkCount).toBe(3)
-    expect(d.plan.value?.fee).toBe(40_000n * 100n)
+    expect(d.plan.value?.totalSize).toBe(40_064n)
+    expect(d.plan.value?.fee).toBe(40_064n * 100n)
+    expect(d.plan.value?.payloadHash.toString()).toBe(
+      hashOf(encodeDeployCall({ upgradePolicy: settlement.UpgradePolicy.IMMUTABLE, owner: ZERO_OWNER }, MODULE))
+    )
     expect(d.availablePlasma.value).toBe(500_000)
     expect(d.problems.value).toEqual([])
     expect(d.step.value).toBe(3)
@@ -134,14 +167,62 @@ describe('useDeploy', () => {
     expect(d.problems.value.map((p) => p.kind)).toContain('insufficientZnn')
   })
 
-  it('plans an upgrade with empty metadata', async () => {
+  it('plans an owner-upgradeable deploy for the wallet address when the owner is blank', async () => {
+    mockReads()
+    const d = useDeploy()
+    d.policy.value = 'OWNER_UPGRADEABLE'
+    await d.loadModule(file(MODULE))
+    await d.buildPlan(1)
+    expect(d.plan.value?.payloadHash.toString()).toBe(
+      hashOf(encodeDeployCall({ upgradePolicy: settlement.UpgradePolicy.OWNER_UPGRADEABLE, owner: Address.parse(ADDRESS) }, MODULE))
+    )
+    d.policy.value = 'IMMUTABLE'
+  })
+
+  it('plans an upgrade as an upgrade call', async () => {
     mockReads()
     const d = useDeploy()
     d.configureUpgrade('11'.repeat(32))
     await d.loadModule(file(MODULE))
     await d.buildPlan(1)
     expect(d.mode.value).toBe('upgrade')
-    expect(d.plan.value?.metadataHash.toString()).toBe(Buffer.from(sha3(new Uint8Array(0))).toString('hex'))
+    expect(d.plan.value?.totalSize).toBe(40_041n)
+    expect(d.plan.value?.payloadHash.toString()).toBe(hashOf(encodeUpgradeCall(Hash.parse('11'.repeat(32)), MODULE)))
+  })
+
+  it("checks the payload against the domain's max_chunked_payload", async () => {
+    const d = useDeploy()
+    await d.loadModule(file(MODULE))
+    mockReads({ config: configWith(40_064) })
+    await d.buildPlan(1)
+    expect(d.plan.value).not.toBeNull()
+    mockReads({ config: configWith(40_063) })
+    await d.buildPlan(1)
+    expect(d.error.value).toMatch(/max_chunked_payload/)
+    expect(d.plan.value).toBeNull()
+
+    d.configureUpgrade('11'.repeat(32))
+    await d.loadModule(file(MODULE))
+    mockReads({ config: configWith(40_041) })
+    await d.buildPlan(1)
+    expect(d.plan.value).not.toBeNull()
+    mockReads({ config: configWith(40_040) })
+    await d.buildPlan(1)
+    expect(d.error.value).toMatch(/max_chunked_payload/)
+    expect(d.plan.value).toBeNull()
+  })
+
+  it('fails the plan for a missing domain and for a runtimeConfig that does not decode', async () => {
+    const d = useDeploy()
+    await d.loadModule(file(MODULE))
+    mockReads({ domain: null })
+    await d.buildPlan(1)
+    expect(d.error.value).toBe('Domain 1 is not registered.')
+    expect(d.step.value).toBeLessThan(3)
+    mockReads({ config: Buffer.from([0, 1, 2, 3]) })
+    await d.buildPlan(1)
+    expect(d.error.value).toMatch(/runtimeConfig/)
+    expect(d.step.value).toBeLessThan(3)
   })
 
   it('needs a connected wallet and a module to plan', async () => {
@@ -160,9 +241,7 @@ describe('useDeploy', () => {
       accounts: { getBalance: async () => 1n },
     })
     setDeployService(svc)
-    d.journal.value = await svc.begin({
-      kind: 'deploy', domainId: 1, deployer: ADDRESS, plan: d.plan.value!, metadata: new Uint8Array(23),
-    })
+    d.journal.value = await svc.begin(d.reviewed.value!)
     d.journal.value.steps[0].status = 'published'
     d.journal.value.steps[0].hash = 'ab'.repeat(32)
     d.journal.value.steps[1].status = 'approving'
@@ -179,7 +258,7 @@ describe('useDeploy', () => {
 
   describe('domain of a deploy', () => {
     function fakeService(stored: { status: string }[] | null = null) {
-      const calls = { preflight: [] as number[], begin: [] as number[], journal: [] as string[], resumed: [] as unknown[] }
+      const calls = { preflight: [] as number[], begin: [] as number[], beginInputs: [] as Record<string, unknown>[], journal: [] as string[], resumed: [] as unknown[] }
       const journalOf = (domainId: number) => ({ id: `${domainId}:j`, domainId, steps: [] }) as never
       const svc = {
         journals: async () => [],
@@ -187,12 +266,14 @@ describe('useDeploy', () => {
           calls.preflight.push(input.domainId)
           return []
         },
+        matches: () => true,
         journal: async (id: string) => {
           calls.journal.push(id)
           return stored ? ({ id, domainId: 2, steps: stored }) as never : null
         },
         begin: async (input: { domainId: number }) => {
           calls.begin.push(input.domainId)
+          calls.beginInputs.push(input as unknown as Record<string, unknown>)
           return journalOf(input.domainId)
         },
         resume: async (j: unknown) => {
@@ -225,7 +306,10 @@ describe('useDeploy', () => {
       useSettings().settings.value = { ...useSettings().settings.value, domainId: 5 }
       await d.send()
       expect(calls.begin).toEqual([2])
-      expect(calls.journal[0].startsWith('2:')).toBe(true)
+      expect(calls.journal[0]).toBe(`2:${ADDRESS}:${d.plan.value?.payloadHash.toString()}`)
+      expect(calls.beginInputs[0].plasmaLimit).toBe(100_000_000n)
+      expect(calls.beginInputs[0].codeHash).toBe(d.moduleHash.value)
+      expect(calls.beginInputs[0]).not.toHaveProperty('metadata')
       expect(d.step.value).toBe(5)
       useSettings().settings.value = { ...useSettings().settings.value, domainId: 1 }
     })
@@ -264,9 +348,7 @@ describe('useDeploy', () => {
         accounts: { getBalance: async () => 1n },
       })
       setDeployService(svc)
-      const j = await svc.begin({
-        kind: 'deploy', domainId: 1, deployer: ADDRESS, plan: d.plan.value!, metadata: new Uint8Array(23),
-      })
+      const j = await svc.begin(d.reviewed.value!)
       await d.loadPending()
       expect(d.pending.value).toHaveLength(1)
       await d.discardPending(j.id)
@@ -304,24 +386,273 @@ describe('useDeploy', () => {
     })
   })
 
-  it('reads the unfinished deploy records of the given domain', async () => {
+  it('reads the unfinished chunked-input records of the given domain and keeps the WASM_DEPLOYER ones', async () => {
     mockReads()
-    const record = { codeHash: 'x' }
-    getDeployRecords.mockResolvedValueOnce({ list: [record] })
+    const record = { payloadHash: 'x', targetContract: WASM_DEPLOYER }
+    const other = { payloadHash: 'y', targetContract: Hash.parse('22'.repeat(32)) }
+    getChunkedInputRecords.mockResolvedValueOnce({ list: [record, other] })
     const d = useDeploy()
     await d.loadRecords(4)
-    expect(getDeployRecords).toHaveBeenCalledWith(4, ADDRESS)
+    expect(getChunkedInputRecords).toHaveBeenCalledWith(4, ADDRESS)
     expect(d.records.value).toEqual([record])
   })
 
   it('shows no records without a wallet', async () => {
     mockReads()
-    getDeployRecords.mockResolvedValueOnce({ list: [{ codeHash: 'x' }] })
+    getChunkedInputRecords.mockResolvedValueOnce({ list: [{ payloadHash: 'x', targetContract: WASM_DEPLOYER }] })
     const d = useDeploy()
     await d.loadRecords(4)
     expect(d.records.value).toHaveLength(1)
     await useWalletProvider().disconnect()
     await d.loadRecords(4)
     expect(d.records.value).toEqual([])
+  })
+
+  describe('the reviewed plan', () => {
+    const OTHER = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7'
+    const VICTIM = '22'.repeat(32)
+    const A = 'aa'.repeat(32)
+    const B = 'bb'.repeat(32)
+
+    /** A deploy service over the mocked reads, every chunk received. */
+    function live() {
+      chunkRecord.mockReturnValue({
+        receivedCount: 99,
+        isExpired: false,
+        plasmaLimit: 100_000_000,
+        expiresAtHeight: 5000,
+        totalSize: 40_064,
+      })
+      const svc = createDeployService({
+        reads: SettlementService.getInstance() as never,
+        accounts: { getBalance: async () => 10n ** 12n },
+      })
+      setDeployService(svc)
+      return svc
+    }
+    const sends = () => (window.zenon as StubProvider).calls.filter((c) => c.method === 'sendAccountBlock')
+    const domainOf = (call: { args: unknown[] }) =>
+      Buffer.from((call.args[0] as { data: string }).data, 'base64').toString('hex').slice(8, 72)
+    const word = (n: number) => n.toString(16).padStart(64, '0')
+
+    it('ignores a stored journal of another domain under the plan\'s id and signs for the reviewed domain', async () => {
+      mockReads()
+      const svc = live()
+      const d = useDeploy()
+      await d.loadModule(file(MODULE))
+      await d.buildPlan(1)
+      const stored = await svc.begin(d.reviewed.value!)
+      stored.domainId = 2
+      await svc.save(stored)
+      await d.send()
+      expect(d.journal.value?.domainId).toBe(1)
+      expect(sends().length).toBeGreaterThan(0)
+      for (const call of sends()) expect(domainOf(call)).toBe(word(1))
+    })
+
+    it('replaces a stored upgrade journal under a deploy plan\'s id with a deploy journal', async () => {
+      mockReads()
+      const svc = live()
+      const d = useDeploy()
+      await d.loadModule(file(MODULE))
+      await d.buildPlan(1)
+      const stored = await svc.begin(d.reviewed.value!)
+      stored.kind = 'upgrade'
+      stored.contractId = VICTIM
+      await svc.save(stored)
+      await d.send()
+      expect(d.journal.value?.kind).toBe('deploy')
+      expect(d.journal.value?.contractId).toBeUndefined()
+      const after = await svc.journal(stored.id)
+      expect(after?.kind).toBe('deploy')
+      expect(after?.contractId).toBeUndefined()
+    })
+
+    it('resets to step 1 and drops the plan when the upgrade target changes', async () => {
+      mockReads()
+      live()
+      const d = useDeploy()
+      d.configureUpgrade(A)
+      await d.loadModule(file(MODULE))
+      await d.buildPlan(1)
+      expect(d.step.value).toBe(3)
+      d.configureUpgrade(B)
+      expect(d.step.value).toBe(1)
+      expect(d.reviewed.value).toBeNull()
+      expect(d.moduleBytes.value).toBeNull()
+      expect(d.upgradeContractId.value).toBe(B)
+      await d.send()
+      expect(sends()).toEqual([])
+    })
+
+    it('keeps the plan for the same target and ignores a new target while sending', async () => {
+      mockReads()
+      live()
+      const d = useDeploy()
+      d.configureUpgrade(A.toUpperCase())
+      await d.loadModule(file(MODULE))
+      await d.buildPlan(1)
+      d.configureUpgrade(A)
+      expect(d.reviewed.value).not.toBeNull()
+      expect(d.upgradeContractId.value).toBe(A)
+      d.phase.value = 'sending'
+      d.configureUpgrade(B)
+      expect(d.upgradeContractId.value).toBe(A)
+      expect(d.reviewed.value).not.toBeNull()
+      d.phase.value = 'idle'
+    })
+
+    it('sends nothing and asks for a new review when the wallet account changed', async () => {
+      mockReads()
+      live()
+      const d = useDeploy()
+      await d.loadModule(file(MODULE))
+      await d.buildPlan(1)
+      ;(window.zenon as StubProvider).emit('accountsChanged', [OTHER])
+      await d.send()
+      expect(sends()).toEqual([])
+      expect(d.error.value).toBe('The wallet account changed after you reviewed the deploy. Review it again before sending.')
+      expect(d.step.value).toBe(2)
+      expect(d.reviewed.value).toBeNull()
+    })
+
+    it('returns to review with the new fee when the price changed before a retry, and sends nothing', async () => {
+      mockReads()
+      live()
+      const d = useDeploy()
+      await d.loadModule(file(MODULE))
+      await d.buildPlan(1)
+      mockReads({ periphery: { znnPerByteOfPayload: 200n } })
+      await d.retry()
+      expect(sends()).toEqual([])
+      expect(d.step.value).toBe(3)
+      expect(d.plan.value?.fee).toBe(40_064n * 200n)
+      expect(d.error.value).toBe("The payload price or the domain's limits changed since your review. Check the new plan, then send.")
+    })
+
+    it('resumes on a retry when nothing changed', async () => {
+      mockReads()
+      live()
+      const d = useDeploy()
+      await d.loadModule(file(MODULE))
+      await d.buildPlan(1)
+      await d.retry()
+      expect(sends().length).toBeGreaterThan(0)
+      expect(d.step.value).toBe(5)
+    })
+
+    it('reviews again with the domain\'s new maxInputGas, and the next send signs it', async () => {
+      mockReads()
+      live()
+      const d = useDeploy()
+      await d.loadModule(file(MODULE))
+      await d.buildPlan(1)
+      const lowered = Buffer.from(
+        settlement.encodeRuntimeConfig({ ...settlement.decodeRuntimeConfig(DOMAIN_RUNTIME_CONFIG), maxInputGas: 50_000_000n })
+      )
+      mockReads({ config: lowered })
+      await d.retry()
+      expect(sends()).toEqual([])
+      expect(d.step.value).toBe(3)
+      expect(d.reviewed.value?.plasmaLimit).toBe(50_000_000n)
+      expect(d.error.value).toMatch(/changed since your review/)
+      chunkRecord.mockReturnValue({ receivedCount: 99, isExpired: false, plasmaLimit: 50_000_000, expiresAtHeight: 5000, totalSize: 40_064 })
+      await d.send()
+      const data = Buffer.from((sends()[0].args[0] as { data: string }).data, 'base64').toString('hex')
+      expect(data).toContain((50_000_000).toString(16).padStart(64, '0'))
+    })
+
+    it('reports the size error when the domain\'s maxChunkedPayload fell below the plan', async () => {
+      mockReads()
+      live()
+      const d = useDeploy()
+      await d.loadModule(file(MODULE))
+      await d.buildPlan(1)
+      mockReads({ config: configWith(40_000) })
+      await d.retry()
+      expect(sends()).toEqual([])
+      expect(d.error.value).toMatch(/max_chunked_payload/)
+    })
+
+    it('sends nothing on a retry when the domain is no longer registered', async () => {
+      mockReads()
+      live()
+      const d = useDeploy()
+      await d.loadModule(file(MODULE))
+      await d.buildPlan(1)
+      mockReads({ domain: null })
+      await d.retry()
+      expect(sends()).toEqual([])
+      expect(d.error.value).not.toBeNull()
+    })
+
+    it('resumes on a retry when the plan is exactly the size of the domain\'s maxChunkedPayload', async () => {
+      mockReads()
+      live()
+      const d = useDeploy()
+      await d.loadModule(file(MODULE))
+      await d.buildPlan(1)
+      mockReads({ config: configWith(Number(d.plan.value?.totalSize)) })
+      await d.retry()
+      expect(sends().length).toBeGreaterThan(0)
+      expect(d.error.value).toBeNull()
+    })
+
+    it('reviews the policy and owner of the click, not ones changed while the build waits', async () => {
+      mockReads()
+      live()
+      const d = useDeploy()
+      await d.loadModule(file(MODULE))
+      const reads = SettlementService.getInstance() as unknown as { getPeripheryConfig: () => Promise<unknown> }
+      let release: () => void = () => undefined
+      const gate = new Promise<void>((resolve) => (release = resolve))
+      reads.getPeripheryConfig = async () => {
+        await gate
+        return { znnPerByteOfPayload: 100n }
+      }
+      const building = d.buildPlan(1)
+      d.policy.value = 'OWNER_UPGRADEABLE'
+      d.owner.value = OTHER
+      release()
+      await building
+      expect(d.reviewed.value?.policy).toBe('IMMUTABLE')
+      expect(d.reviewed.value?.owner).toBe(ZERO_OWNER.toString())
+      expect(d.plan.value?.payloadHash.toString()).toBe(
+        hashOf(encodeDeployCall({ upgradePolicy: settlement.UpgradePolicy.IMMUTABLE, owner: ZERO_OWNER }, MODULE))
+      )
+      d.policy.value = 'IMMUTABLE'
+      d.owner.value = ''
+    })
+
+    it('leaves no review standing when a rebuild on retry cannot start', async () => {
+      mockReads()
+      live()
+      const d = useDeploy()
+      await d.loadModule(file(MODULE))
+      await d.buildPlan(1)
+      expect(d.reviewed.value).not.toBeNull()
+      mockReads({ periphery: { znnPerByteOfPayload: 200n } })
+      ;(window.zenon as StubProvider).emit('accountsChanged', [])
+      await d.retry()
+      expect(d.reviewed.value).toBeNull()
+      expect(d.error.value).toBe('Connect a wallet first.')
+      expect(sends()).toEqual([])
+    })
+
+    it('lists a journal whose finalize was refused as unfinished', async () => {
+      mockReads()
+      live()
+      const d = useDeploy()
+      await d.loadModule(file(MODULE))
+      await d.buildPlan(1)
+      await d.send()
+      expect(d.step.value).toBe(5)
+      await d.finalizeRefused()
+      expect(d.phase.value).toBe('failed')
+      expect(d.step.value).toBe(4)
+      expect(d.error.value).toMatch(/^Settlement refused the finalize\. /)
+      await d.loadPending()
+      expect(d.pending.value).toHaveLength(1)
+    })
   })
 })

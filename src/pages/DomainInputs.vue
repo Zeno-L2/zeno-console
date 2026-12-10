@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Card, CardContent, CursorPagination, EmptyState, Input, Skeleton } from 'nom-ui'
+import { Card, CardContent, CursorPagination, EmptyState, Input, Skeleton } from 'nom-ui-vue'
 import type { TagName } from 'zeno-client'
 import { GatewayService } from '@/core'
 import { TagSelector } from '@/components'

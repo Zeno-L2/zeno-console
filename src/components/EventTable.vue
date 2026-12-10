@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
-import { Address, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui'
+import { Address, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui-vue'
 import type { ContractInterface, DomainStatus, EventItem } from 'zeno-client'
 import { EventList, VerificationBadge } from '@/components'
 import { describeEvents } from '@/core'
@@ -60,7 +60,7 @@ const rows = computed(() =>
           />
         </TableCell>
         <TableCell class="whitespace-normal"><EventList :events="events" /></TableCell>
-        <TableCell><VerificationBadge :verified="item.verified" :domain-status="domainStatus" /></TableCell>
+        <TableCell><VerificationBadge :check="null" :domain-status="domainStatus" /></TableCell>
       </TableRow>
     </TableBody>
   </Table>

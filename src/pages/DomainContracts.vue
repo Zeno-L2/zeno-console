@@ -21,8 +21,8 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'nom-ui'
-import { UnsupportedProfileError } from 'zeno-client'
+} from 'nom-ui-vue'
+import { UnsupportedProfileError, WASM_DEPLOYER } from 'zeno-client'
 import type { TagName } from 'zeno-client'
 import { ContractRegistryService, GatewayService } from '@/core'
 import type { RegisteredContract } from '@/core/contract-registry-service'
@@ -40,8 +40,8 @@ const mine = ref(false)
 const saved = ref<RegisteredContract[]>([])
 const answeredTag = ref<TagName>('latest')
 
-/** The input kind of a deploy. */
-const DEPLOY_INPUT_KIND = 4
+/** The input kind of a chunked input: a deploy and an upgrade. */
+const CHUNKED_INPUT_KIND = 8
 
 const list = useCursorList(async (cursor, limit) => {
   const gateway = GatewayService.getInstance()
@@ -49,7 +49,7 @@ const list = useCursorList(async (cursor, limit) => {
   // Throws UnsupportedProfileError for a domain without the contracts profile.
   await client.contracts(domainId.value)
   const { value, tag: used } = await gateway.withTagFallback(tag.value, (t) =>
-    client.getInputs({ domainId: domainId.value, inputKind: DEPLOY_INPUT_KIND, ...(mine.value && wallet.address.value ? { sender: wallet.address.value } : {}), toBatch: t, limit, cursor: cursor ?? undefined })
+    client.getInputs({ domainId: domainId.value, inputKind: CHUNKED_INPUT_KIND, ...(mine.value && wallet.address.value ? { sender: wallet.address.value } : {}), toBatch: t, limit, cursor: cursor ?? undefined })
   )
   answeredTag.value = used as TagName
   return value
@@ -78,8 +78,13 @@ async function loadSaved() {
 onMounted(loadSaved)
 watch(domainId, loadSaved)
 
-// A failed deploy created no contract.
-const deploys = computed(() => list.items.value.filter((item) => item.receipt.status === 'SUCCESS'))
+// A failed input changed no contract. Only an input to the deployer
+// deploys or upgrades one.
+const deploys = computed(() =>
+  list.items.value.filter(
+    (item) => item.receipt.status === 'SUCCESS' && item.input?.targetContract === WASM_DEPLOYER.toString()
+  )
+)
 
 const noProfile = computed(() => list.cause.value instanceof UnsupportedProfileError)
 
@@ -123,7 +128,7 @@ const isUnreached = computed(() => list.page.value?.batchId === null && list.ite
       </Card>
 
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <p class="text-sm text-muted-foreground">Contracts deployed in this domain, newest first.</p>
+        <p class="text-sm text-muted-foreground">Deploys and upgrades in this domain, newest first.</p>
         <div class="flex flex-wrap items-center gap-4">
           <div v-if="wallet.isConnected.value" class="flex items-center gap-2">
             <Switch id="deployed-by-me" v-model="mine" />

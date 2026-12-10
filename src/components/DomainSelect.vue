@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'nom-ui'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from 'nom-ui-vue'
 import { useDomains } from '@/core'
 
 const model = defineModel<number>({ required: true })

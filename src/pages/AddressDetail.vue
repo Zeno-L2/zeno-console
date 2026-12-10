@@ -13,7 +13,7 @@ import {
   TabsContent,
   TabsList,
   TabsTrigger,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
 import type { TagName } from 'zeno-client'
 import { GatewayService } from '@/core'
@@ -82,7 +82,7 @@ watch([domainId, address], () => {
 })
 watch(tag, reload)
 
-const isUnreached = (list: { page: { value: { batchId: number | null } | null }; items: { value: unknown[] } }) =>
+const isUnreached = (list: { page: { value: { batchId: bigint | null } | null }; items: { value: unknown[] } }) =>
   list.page.value?.batchId === null && list.items.value.length === 0
 </script>
 

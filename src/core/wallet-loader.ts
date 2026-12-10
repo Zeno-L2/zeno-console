@@ -15,5 +15,5 @@ export function loadWallet(): Promise<WalletProviderService> {
 
 /** The `send` dependency of the write services, through the lazily loaded adapter. */
 export const lazyWallet: Pick<WalletProviderService, 'send'> = {
-  send: async (template) => (await loadWallet()).send(template),
+  send: async (template, signer) => (await loadWallet()).send(template, signer),
 }

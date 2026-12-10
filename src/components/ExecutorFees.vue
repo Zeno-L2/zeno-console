@@ -16,7 +16,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { RouterLink } from 'vue-router'
 import { formatZnn } from '@/core'
 
@@ -30,8 +30,8 @@ defineProps<{
 <template>
   <div class="space-y-6" data-slot="executor-fees">
     <div class="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-      <DescriptionItem label="Price per byte of bytecode">
-        <Amount v-if="periphery" :value="formatZnn(periphery.znnPerByteOfBytecode)" symbol="ZNN" />
+      <DescriptionItem label="Price per byte of payload">
+        <Amount v-if="periphery" :value="formatZnn(periphery.znnPerByteOfPayload)" symbol="ZNN" />
         <Badge v-else variant="warning">Not set</Badge>
       </DescriptionItem>
       <DescriptionItem label="Price per byte of state">

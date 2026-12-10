@@ -34,7 +34,7 @@ describe('repository layout', () => {
     expect(found).toBe('')
   })
 
-  it('has no source file that declares the nom-ui mobile nav class itself', () => {
+  it('has no source file that declares the nom-ui-vue mobile nav class itself', () => {
     expect(grep(['sm:hidden', '--', 'src'])).toBe('')
   })
 
@@ -48,14 +48,14 @@ describe('repository layout', () => {
   it('points every @source in the stylesheet at a folder that exists', () => {
     const css = readFileSync(resolve(root, 'src/style.css'), 'utf8')
     const sources = [...css.matchAll(/@source\s+'([^']+)'/g)].map((m) => m[1])
-    expect(sources).toContain('../node_modules/nom-ui/src')
+    expect(sources).toContain('../node_modules/nom-ui-vue/src')
     for (const source of sources) {
       expect(existsSync(resolve(root, 'src', source)), source).toBe(true)
     }
   })
 
-  it('finds the nom-ui mobile nav class in the file the stylesheet scans', () => {
-    const file = resolve(root, 'node_modules/nom-ui/src/components/mobile-nav/MobileNav.vue')
+  it('finds the nom-ui-vue mobile nav class in the file the stylesheet scans', () => {
+    const file = resolve(root, 'node_modules/nom-ui-vue/src/components/mobile-nav/MobileNav.vue')
     expect(readFileSync(file, 'utf8')).toContain('sm:hidden')
   })
 
@@ -81,4 +81,46 @@ describe('repository layout', () => {
     }
     expect(output).toContain('Load the wallet adapter through loadWallet()')
   }, 60000)
+
+  it('type-checks the test folder with the app', () => {
+    const tsconfig = JSON.parse(readFileSync(resolve(root, 'tsconfig.json'), 'utf8'))
+    expect(tsconfig.include).toContain('test/**/*.ts')
+  })
+
+  describe('content security policy', () => {
+    const html = readFileSync(resolve(root, 'index.html'), 'utf8')
+    const metas = [...html.matchAll(/<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]*)"/g)]
+    const directives = new Map(
+      (metas[0]?.[1] ?? '').split(';').map((d) => d.trim().split(/\s+/)).filter((d) => d[0] !== '').map(([name, ...values]) => [name, values])
+    )
+
+    it('has one policy meta tag', () => {
+      expect(metas).toHaveLength(1)
+    })
+
+    it('allows scripts from the page itself only', () => {
+      expect(directives.get('script-src')).toEqual(["'self'"])
+    })
+
+    it('allows no eval in any directive', () => {
+      for (const values of directives.values()) expect(values).not.toContain("'unsafe-eval'")
+    })
+
+    it('allows only the console\'s own origin by default and for workers, and no form posts', () => {
+      expect(directives.get('default-src')).toEqual(["'self'"])
+      expect(directives.get('worker-src')).toEqual(["'self'"])
+      expect(directives.get('form-action')).toEqual(["'none'"])
+    })
+
+    it('reaches nodes, gateways and the runner by scheme only, and loads images and fonts from the page or data', () => {
+      expect(directives.get('connect-src')).toEqual(["'self'", 'http:', 'https:', 'ws:', 'wss:'])
+      expect(directives.get('img-src')).toEqual(["'self'", 'data:'])
+      expect(directives.get('font-src')).toEqual(["'self'", 'data:'])
+    })
+
+    it('closes objects and the base element', () => {
+      expect(directives.get('object-src')).toEqual(["'none'"])
+      expect(directives.get('base-uri')).toEqual(["'none'"])
+    })
+  })
 })

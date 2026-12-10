@@ -3,8 +3,8 @@ import { computed } from 'vue'
 import type { ContractInterface, DomainStatus, ReceiptResult } from 'zeno-client'
 import { CircleDashedIcon, TriangleAlertIcon } from '@lucide/vue'
 import { ZNN_ZTS, settlement } from 'znn-typescript-sdk'
-import { Address, Alert, AlertDescription, AlertTitle, Amount, Badge, DescriptionItem, HexView } from 'nom-ui'
-import { formatZnn } from '../core/labels'
+import { Address, Alert, AlertDescription, AlertTitle, Amount, Badge, DescriptionItem, HexView } from 'nom-ui-vue'
+import { describeAsset } from '../core/labels'
 import { describeReceipt, formatValue } from '../core/receipt'
 import { bindingsChecked, fieldsChecked } from '../core/tx-tracker-service'
 import type { ReceiptCheck } from '../core/tx-tracker-service'
@@ -33,7 +33,11 @@ const mark = (label: string, checked: boolean) => (checked ? label : `${label} (
   <div class="space-y-6" data-slot="receipt-view">
     <div class="flex flex-wrap items-center gap-3">
       <Badge :variant="details.tone">{{ mark(details.status, checked) }}</Badge>
-      <VerificationBadge :verified="verified" :failed="proof?.state === 'failed'" :domain-status="domainStatus" />
+      <VerificationBadge
+        :check="{ rootChecked: proof?.state === 'verified' }"
+        :failed="proof?.state === 'failed'"
+        :domain-status="domainStatus"
+      />
       <span class="text-ledger text-muted-foreground">read at {{ receipt.tag }}<span v-if="!verified"> (unchecked)</span></span>
     </div>
 
@@ -59,7 +63,7 @@ const mark = (label: string, checked: boolean) => (checked ? label : `${label} (
           Your deposit was refunded to <Address :address="details.refund.recipient" />:
           <Amount
             v-if="details.refund.assetId === znnAssetId"
-            :value="formatZnn(BigInt(details.refund.amount))"
+            :value="describeAsset(details.refund.assetId, details.refund.amount).value"
             symbol="ZNN"
           />
           <template v-else>
@@ -107,16 +111,10 @@ const mark = (label: string, checked: boolean) => (checked ? label : `${label} (
       </div>
     </div>
 
-    <DescriptionItem v-if="details.deployed" :label="mark('Deployed', checked)">
+    <DescriptionItem v-if="details.deployer" :label="mark('Deploy or upgrade', checked)">
       <div class="space-y-1 font-mono text-xs break-all">
-        <p>code_hash {{ details.deployed.sourceCodeHash }}</p>
-        <p>CodeHash {{ details.deployed.codeHash }}</p>
-      </div>
-    </DescriptionItem>
-    <DescriptionItem v-if="details.upgraded" :label="mark('Upgraded', checked)">
-      <div class="space-y-1 font-mono text-xs break-all">
-        <p>from {{ details.upgraded.oldCodeHash }}</p>
-        <p>to {{ details.upgraded.newCodeHash }}</p>
+        <p>code_hash (deploy) or previous CodeHash (upgrade) {{ details.deployer.first }}</p>
+        <p>CodeHash {{ details.deployer.codeHash }}</p>
       </div>
     </DescriptionItem>
 

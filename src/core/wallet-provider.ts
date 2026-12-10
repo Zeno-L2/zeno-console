@@ -53,6 +53,10 @@ export type WalletErrorKind =
   | 'tooManyRequests'
   | 'invalidParams'
   | 'sendFailed'
+  | 'wrongSigner'
+  | 'wrongChain'
+  | 'timeout'
+  | 'unconfirmed'
   | 'unknown'
 
 /** A wallet failure with the reason named, so the UI says what to do. */
@@ -64,6 +68,36 @@ export class WalletError extends Error {
   ) {
     super(message)
     this.name = 'WalletError'
+  }
+}
+
+/**
+ * The wallet published a send that the expected account did not sign,
+ * or did not say which account signed it (`signer` null).
+ */
+export class SignerMismatchError extends WalletError {
+  constructor(
+    message: string,
+    readonly sendHash: string,
+    readonly signer: string | null
+  ) {
+    super(message, 'wrongSigner')
+    this.name = 'SignerMismatchError'
+  }
+}
+
+/**
+ * The console cannot confirm a send the wallet answered: the reply
+ * named no block hash or height (`sendHash` empty), or the console's
+ * node does not show the block as asked for.
+ */
+export class SendUnconfirmedError extends WalletError {
+  constructor(
+    message: string,
+    readonly sendHash: string
+  ) {
+    super(message, 'unconfirmed')
+    this.name = 'SendUnconfirmedError'
   }
 }
 

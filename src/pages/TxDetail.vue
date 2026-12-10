@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { Alert, AlertDescription, AlertTitle, Card, CardContent, CardDescription, CardHeader, CardTitle } from 'nom-ui'
+import { Alert, AlertDescription, AlertTitle, Card, CardContent, CardDescription, CardHeader, CardTitle } from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
 import type { ContractInterface } from 'zeno-client'
 import { InterfaceResolver, bindingsChecked, fieldsChecked, useTxTracker } from '@/core'

@@ -17,7 +17,7 @@ import {
   Label,
   RadioGroup,
   RadioGroupItem,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { settlement } from 'znn-typescript-sdk'
 import { TriangleAlertIcon } from '@lucide/vue'
 import { useSettings } from '@/core'

@@ -20,7 +20,7 @@ export default defineConfig({
     alias: {
       '@': resolve(__dirname, './src'),
     },
-    // One copy of vue must serve the app and nom-ui, or
+    // One copy of vue must serve the app and nom-ui-vue, or
     // injection and reactivity break.
     dedupe: ['vue', 'vue-router'],
   },
@@ -30,7 +30,7 @@ export default defineConfig({
         global: 'globalThis',
       },
     },
-    exclude: ['znn-typescript-sdk', 'zeno-client', 'nom-ui'],
+    exclude: ['znn-typescript-sdk', 'zeno-client', 'nom-ui-vue'],
   },
   worker: {
     format: 'es',

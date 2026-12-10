@@ -1,9 +1,14 @@
 import { vi } from 'vitest'
-import { Zenon } from 'znn-typescript-sdk'
+import { Zenon, settlement } from 'znn-typescript-sdk'
 import { GatewayClient, selectorOf, sha3 } from 'zeno-client'
 import type { ContractInterface, SimulateResult } from 'zeno-client'
+import { AccountService } from '../account-service'
+import type { NodeBlock } from '../account-service'
 import { GatewayService } from '../gateway-service'
 import { StubProvider } from '../stub-provider'
+import { wire } from '../../../test/replay-client'
+import { ZenonService } from '../zenon-service'
+import { useNetwork } from './useNetwork'
 import { useWalletProvider } from './useWalletProvider'
 
 export const CONTRACT_ID = '11'.repeat(32)
@@ -12,6 +17,13 @@ export const ADDRESS = 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp'
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex')
 
 export const selectorHex = (name: string) => hex(selectorOf(name))
+
+/** A version-1 runtimeConfig with the WASM defaults. */
+export const DOMAIN_RUNTIME_CONFIG = Buffer.from(settlement.encodeRuntimeConfig({
+  maxCallPayload: 8192, maxInputGas: 100_000_000n, maxReturnData: 4096, maxExecutionResult: 32768,
+  maxStateValueSize: 16384, maxEventsPerExecution: 64, maxEventDataSize: 1024, maxTopicsPerEvent: 4,
+  maxOutboxPerExecution: 32, maxChunkedPayload: 262144, storageFees: 0,
+}))
 
 /** A hand-written interface in the interface_version 1 shape. */
 export const iface: ContractInterface = {
@@ -50,16 +62,16 @@ export const iface: ContractInterface = {
 
 export const simulation = (over: Partial<SimulateResult> = {}): SimulateResult => ({
   domainId: 1,
-  batchId: 3,
+  batchId: 3n,
   postStateRoot: '',
   verified: false,
   simulated: true,
-  inputIndex: 14,
-  momentumHeight: 100,
-  momentumTime: 1,
+  inputIndex: 14n,
+  momentumHeight: 100n,
+  momentumTime: 1n,
   momentumHash: '',
   status: 'SUCCESS',
-  gasUsed: 4000,
+  gasUsed: 4000n,
   abortCode: 0,
   contractId: CONTRACT_ID,
   codeHash: '22'.repeat(32),
@@ -86,7 +98,7 @@ export function useSimulateGateway(): SimulateRig {
         const tag = (params[2] as string | undefined) ?? 'latest'
         const answer = rig.answers[tag] ?? { code: -32002, message: 'tag is not served' }
         if ('code' in answer) throw answer
-        return answer
+        return wire(answer)
       }
       throw { code: -32601, message: `unexpected ${method}` }
     },
@@ -97,9 +109,40 @@ export function useSimulateGateway(): SimulateRig {
   return rig
 }
 
+/**
+ * Stubs the adapter's node reads: chain `chain`, and every send shown
+ * as the stub wallet's own, with the contents of the latest send whose
+ * reply names the requested height.
+ */
+export function stubNodeReads(chain = 1): void {
+  const service = AccountService.prototype
+  vi.spyOn(service, 'getNodeChainId').mockResolvedValue(chain)
+  vi.spyOn(service, 'getBlockAt').mockImplementation(async (_address, height) => {
+    const stub = window.zenon as StubProvider
+    const send = [...stub.sent]
+      .reverse()
+      .find((entry) => (entry.reply as { height?: unknown } | undefined)?.height === height)
+    const reply = send?.reply as { hash?: string } | undefined
+    if (!send || !reply?.hash) return null
+    const block = send.block as Omit<NodeBlock, 'hash' | 'address'>
+    return {
+      hash: reply.hash,
+      height,
+      address: (stub.results.getAccounts as string[])[0],
+      toAddress: block.toAddress,
+      tokenStandard: block.tokenStandard,
+      amount: block.amount,
+      data: block.data,
+    }
+  })
+  vi.spyOn(service, 'getFrontierBlockHeight').mockResolvedValue(0)
+  vi.spyOn(service, 'getBlockByHash').mockResolvedValue(null)
+}
+
 /** Connects a stub wallet and returns it. */
 export async function connectWallet(address = ADDRESS): Promise<StubProvider> {
   Zenon.setChainID(1)
+  stubNodeReads()
   const stub = new StubProvider()
   stub.results.getAccounts = [address]
   window.zenon = stub
@@ -117,7 +160,7 @@ export async function disconnectWallet(): Promise<void> {
 export interface StateRig {
   requests: { method: string; params: unknown[] }[]
   /** What zeno_getStateAt answers, per tag. A missing tag answers -32002. */
-  answers: Record<string, { present: boolean; value: string | null; batchId?: number; verified?: boolean } | { code: number; message: string }>
+  answers: Record<string, { present: boolean; value: string | null; batchId?: bigint; verified?: boolean } | { code: number; message: string }>
 }
 
 /** A gateway whose zeno_getStateAt answers from `rig.answers`, behind the real GatewayClient. */
@@ -132,7 +175,7 @@ export function useStateGateway(): StateRig {
         if ('code' in answer) throw answer
         return {
           domainId: params[0],
-          batchId: answer.batchId ?? 7,
+          batchId: (answer.batchId ?? 7n).toString(),
           verified: answer.verified ?? true,
           postStateRoot: '',
           path: params[1],
@@ -167,4 +210,25 @@ export const stateIface: ContractInterface = {
       description: 'An absent leaf is a zero balance.',
     },
   ],
+}
+
+/** The devnet administrator's address (chain 69 in NETWORK_RULES). */
+export const DEVNET_ADMIN = 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d'
+
+/**
+ * Makes the node report `chain` as its chain identifier, or none for
+ * null, by running a connection check over a fake frontier momentum.
+ */
+export async function setNodeChain(chain: number | null): Promise<void> {
+  const spy = vi.spyOn(ZenonService, 'getInstance').mockReturnValue({
+    ensureInitialized: async () => undefined,
+    getZenon: () => ({
+      ledger: { getFrontierMomentum: async () => ({ height: 1, chainIdentifier: chain ?? undefined }) },
+    }),
+  } as never)
+  try {
+    await useNetwork().checkConnection()
+  } finally {
+    spy.mockRestore()
+  }
 }

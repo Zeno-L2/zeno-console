@@ -56,7 +56,7 @@ Open the contract, then the State tab. The tab lists the storage entries that th
 - Maps need their key fields first. Fill them in and press Read.
 - A 32-byte key field accepts hex, a `z1` address or a `zts1` token.
 - An entry that does not exist shows "Not set".
-- Each read has its own badge, the gateway's verified flag for that read.
+- Each read has its own badge, from the console's check of that read: Verified once its proofs match Settlement's root for the batch, Pending while the console has not confirmed it against Settlement at the height it read.
 
 A contract must declare its storage in its interface file. Without the file the tab shows "No interface file" and offers a raw local key. A file with no `storage` section shows "No storage entries". Add the file on the Overview tab. `cargo zeno build` writes it as `<name>.interface.json`.
 
@@ -77,28 +77,28 @@ Fees are grouped by epoch. An epoch is 8,640 momentums (24 hours) on a mainnet b
 
 On settlement, 30% of each pillar's fees is burned and 70% is credited to the reward deposit of the executor pillar that submitted the batch. If that pillar is not an active pillar at settlement, all of its fees are burned. The pillar's reward address then withdraws its deposit with the collect-reward call. Settlement and collection both wait while relaying is paused.
 
-### Why does the console say "Cannot deploy yet: the bytecode price is not set"?
+### Why does the console say "Cannot deploy yet: the payload price is not set"?
 
 The Settlement administrator has not set the prices yet, and Settlement rejects every deploy until it does. The administrator sets them in the Admin area ("Set periphery prices"). On a devnet, that is the account listed in the last section.
 
 The change takes two steps, because it is time-challenged:
 
-1. The administrator proposes the prices. The price per byte of bytecode and the price per byte of state are set together.
+1. The administrator proposes the prices. The price per byte of payload, the price per byte of state and the fallback delay are set together.
 2. After the minimum soft delay, the administrator sends the same values again. Settlement applies them on that second send.
 
 The Network page shows the open proposal under "Pending time challenges". The soft delay is 8,640 momentums (24 hours) on a mainnet build and 6 momentums (1 minute) on a devnet build. A different value in the second send restarts the delay.
 
-Each price is between 1 base unit and 1 ZNN per byte (ZNN has 8 decimals).
+Each price is between 1 base unit and 1 ZNN per byte (ZNN has 8 decimals). The fallback delay is at least 60 momentums (6 on a devnet build).
 
-A domain also needs an asset limit for every asset it takes. Settlement refuses a deposit of an asset that has none ("Set an asset limit" in the Admin area, another time-challenged change with the same two steps). The limit caps what a domain's contracts can withdraw of that asset in one batch, so set it high enough for the withdrawals you expect. A refund of a rejected deposit is bounded by that batch's deposits instead. The limit is between 1 and 100,000,000,000,000 base units, and it can be raised but not lowered.
+A domain also needs an asset limit for every ZNN, QSR or embedded-contract-owned token it takes. Settlement refuses a deposit of such an asset until it has a limit ("Set an asset limit" in the Admin area, another time-challenged change with the same two steps). The limit caps what a domain's contracts can withdraw of that asset in one batch, so set it high enough for the withdrawals you expect. A refund of a rejected deposit is bounded by that batch's deposits instead. The limit is between 1 and 100,000,000,000,000 base units, and it can be raised but not lowered. A user-issued token takes no limit and its deposits are uncapped. The console refuses to propose a limit for one.
 
 ### What does a deploy cost?
 
-A deploy costs the module's size in bytes times the price per byte of bytecode, charged once, in ZNN. A 40,000-byte module at 10 base units per byte costs 400,000 base units (0.004 ZNN).
+A deploy costs the payload's size in bytes times the price per byte of payload, charged once, in ZNN. The payload is the module plus 64 bytes for a deploy and plus 41 bytes for an upgrade. A 40,000-byte module is a 40,064-byte payload, so at 10 base units per byte the fee is 400,640 base units (0.0040064 ZNN).
 
-A deploy is three kinds of send. Start and every Chunk carry no ZNN. Finalize carries the whole fee, and Settlement requires the exact amount. The Deploy page shows the fee in its review step, before the wallet asks you to sign.
+A deploy is three kinds of send: Start, Chunk and Finalize, Settlement's chunked-input sends to the `WASM_DEPLOYER` target. Start and every Chunk carry no ZNN. Finalize carries the whole fee, and Settlement requires the exact amount. The Deploy page shows the fee in its review step, before the wallet asks you to sign.
 
-A module can be 256 KiB at most and goes out in chunks of up to 15 KiB. A deploy attempt expires 2,880 momentums (8 hours) after its Start, so send the Finalize before then. An upgrade pays the same bytecode fee for the new module.
+A module can be 256 KiB at most and goes out in chunks of up to 15 KiB. A chunked input expires 2,880 momentums (8 hours, `ChunkedInputExpiryWindow`) after its Start, so send the Finalize before then. An upgrade pays the payload fee for its own payload.
 
 ### Why do I need to buy storage?
 
@@ -144,7 +144,7 @@ It runs your module on your own computer and shows the result. Nothing is sent, 
 - Amounts are in base units. Add Deposit and Call steps, then press Run.
 - It deploys as immutable from a fixed test sender.
 
-Start the runner with `zeno-exec serve`. It listens on `127.0.0.1:8547` and accepts pages from `localhost` and `127.0.0.1`. For a console served from another origin, add the origin:
+Start the runner with `zeno-exec serve`. It prints a line with `listen` and `token`. Paste the token into Session token on the panel; each start prints a new one. It listens on `127.0.0.1:8547` and accepts pages from `localhost` and `127.0.0.1`. For a console served from another origin, add the origin:
 
 ```bash
 zeno-exec serve --allow-origin https://console.example
@@ -164,9 +164,19 @@ The console holds no keys. It builds each transaction and asks a browser wallet 
 4. In the wallet, open Settings, then Network. Set the node URL, the Chain ID and the Network ID.
 5. In the console, open the network indicator in the header and set the same node, Chain ID and Network ID. Settings holds the gateway URL and the default domain.
 
-The wallet and the console must agree on the chain id and the node. When they differ, the console shows "The wallet is on a different network" and names both values. Both default to chain id 1 and network id 1, so a devnet needs both changed.
+The wallet and the console must agree on the chain id and the node. When they differ, the console shows "The wallet is on a different network" and names both values. The console sends nothing while the wallet's chain differs from its node's chain. Both default to chain id 1 and network id 1, so a devnet needs both changed.
 
 After Connect, the console reconnects on its own when the page reloads. After Disconnect, it waits for a click.
+
+### What does the console check about a send?
+
+Before the wallet prompt, the wallet's chain must equal the chain of the console's node. For an administrator send, the connected account must also be the network's administrator.
+
+After the wallet replies, the reply must name the expected account, a block hash and a height. Within 60 seconds, the console's node must show that block, signed by that account, with the contents the console asked for. The block must also sit above the account's latest block from before the prompt. Otherwise the console does not count the send as sent. Check your account's latest blocks before you send again.
+
+A wallet that does not answer within 15 minutes releases the send queue, and the send may still publish. Check your account's sends before you send again.
+
+A hostile wallet extension runs inside the page and can change what the console checks, so these checks catch an honest wallet's mistakes, not a hostile extension.
 
 ### Why does Settlement keep custody, and what does the executor do?
 
@@ -188,7 +198,7 @@ The values below apply to the go-zenon devnet in `docker/devnet`. Its `README.md
 
 - A momentum takes 10 seconds. An epoch is 8,640 momentums (24 hours) on a mainnet build and 60 momentums (10 minutes) on a devnet build. On a devnet build an epoch's fees settle once the epoch has ended and every batch in it is final.
 - A devnet build shortens the administrator delay to 12 momentums (2 minutes), the soft delay to 6 (1 minute) and the minimum withdrawal delay to 30 (5 minutes). Mainnet builds use 17,280, 8,640 and 8,640.
-- Only a devnet build makes the index 1 address the administrator. Enter it under "Administrator address" in the console's Settings and connect the wallet account with that address to see the Admin area.
+- Only a devnet build makes the index 1 address the administrator. Connect the wallet account with that address to see the Admin area.
 - The gateway refuses browser requests from origins it does not list. Add the console's origin, for example `http://localhost:5173`, to `allowedOrigins` in the gateway configuration.
 
-To fund an account, send ZNN and QSR to it from one of the pre-funded dev accounts. Index 1 holds 10,000 ZNN and 100,000 QSR. Indices 3, 8 and 9 each hold 50,000 ZNN and 500,000 QSR. Import the mnemonic into a wallet to sign from them. Fund your own account before a deploy, because the Finalize send pays the bytecode fee in ZNN.
+To fund an account, send ZNN and QSR to it from one of the pre-funded dev accounts. Index 1 holds 10,000 ZNN and 100,000 QSR. Indices 3, 8 and 9 each hold 50,000 ZNN and 500,000 QSR. Import the mnemonic into a wallet to sign from them. Fund your own account before a deploy, because the Finalize send pays the payload fee in ZNN.

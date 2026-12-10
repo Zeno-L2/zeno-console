@@ -14,10 +14,11 @@ import {
   FieldLabel,
   Input,
   useToast,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { useSettings } from '@/core'
 import { useDomains } from '@/core'
 import DomainSelect from '@/components/DomainSelect.vue'
+import { isDomainId, isGatewayUrl, isRunnerUrl } from '@/core/settings-check'
 
 const { settings, update, reset } = useSettings()
 const { domains } = useDomains()
@@ -27,7 +28,6 @@ const form = reactive({
   gatewayUrl: settings.value.gatewayUrl,
   domainId: settings.value.domainId,
   localRunnerUrl: settings.value.localRunnerUrl,
-  adminAddress: settings.value.adminAddress,
 })
 
 // The saved settings load after the page mounts, so mirror them into the form.
@@ -37,29 +37,23 @@ watch(
     form.gatewayUrl = next.gatewayUrl
     form.domainId = next.domainId
     form.localRunnerUrl = next.localRunnerUrl
-    form.adminAddress = next.adminAddress
   },
   { deep: true }
 )
 
-function isUrl(value: string, schemes: string[]): boolean {
-  try {
-    return schemes.includes(new URL(value).protocol)
-  } catch {
-    return false
-  }
-}
-
 async function save() {
-  if (!isUrl(form.gatewayUrl, ['http:', 'https:', 'ws:', 'wss:'])) {
+  if (!isGatewayUrl(form.gatewayUrl)) {
     toast.show('The gateway URL must start with http, https, ws or wss', 'error')
     return
   }
-  if (!isUrl(form.localRunnerUrl, ['http:', 'https:'])) {
-    toast.show('The local runner URL must start with http or https', 'error')
+  if (!isRunnerUrl(form.localRunnerUrl)) {
+    toast.show(
+      'The local runner URL must be http on 127.0.0.1, localhost or [::1], where zeno-exec serve listens.',
+      'error'
+    )
     return
   }
-  if (!Number.isInteger(form.domainId) || form.domainId < 0) {
+  if (!isDomainId(form.domainId)) {
     toast.show('The domain id must be a whole number', 'error')
     return
   }
@@ -67,7 +61,6 @@ async function save() {
     gatewayUrl: form.gatewayUrl.trim(),
     domainId: form.domainId,
     localRunnerUrl: form.localRunnerUrl.trim(),
-    adminAddress: form.adminAddress.trim(),
   })
   toast.show('Settings saved', 'success')
 }
@@ -106,12 +99,7 @@ async function restoreDefaults() {
         <Field>
           <FieldLabel for="local-runner-url">Local runner URL</FieldLabel>
           <Input id="local-runner-url" v-model="form.localRunnerUrl" placeholder="http://127.0.0.1:8547" />
-          <FieldDescription>Where zeno-exec serve listens, for testing a module before deploy.</FieldDescription>
-        </Field>
-        <Field>
-          <FieldLabel for="admin-address">Administrator address</FieldLabel>
-          <Input id="admin-address" v-model="form.adminAddress" placeholder="z1q..." class="font-mono" />
-          <FieldDescription>The address allowed into the admin area.</FieldDescription>
+          <FieldDescription>Where zeno-exec serve listens on this computer, for testing a module before deploy.</FieldDescription>
         </Field>
       </FieldGroup>
     </CardContent>

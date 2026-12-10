@@ -2,7 +2,7 @@ import { settlement } from 'znn-typescript-sdk'
 import type { AccountBlockTemplate } from 'znn-typescript-sdk'
 import type { GatewayClient } from 'zeno-client'
 import { OutboxProofError, WithdrawalReadService, matchSettlementRoot, rebuildOutboxRoot } from './withdrawal-read-service'
-import type { WithdrawalList, WithdrawalReads } from './withdrawal-read-service'
+import type { OutboxCheck, WithdrawalList, WithdrawalReads } from './withdrawal-read-service'
 import { SettlementWriteService } from './settlement-write-service'
 import type { WalletProviderService } from './wallet-provider-service'
 import { lazyWallet } from './wallet-loader'
@@ -21,6 +21,14 @@ export class RelayRefusedError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'RelayRefusedError'
+  }
+}
+
+/** Settlement has relaying paused for the domain at the click. */
+export class RelayPausedError extends RelayRefusedError {
+  constructor(message: string) {
+    super(message)
+    this.name = 'RelayPausedError'
   }
 }
 
@@ -43,16 +51,33 @@ export class WithdrawalService {
   }
 
   /**
-   * Builds the relay for `outboxId` after checking everything the client can
-   * before it spends a send: the message is a withdrawal Settlement accepts,
-   * its proof rebuilds the batch's outbox root, and that root is the one
-   * Settlement recorded. Throws `RelayRefusedError` on any failure.
+   * Builds the relay for `outboxId` after checking everything the
+   * client can before it spends a send: the proven bytes are the
+   * requested message, they belong to `domainId`, the message is a
+   * withdrawal Settlement accepts, its proof rebuilds the batch's
+   * outbox root, that root is the one Settlement recorded, and the
+   * batch is final on Settlement at the node's frontier. Throws
+   * `RelayRefusedError` on any failure.
    */
-  async prepareRelay(domainId: number, outboxId: string): Promise<{ template: AccountBlockTemplate; batchId: number }> {
-    const client = await this.deps.gateway.client()
-    const proof = await client.getOutboxProof(outboxId)
-    const message = fromHex(proof.message)
-    const inclusionProof = fromHex(proof.inclusionProof)
+  async prepareRelay(domainId: number, outboxId: string): Promise<{ template: AccountBlockTemplate; batchId: bigint }> {
+    let check: OutboxCheck
+    try {
+      check = await this.reader.checkProof(outboxId)
+    } catch (error) {
+      if (error instanceof OutboxProofError) throw new RelayRefusedError(error.message)
+      throw error
+    }
+    if (!check.checked) {
+      throw new RelayRefusedError(
+        "Settlement on your node does not hold this message's batch yet, so the console cannot check its proof. Relay it once the batch is accepted."
+      )
+    }
+    const { proof, raw } = check
+    if (proof.domainId !== domainId) {
+      throw new RelayRefusedError(`Outbox message ${proof.outboxId} belongs to domain ${proof.domainId}, not domain ${domainId}.`)
+    }
+    const message = fromHex(raw.message)
+    const inclusionProof = fromHex(raw.inclusionProof)
 
     try {
       settlement.decodeOutboxWithdrawal(message)
@@ -60,13 +85,20 @@ export class WithdrawalService {
       throw new RelayRefusedError(`Settlement would reject this message: ${(error as Error).message}`)
     }
 
-    let rebuilt: string
+    let finalizeAt: number
     try {
-      rebuilt = rebuildOutboxRoot(proof)
-      matchSettlementRoot(proof.batchId, rebuilt, await this.deps.reads.getBatch(domainId, proof.batchId))
+      const rebuilt = rebuildOutboxRoot(raw)
+      const entry = await this.deps.reads.getBatch(domainId, proof.batchId)
+      matchSettlementRoot(proof.batchId, rebuilt, entry)
+      finalizeAt = (entry as { finalizeAtHeight: number }).finalizeAtHeight
     } catch (error) {
       if (error instanceof OutboxProofError) throw new RelayRefusedError(error.message)
       throw error
+    }
+    if ((await this.deps.reads.getFrontierHeight()) < finalizeAt) {
+      throw new RelayRefusedError(
+        `Settlement on your node has not finalized batch ${proof.batchId} yet, so it would refuse this relay. Relay it once your node reaches momentum ${finalizeAt}.`
+      )
     }
 
     return {
@@ -75,15 +107,24 @@ export class WithdrawalService {
     }
   }
 
-  /** Relays one withdrawal. Resolves with the published block's hash. */
-  async relay(domainId: number, outboxId: string): Promise<string> {
+  /**
+   * Relays one withdrawal. Reads the relay pause first and throws
+   * `RelayPausedError` while it is in force. Resolves with the
+   * published block's hash.
+   */
+  async relay(domainId: number, outboxId: string, signer: string): Promise<string> {
+    if (await this.relayPaused(domainId)) {
+      throw new RelayPausedError(
+        'Settlement has relaying paused for this domain, so it would refuse this relay. Relay it once the pause ends.'
+      )
+    }
     const { template } = await this.prepareRelay(domainId, outboxId)
-    return hashOf(await this.deps.wallet.send(template))
+    return hashOf(await this.deps.wallet.send(template, signer))
   }
 
   /** The permissionless crank that pays out the withdrawals whose delay has passed. */
-  async release(domainId: number): Promise<string> {
-    return hashOf(await this.deps.wallet.send(this.deps.writer.releaseWithdrawals(domainId)))
+  async release(domainId: number, signer: string): Promise<string> {
+    return hashOf(await this.deps.wallet.send(this.deps.writer.releaseWithdrawals(domainId), signer))
   }
 }
 

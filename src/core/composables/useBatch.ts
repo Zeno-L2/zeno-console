@@ -1,20 +1,50 @@
 import { ref } from 'vue'
 import type { Ref } from 'vue'
-import {
-  DomainInconsistentError,
-  GatewayVerificationError,
-  NotFoundError,
-  UnknownDomainError,
-} from 'zeno-client'
-import type { Batch } from 'zeno-client'
+import { DomainInconsistentError, NotFoundError, UnknownDomainError } from 'zeno-client'
+import type { BatchInput, BatchResult } from 'zeno-client'
 import type { SettlementBatch } from 'znn-typescript-sdk'
 import { GatewayService } from '../gateway-service'
 import { SettlementService } from '../settlement-service'
+import { isFailedCheck } from '../verification'
+
+/** The gateway's batch and the client's check of its commitments. */
+export interface GatewayBatch {
+  domainId: number
+  batchId: bigint
+  preStateRoot: string
+  postStateRoot: string
+  receiptRoot: string
+  outboxRoot: string
+  daHash: string
+  /** The gateway's input range and list, never checked. */
+  firstInputSeq: bigint
+  lastInputSeq: bigint
+  inputs: BatchInput[]
+  check: { rootChecked: boolean }
+}
+
+/** The client's answer as a GatewayBatch: commitments, range, check. */
+function gatewayBatchOf(result: BatchResult): GatewayBatch {
+  if ('unverified' in result) {
+    const { domainId, batchId, preStateRoot, postStateRoot, receiptRoot, outboxRoot, daHash } = result.unverified
+    const { firstInputSeq, lastInputSeq, inputs } = result.unverified
+    return {
+      domainId, batchId, preStateRoot, postStateRoot, receiptRoot, outboxRoot, daHash,
+      firstInputSeq, lastInputSeq, inputs, check: { rootChecked: result.check.rootChecked },
+    }
+  }
+  const { domainId, batchId, preStateRoot, postStateRoot, receiptRoot, outboxRoot, daHash, unproven } = result
+  return {
+    domainId, batchId, preStateRoot, postStateRoot, receiptRoot, outboxRoot, daHash,
+    firstInputSeq: unproven.firstInputSeq, lastInputSeq: unproven.lastInputSeq, inputs: unproven.inputs,
+    check: { rootChecked: result.check.rootChecked },
+  }
+}
 
 /** One batch from both layers: Settlement's record and the gateway's roots and inputs. */
-export function useBatch(domainId: Ref<number>, batchId: Ref<number>) {
+export function useBatch(domainId: Ref<number>, batchId: Ref<bigint>) {
   const l1 = ref<SettlementBatch | null>(null)
-  const l2 = ref<(Batch & { check: { rootChecked: boolean } }) | null>(null)
+  const l2 = ref<GatewayBatch | null>(null)
   /** The gateway answered NotFoundError. */
   const l2Missing = ref(false)
   const failedCheck = ref(false)
@@ -57,7 +87,7 @@ export function useBatch(domainId: Ref<number>, batchId: Ref<number>) {
     if (layer1.status === 'fulfilled') l1.value = layer1.value
     else error.value = layer1.reason instanceof Error ? layer1.reason.message : 'The batch could not be read.'
     if (layer2.status === 'fulfilled') {
-      l2.value = layer2.value
+      l2.value = gatewayBatchOf(layer2.value)
       l2Missing.value = false
     } else {
       const err = layer2.reason
@@ -67,7 +97,7 @@ export function useBatch(domainId: Ref<number>, batchId: Ref<number>) {
       } else if (err instanceof DomainInconsistentError) inconsistent.value = err.message
       else if (err instanceof UnknownDomainError) l2Error.value = `This gateway does not serve domain ${domain}`
       else {
-        failedCheck.value = err instanceof GatewayVerificationError
+        failedCheck.value = isFailedCheck(err)
         if (!error.value) error.value = err instanceof Error ? err.message : 'The batch could not be read.'
       }
     }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { settlement } from 'znn-typescript-sdk'
 import type { SettlementDomainInfo } from 'znn-typescript-sdk'
-import { Badge, Card, CardContent, CardHeader, CardTitle, DescriptionItem } from 'nom-ui'
+import { Badge, Card, CardContent, CardHeader, CardTitle, DescriptionItem } from 'nom-ui-vue'
 import {
   daModeLabel,
   domainClassLabel,
@@ -25,9 +25,6 @@ defineProps<{ domain: SettlementDomainInfo }>()
       <DescriptionItem label="Class">{{ domainClassLabel(domain.domainClass) }}</DescriptionItem>
       <DescriptionItem label="Runtime">{{ runtimeKindLabel(domain.runtimeKind) }}</DescriptionItem>
       <DescriptionItem label="Finality">{{ finalityModelLabel(domain.finalityModel) }}</DescriptionItem>
-      <DescriptionItem label="Min executors">
-        <span class="font-mono tabular-nums">{{ domain.minExecutors }}</span>
-      </DescriptionItem>
       <DescriptionItem label="Withdrawal delay">
         <span class="font-mono tabular-nums">{{ domain.withdrawalDelay }}</span> momentums
       </DescriptionItem>
@@ -40,11 +37,12 @@ defineProps<{ domain: SettlementDomainInfo }>()
       <DescriptionItem label="Inputs received">
         <span class="font-mono tabular-nums">{{ domain.receivedInputCount }}</span>
       </DescriptionItem>
-      <DescriptionItem v-if="domain.escapeHatch" label="Escape hatch">
-        <Badge variant="destructive">
-          Triggered at {{ domain.escapeHatch.triggeredAtHeight }}
-        </Badge>
-      </DescriptionItem>
+    </CardContent>
+    <CardContent v-if="domain.status === settlement.DomainStatus.PAUSED" class="pt-0">
+      <p class="text-sm text-muted-foreground" data-slot="paused-calls">
+        Paused: Settlement still admits CallL2 calls that carry no value, so withdrawals can still be requested.
+        Deposits, calls carrying value and chunked inputs are refused.
+      </p>
     </CardContent>
   </Card>
 </template>

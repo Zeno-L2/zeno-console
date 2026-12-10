@@ -10,7 +10,7 @@ import {
   Toaster,
   TooltipProvider,
   useTheme,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { MoonIcon, SettingsIcon, SunIcon } from '@lucide/vue'
 import { NetworkIndicator, NetworkSelector } from '@/components'
 import { useGateway, useMomentumTick, useNetwork, useSettings } from '@/core'

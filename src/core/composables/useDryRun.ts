@@ -8,6 +8,7 @@ import { parseArgs } from '../arg-parser'
 import { useSettings } from './useSettings'
 import type { ReceiptDetails } from '../receipt'
 import {
+  RunnerTokenRefusedError,
   RunnerUnreachableError,
   runCommands,
   runnerVersion,
@@ -45,6 +46,10 @@ const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex')
 const WHOLE = /^\d+$/
 const HEX_PAYLOAD = /^(0x)?([0-9a-fA-F]{2})*$/
 
+// The session token zeno-exec serve printed. Shared by every mount for
+// the page session; never stored, because each start prints a new one.
+const token = ref('')
+
 /** Runs a module and a list of steps in `zeno-exec serve` without sending anything. */
 export function useDryRun(
   moduleBytes: Ref<Uint8Array | null>,
@@ -57,6 +62,7 @@ export function useDryRun(
   const isRunning = ref(false)
   const error = ref<string | null>(null)
   const unreachable = ref(false)
+  const tokenRefused = ref(false)
   const version = ref<RunnerVersion | null>(null)
   let nextId = 1
 
@@ -147,6 +153,7 @@ export function useDryRun(
     rows.value = []
     error.value = null
     unreachable.value = false
+    tokenRefused.value = false
     const bytes = moduleBytes.value
     const ifc = iface.value
     if (!bytes) {
@@ -166,7 +173,8 @@ export function useDryRun(
     isRunning.value = true
     try {
       const url = settings.value.localRunnerUrl
-      const runnerInfo = await runnerVersion(url)
+      const secret = token.value.trim()
+      const runnerInfo = await runnerVersion(url, secret)
       if (stale()) return
       version.value = runnerInfo
 
@@ -176,7 +184,7 @@ export function useDryRun(
         module: hex(bytes),
         metadata: 'immutable',
       }
-      const [first] = await runCommands(url, [deploy])
+      const [first] = await runCommands(url, secret, [deploy])
       if (stale()) return
       if (!first.ok || first.receipt.status !== 'SUCCESS' || !first.contractId) {
         rows.value = [rowOf('Deploy', first, ifc)]
@@ -217,7 +225,7 @@ export function useDryRun(
         payloads.push(payload)
       }
 
-      const results = await runCommands(url, commands)
+      const results = await runCommands(url, secret, commands)
       if (stale()) return
       const second = results[0]
       if (!second.ok || second.contractId !== contractId) {
@@ -226,7 +234,8 @@ export function useDryRun(
       rows.value = results.map((result, i) => rowOf(labels[i], result, ifc, payloads[i]))
     } catch (err) {
       if (stale()) return
-      if (err instanceof RunnerUnreachableError) unreachable.value = true
+      if (err instanceof RunnerTokenRefusedError) tokenRefused.value = true
+      else if (err instanceof RunnerUnreachableError) unreachable.value = true
       else error.value = err instanceof Error ? err.message : 'The dry run failed.'
     } finally {
       isRunning.value = false
@@ -239,6 +248,8 @@ export function useDryRun(
     isRunning,
     error,
     unreachable,
+    token,
+    tokenRefused,
     version,
     addStep,
     removeStep,

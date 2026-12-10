@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { SearchInput } from 'nom-ui'
+import { SearchInput } from 'nom-ui-vue'
 import { useSearch } from '@/core'
 
 const router = useRouter()

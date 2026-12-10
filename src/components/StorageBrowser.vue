@@ -18,11 +18,11 @@ import {
   HexView,
   Input,
   Skeleton,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { RefreshCwIcon } from '@lucide/vue'
-import { GatewayVerificationError, UnsupportedEncodingError, interfaceEncoderFor } from 'zeno-client'
+import { StaleAnswerError, UnsupportedEncodingError, interfaceEncoderFor } from 'zeno-client'
 import type { ContractInterface, DomainStatus, InterfaceEncoder, Param, TagName, VerificationReport, Value } from 'zeno-client'
-import { GatewayService, formatValue, parseArgs } from '@/core'
+import { GatewayService, STALE_NOTE, answerOf, formatValue, isFailedCheck, parseArgs } from '@/core'
 import { VerificationBadge } from '@/components'
 
 const props = defineProps<{
@@ -47,9 +47,10 @@ interface Read {
   value: Value | null
   /** The stored bytes as hex, for the raw fallback. */
   hex: string | null
-  batchId: number | null
-  verified: boolean
-  check?: VerificationReport
+  batchId: bigint | null
+  check: VerificationReport | null
+  /** The gateway answered from another L1 height than the node. */
+  stale: boolean
   failed: boolean
   answeredTag: TagName
   error: string | null
@@ -117,7 +118,8 @@ function set(name: string, patch: Partial<Read>) {
     value: null,
     hex: null,
     batchId: null,
-    verified: false,
+    check: null,
+    stale: false,
     failed: false,
     answeredTag: props.tag,
     error: null,
@@ -138,17 +140,19 @@ async function read(card: Entry): Promise<void> {
   try {
     const service = GatewayService.getInstance()
     const contracts = await (await service.client()).contracts(domain)
-    const { value: view, tag } = await service.withTagFallback(props.tag, (t) => contracts.storage(contractId, localKey, t))
+    const { value, tag } = await service.withTagFallback(props.tag, (t) => contracts.storage(contractId, localKey, t))
     if (stale()) return
+    const view = answerOf(value)
     const base = {
       batchId: view.batchId,
-      verified: view.verified,
       check: view.check,
+      stale: false,
       answeredTag: tag as TagName,
       isLoading: false,
     }
-    const stored = view.result.value
-    if (!view.result.present || stored === null) {
+    const result = view.result
+    const stored = result?.value ?? null
+    if (result?.present !== true || stored === null) {
       set(card.name, { ...base, present: false, value: null, hex: null })
       return
     }
@@ -171,9 +175,13 @@ async function read(card: Entry): Promise<void> {
     }
   } catch (err) {
     if (stale()) return
+    if (err instanceof StaleAnswerError) {
+      set(card.name, { isLoading: false, stale: true, failed: false, error: null })
+      return
+    }
     set(card.name, {
       isLoading: false,
-      failed: err instanceof GatewayVerificationError,
+      failed: isFailedCheck(err),
       error: err instanceof Error ? err.message : 'The state could not be read.',
     })
   }
@@ -261,11 +269,14 @@ const fellBack = computed(() => Object.values(reads.value).some((r) => r.answere
 
         <Skeleton v-if="reads[card.name]?.isLoading && reads[card.name]?.batchId === null" class="h-12 w-full" />
         <VerificationBadge
-          v-if="reads[card.name]?.batchId == null && reads[card.name]?.failed"
-          :verified="false"
+          v-if="reads[card.name]?.batchId == null && (reads[card.name]?.failed || reads[card.name]?.stale)"
+          :check="reads[card.name]?.stale ? { rootChecked: false } : null"
           :domain-status="domainStatus"
-          :failed="true"
+          :failed="reads[card.name]?.failed"
         />
+        <p v-if="reads[card.name]?.stale" class="text-sm text-muted-foreground" data-slot="storage-stale">
+          {{ STALE_NOTE }}
+        </p>
         <div v-if="reads[card.name]?.batchId != null" class="grid gap-6 sm:grid-cols-3" data-slot="storage-result">
           <DescriptionItem label="Value">
             <span v-if="!reads[card.name]!.present" class="text-muted-foreground" data-slot="storage-not-set">Not set</span>
@@ -277,8 +288,7 @@ const fellBack = computed(() => Object.values(reads.value).some((r) => r.answere
           </DescriptionItem>
           <DescriptionItem label="Verification">
             <VerificationBadge
-              :verified="reads[card.name]!.verified"
-              :check="reads[card.name]!.check"
+              :check="reads[card.name]!.stale ? { rootChecked: false } : reads[card.name]!.check"
               :domain-status="domainStatus"
               :failed="reads[card.name]!.failed"
             />

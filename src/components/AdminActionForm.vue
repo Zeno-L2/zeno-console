@@ -16,7 +16,7 @@ import {
   FieldDescription,
   FieldLabel,
   Input,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
 import { canExecute, delayText } from '@/core/admin-actions'
 import { useAdmin } from '@/core/composables/useAdmin'
@@ -36,9 +36,23 @@ watch(() => props.action, reset, { immediate: true })
 
 const evaluation = computed(() => admin.evaluate(props.action, { ...texts }))
 const state = computed(() => evaluation.value.state)
-const executable = computed(() => state.value !== null && canExecute(state.value))
+const blocked = computed(() => evaluation.value.blocked)
+const executable = computed(() => state.value !== null && canExecute(state.value) && blocked.value === null)
 const waiting = computed(() => state.value?.kind === 'pending')
 const different = computed(() => state.value?.kind === 'different')
+
+// A due RegisterDomain is checked against the domain's stored record.
+// The watch reads it when the cache has none, and again after a send
+// empties the cache.
+watch(
+  () => [evaluation.value, admin.records.value] as const,
+  () => {
+    if (props.action.method !== 'RegisterDomain' || state.value?.kind !== 'ready') return
+    const domainId = Number(texts.domainId)
+    if (!admin.records.value.has(domainId)) void admin.loadDomain(domainId)
+  },
+  { immediate: true }
+)
 
 /** Loads the values last sent for the same key, since the chain keeps only their hash. */
 async function loadSaved() {
@@ -61,7 +75,7 @@ async function submit() {
   if (admin.lastHash.value && !admin.error.value) emit('sent', admin.lastHash.value)
 }
 
-const label = computed(() => (executable.value ? 'Execute' : different.value ? 'Replace the pending proposal' : 'Propose'))
+const label = computed(() => (state.value?.kind === 'ready' ? 'Execute' : different.value ? 'Replace the pending proposal' : 'Propose'))
 </script>
 
 <template>
@@ -90,9 +104,15 @@ const label = computed(() => (executable.value ? 'Execute' : different.value ? '
       <div v-if="state" class="space-y-3" data-slot="admin-state">
         <Badge v-if="state.kind === 'none'" variant="secondary">Nothing pending</Badge>
         <Badge v-else-if="state.kind === 'pending'" variant="pending">
-          Pending, {{ state.remaining }} momentums to go
+          Pending, {{ state.remaining }} momentums to go, valid before height {{ state.expiresAtHeight }}
         </Badge>
-        <Badge v-else-if="state.kind === 'ready'" variant="success">Ready to execute</Badge>
+        <Badge v-else-if="state.kind === 'ready' && blocked === null" variant="success">
+          Ready to execute before height {{ state.expiresAtHeight }}
+        </Badge>
+        <Badge v-else-if="state.kind === 'ready'" variant="warning">
+          Due, but Settlement would not apply it as proposed
+        </Badge>
+        <Badge v-else-if="state.kind === 'lapsed'" variant="warning">Lapsed at height {{ state.expiresAtHeight }}</Badge>
         <Badge v-else variant="warning">A different proposal is pending</Badge>
 
         <Alert v-if="state.kind === 'none'">
@@ -101,6 +121,13 @@ const label = computed(() => (executable.value ? 'Execute' : different.value ? '
             A first send only records the proposal's hash. The change applies when you send the same
             values again after the delay.
           </AlertDescription>
+        </Alert>
+        <Alert v-if="state.kind === 'ready' && blocked !== null" variant="destructive" data-slot="admin-blocked">
+          <TriangleAlertIcon />
+          <AlertDescription>{{ blocked }}</AlertDescription>
+        </Alert>
+        <Alert v-if="state.kind === 'lapsed'">
+          <AlertDescription>Sending these values starts a new challenge.</AlertDescription>
         </Alert>
         <Alert v-if="state.kind === 'different'" variant="destructive">
           <TriangleAlertIcon />
@@ -119,7 +146,7 @@ const label = computed(() => (executable.value ? 'Execute' : different.value ? '
     </CardContent>
     <CardFooter class="justify-between">
       <Button variant="outline" :disabled="!evaluation.key" @click="loadSaved">Load saved values</Button>
-      <Button :disabled="evaluation.problem !== null || waiting || admin.isSending.value" @click="submit">
+      <Button :disabled="evaluation.problem !== null || waiting || (state?.kind === 'ready' && !executable) || admin.isSending.value" @click="submit">
         {{ submitting ? 'Waiting for wallet and Settlement' : label }}
       </Button>
     </CardFooter>

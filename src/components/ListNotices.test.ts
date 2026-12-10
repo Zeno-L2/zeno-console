@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { DomainInconsistentError, GatewayVerificationError, UnknownDomainError } from 'zeno-client'
+import { DomainInconsistentError, GatewayVerificationError, StaleAnswerError, UnknownDomainError } from 'zeno-client'
 import type { Head } from 'zeno-client'
 import { call } from '../../test/replay-client'
 import ListNotices from './ListNotices.vue'
@@ -27,13 +27,13 @@ describe('ListNotices', () => {
   })
 
   it('leaves the INCONSISTENT head banner to the layout', () => {
-    const w = render({ head: head({ status: 'INCONSISTENT', inconsistentAt: 2 }) })
+    const w = render({ head: head({ status: 'INCONSISTENT', inconsistentAt: 2n }) })
     expect(w.find('[data-slot="inconsistent-banner"]').exists()).toBe(false)
   })
 
   it('shows no banner for a DomainInconsistentError while the head is INCONSISTENT', () => {
     const cause = new DomainInconsistentError('domain inconsistent', -32010)
-    const w = render({ cause, error: 'domain inconsistent', head: head({ status: 'INCONSISTENT', inconsistentAt: 2 }) })
+    const w = render({ cause, error: 'domain inconsistent', head: head({ status: 'INCONSISTENT', inconsistentAt: 2n }) })
     expect(w.find('[data-slot="inconsistent-banner"]').exists()).toBe(false)
   })
 
@@ -55,6 +55,11 @@ describe('ListNotices', () => {
     const alert = w.find('[data-slot="failed-check"]')
     expect(alert.text()).toContain('A check failed')
     expect(alert.text()).toContain('input root failed')
+  })
+
+  it('shows no failed-check alert for a stale answer', () => {
+    const w = render({ cause: new StaleAnswerError('zeno_read', 'batch 3 is not finalized'), error: 'zeno_read: stale' })
+    expect(w.find('[data-slot="failed-check"]').exists()).toBe(false)
   })
 
   it('shows any other error as plain text', () => {

@@ -3,10 +3,12 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
-import { TooltipProvider } from 'nom-ui'
+import { TooltipProvider } from 'nom-ui-vue'
 import { ZNN_ZTS, settlement } from 'znn-typescript-sdk'
 import { parseInterface } from 'zeno-client'
+import { ref } from 'vue'
 import { useSettings } from '@/core'
+import { useDryRun } from '@/core/composables/useDryRun'
 import { serveCommand } from '@/core/local-runner'
 import DryRunPanel from './DryRunPanel.vue'
 
@@ -67,6 +69,49 @@ describe('DryRunPanel', () => {
     await click(w, 'Run')
     expect(w.text()).toContain('zeno-exec is not answering')
     expect(w.find('pre').text()).toBe(serveCommand(window.location.origin, useSettings().settings.value.localRunnerUrl))
+  })
+
+  describe('the session token', () => {
+    const fetchRecording = (answer: () => Response | Promise<Response>) => {
+      const fn = vi.fn(async () => answer())
+      vi.stubGlobal('fetch', fn)
+      return fn
+    }
+    const authOf = (fn: ReturnType<typeof fetchRecording>) =>
+      fn.mock.calls.map((c) => ((c as unknown as [string, RequestInit])[1].headers as Record<string, string>).Authorization)
+
+    it('sends the typed token and keeps it across a remount without storing it', async () => {
+      const fn = fetchRecording(() => new Response('unauthorized', { status: 401 }))
+      const w = render()
+      await w.find('#dry-run-token').setValue('t0k')
+      await click(w, 'Run')
+      expect(authOf(fn)).toEqual(['Bearer t0k'])
+      w.unmount()
+      const again = render()
+      expect((again.find('#dry-run-token').element as HTMLInputElement).value).toBe('t0k')
+      for (const store of [localStorage, sessionStorage]) {
+        for (let i = 0; i < store.length; i++) {
+          const key = store.key(i) as string
+          expect(`${key}=${store.getItem(key)}`).not.toContain('t0k')
+        }
+      }
+      again.unmount()
+      useDryRun(ref(null), ref(null)).token.value = ''
+    })
+
+    it('holds the token in a password field the browser does not remember', () => {
+      const input = render().find('#dry-run-token')
+      expect(input.attributes('type')).toBe('password')
+      expect(input.attributes('autocomplete')).toBe('off')
+    })
+
+    it('shows the token alert and no unreachable alert for a 401', async () => {
+      fetchRecording(() => new Response('unauthorized', { status: 401 }))
+      const w = render()
+      await click(w, 'Run')
+      expect(w.find('[data-slot="token-refused"]').text()).toContain('zeno-exec refused the session token')
+      expect(w.text()).not.toContain('zeno-exec is not answering')
+    })
   })
 
   it('adds --listen to the start command for a runner URL on another local port', async () => {

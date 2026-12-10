@@ -30,13 +30,24 @@ export function formatZnn(raw: bigint): string {
 /** The badge text and variant of each withdrawal state. */
 export const WITHDRAWAL_STATE_LABEL: Record<WithdrawalState, { label: string; variant: 'pending' | 'warning' | 'success' }> = {
   pending: { label: 'Waiting for the batch', variant: 'pending' },
+  awaitingFinality: { label: 'Waiting for finality', variant: 'pending' },
   relayable: { label: 'Ready to relay', variant: 'warning' },
   queued: { label: 'Queued for release', variant: 'pending' },
   released: { label: 'Released', variant: 'success' },
+  refused: { label: 'Batch record unreadable', variant: 'warning' },
 }
 
 /** The token a withdrawal pays, and its amount in display units (raw base units for tokens other than ZNN and QSR). */
 export function describeAsset(assetId: string, amount: string | null) {
+  if (amount !== null && !/^\d+$/.test(amount)) {
+    let zts = assetId
+    try {
+      zts = settlement.ztsFromAssetId(Hash.parse(assetId)).toString()
+    } catch {
+      // An asset id that is no token keeps its own text.
+    }
+    return { symbol: undefined, value: 'Malformed amount', zts }
+  }
   const raw = BigInt(amount ?? '0')
   try {
     const zts = settlement.ztsFromAssetId(Hash.parse(assetId)).toString()

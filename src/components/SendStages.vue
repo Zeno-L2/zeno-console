@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Stepper } from 'nom-ui'
-import type { StepItem } from 'nom-ui'
+import { Stepper } from 'nom-ui-vue'
+import type { StepItem } from 'nom-ui-vue'
 import { TRACK_STAGES } from '../core/tx-tracker-service'
 import type { TrackStage, TrackState } from '../core/tx-tracker-service'
 

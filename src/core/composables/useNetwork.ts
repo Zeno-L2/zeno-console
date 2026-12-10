@@ -1,7 +1,8 @@
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ZenonService } from '../zenon-service'
 import {
   DEFAULT_NODE_URL,
+  NETWORK_RULES,
   STORAGE_KEY_CHAIN_ID,
   STORAGE_KEY_NETWORK_ID,
   STORAGE_KEY_SELECTED_NODE,
@@ -16,6 +17,9 @@ const error = ref<string | null>(null)
 const currentMomentum = ref<number>(0)
 const chainId = ref<number>(1)
 const networkId = ref<number>(1)
+/** The node's chain id; null before a check or after a failure. */
+const nodeChainId = ref<number | null>(null)
+const rules = computed(() => (nodeChainId.value === null ? null : (NETWORK_RULES[nodeChainId.value] ?? null)))
 // True once chainId, networkId and currentNode hold the persisted values
 const isInitialized = ref(false)
 
@@ -31,9 +35,11 @@ export function useNetwork() {
       await zenonService.ensureInitialized()
       const momentum = await zenonService.getZenon().ledger.getFrontierMomentum()
       currentMomentum.value = momentum.height
+      nodeChainId.value = typeof momentum.chainIdentifier === 'number' ? momentum.chainIdentifier : null
       isConnected.value = true
     } catch (err) {
       isConnected.value = false
+      nodeChainId.value = null
       error.value = err instanceof Error ? err.message : 'Connection failed'
       console.error('Failed to check connection:', err)
     } finally {
@@ -100,6 +106,7 @@ export function useNetwork() {
       await zenonService.ensureInitialized()
       const momentum = await zenonService.getZenon().ledger.getFrontierMomentum()
       currentMomentum.value = momentum.height
+      nodeChainId.value = typeof momentum.chainIdentifier === 'number' ? momentum.chainIdentifier : null
     } catch (err) {
       console.error('Failed to load frontier momentum:', err)
     }
@@ -130,6 +137,8 @@ export function useNetwork() {
     chainId,
     networkId,
     isInitialized,
+    nodeChainId,
+    rules,
 
     // Methods
     checkConnection,

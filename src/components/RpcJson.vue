@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
-import { JsonView } from 'nom-ui'
+import { JsonView } from 'nom-ui-vue'
 import { TerminalIcon } from '@lucide/vue'
 
 const props = defineProps<{

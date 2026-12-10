@@ -21,7 +21,7 @@ const DEPOSITED_TOPIC = 'c051ad8548248b8eb443710f48ac39cd1fa8bc890227edc63abb664
 const WITHDRAW_SELECTOR = '24b2e5fc'
 const DEPOSITED_1000_DATA = '00000000000000000000000000000000000000000000000000000000000003e8'
 const INSUFFICIENT_BALANCE_REVERT =
-  '11'.repeat(32) +
+  ZNN_ASSET +
   '0000000000000000000000000000000000000000000000000000000000000005' +
   '0000000000000000000000000000000000000000000000000000000000000003'
 
@@ -75,6 +75,30 @@ describe('useDryRun', () => {
     await useSettings().reset()
   })
   afterEach(() => vi.unstubAllGlobals())
+
+  it('sends the trimmed session token on the version read and on both runs', async () => {
+    const { fn } = stubRunner([[deployOk], [deployOk, ok(receipt()), ok(receipt())]])
+    const { run } = make()
+    run.token.value = '  t0k '
+    await run.run()
+    const auth = fn.mock.calls.map((c) => (c[1]?.headers as Record<string, string>).Authorization)
+    expect(auth).toEqual(['Bearer t0k', 'Bearer t0k', 'Bearer t0k'])
+    run.token.value = ''
+  })
+
+  it('clears the token alert at the next run', async () => {
+    const answers = [new Response('no', { status: 401 })]
+    const stub = stubRunner([[deployOk], [deployOk, ok(receipt())]])
+    const answer = stub.fn.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>
+    stub.fn.mockImplementationOnce(async () => answers[0])
+    const { run } = make()
+    await run.run()
+    expect(run.tokenRefused.value).toBe(true)
+    stub.fn.mockImplementation(answer)
+    await run.run()
+    expect(run.tokenRefused.value).toBe(false)
+    expect(run.error.value).toBeNull()
+  })
 
   it('sends the deploy, the storage purchase, the deposit and the call', async () => {
     const { posts } = stubRunner([
@@ -131,7 +155,7 @@ describe('useDryRun', () => {
       contractId: CONTRACT,
       inputIndex: 2,
       eventIndex: 0,
-      topics: [DEPOSITED_TOPIC, 'aa'.repeat(32), 'bb'.repeat(32)],
+      topics: [DEPOSITED_TOPIC, 'aa'.repeat(32), ZNN_ASSET],
       data: DEPOSITED_1000_DATA,
     }
     const reverted = receipt({
@@ -154,7 +178,7 @@ describe('useDryRun', () => {
     expect(last?.status).toBe('REVERT')
     expect(last?.error?.name).toBe('InsufficientBalance')
     expect(last?.error?.fields).toEqual({
-      asset: new Uint8Array(32).fill(0x11),
+      asset: ZNN_ASSET,
       requested: 5n,
       available: 3n,
     })

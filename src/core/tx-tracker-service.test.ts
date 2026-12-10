@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import { GatewayVerificationError, NotFoundError, ResponseSizeError } from 'zeno-client'
+import { GatewayVerificationError, NotFoundError, ResponseSizeError, StaleAnswerError } from 'zeno-client'
 import type { ReceiptResult } from 'zeno-client'
 import { Hash, SETTLEMENT_ADDRESS, SettlementContract, TokenStandard, Zenon } from 'znn-typescript-sdk'
 import { SettlementWriteService } from './settlement-write-service'
@@ -16,7 +16,7 @@ import {
 import type { ReceiptCheck, TrackState, TrackerDeps } from './tx-tracker-service'
 
 const HASH = 'ab'.repeat(32)
-const receipt = (tag: ReceiptResult['tag']) => ({ tag, sendHash: HASH, domainId: 1, batchId: 0, receipt: { status: 'SUCCESS' } }) as unknown as ReceiptResult
+const receipt = (tag: ReceiptResult['tag']) => ({ tag, sendHash: HASH, domainId: 1, batchId: 0n, receipt: { status: 'SUCCESS' } }) as unknown as ReceiptResult
 
 interface Rig {
   tracker: TxTrackerService
@@ -61,7 +61,7 @@ function rig(onSleep?: (n: number, state: Rig['state']) => void): Rig {
           getReceipt: async () => {
             state.receiptReads++
             if (state.receipt instanceof Error) throw state.receipt
-            return state.receipt
+            return { unverified: state.receipt }
           },
           verifyReceipt: async (hash: string, r: ReceiptResult) => {
             state.verifyCalls.push(r)
@@ -239,7 +239,7 @@ describe('TxTrackerService.follow', () => {
 
 describe('TxTrackerService receipt check', () => {
   const R = receipt('latest')
-  const R2 = { ...receipt('latest'), gasUsed: 2 } as unknown as ReceiptResult
+  const R2 = { ...receipt('latest'), gasUsed: 2n } as unknown as ReceiptResult
   const FIN = receipt('finalized')
   const err = (check: string, detail = 'x') => new GatewayVerificationError('zeno_getReceipt', check as never, detail)
   const at = async (r: Rig, now: number, rc: ReceiptResult) => {
@@ -258,6 +258,15 @@ describe('TxTrackerService receipt check', () => {
       if (when(rc)) throw error
       return otherwise
     }
+  }
+
+  /**
+   * `verify` answers false when `when` matches the receipt: Settlement
+   * on the node does not hold the batch or has not finalized it. It
+   * returns `otherwise` for any other.
+   */
+  const answeringFalse = (r: Rig, when: (rc: ReceiptResult) => boolean = () => true, otherwise = true) => {
+    r.state.verify = async (_h, rc) => (when(rc) ? false : otherwise)
   }
 
   it('fails a contradiction and stays at the node stage', async () => {
@@ -279,7 +288,7 @@ describe('TxTrackerService receipt check', () => {
     const r = rig()
     r.state.block = { received: true }
     r.state.receipt = R
-    throwing(r, err('batch root'))
+    answeringFalse(r)
     const s = await r.tracker.snapshot(HASH)
     expect(s.stage).toBe('received')
     expect(proofOf(s).state).toBe('waiting')
@@ -303,7 +312,7 @@ describe('TxTrackerService receipt check', () => {
     const r = rig()
     r.state.block = { received: true }
     r.state.receipt = FIN
-    throwing(r, err('finality'), (rc) => rc.tag === 'finalized')
+    answeringFalse(r, (rc) => rc.tag === 'finalized')
     const s = await r.tracker.snapshot(HASH)
     expect(s.stage).toBe('submitted')
     expect(proofOf(s).state).toBe('waiting')
@@ -317,7 +326,8 @@ describe('TxTrackerService receipt check', () => {
     bad.state.block = { received: true }
     bad.state.receipt = FIN
     bad.state.verify = async (_h, rc) => {
-      throw rc.tag === 'finalized' ? err('finality') : err('receipt leaf')
+      if (rc.tag === 'finalized') return false
+      throw err('receipt leaf')
     }
     const b = await bad.tracker.snapshot(HASH)
     expect(b.stage).toBe('received')
@@ -329,7 +339,7 @@ describe('TxTrackerService receipt check', () => {
   describe('node-behind limit', () => {
     it('fails a missing batch at the limit and recovers when the node catches up', async () => {
       const r = rig()
-      throwing(r, err('batch root'))
+      answeringFalse(r)
       expect((await at(r, 0, R)).proof?.state).toBe('waiting')
       expect((await at(r, NODE_BEHIND_LIMIT_MS - 1, R)).proof?.state).toBe('waiting')
       const failed = proofOf(await at(r, NODE_BEHIND_LIMIT_MS, R))
@@ -344,14 +354,14 @@ describe('TxTrackerService receipt check', () => {
 
     it('does not restart the clock when the receipt changes', async () => {
       const r = rig()
-      throwing(r, err('batch root'))
+      answeringFalse(r)
       expect((await at(r, 0, R)).proof?.state).toBe('waiting')
       expect((await at(r, 120_000, R2)).proof?.state).toBe('failed')
     })
 
     it('does not restart the clock for a pending receipt', async () => {
       const r = rig()
-      throwing(r, err('batch root'), (rc) => rc.tag === 'latest', false)
+      answeringFalse(r)
       expect((await at(r, 0, R)).proof?.state).toBe('waiting')
       expect((await at(r, 60_000, receipt('pending'))).proof?.state).toBe('bound')
       expect((await at(r, 120_000, R)).proof?.state).toBe('failed')
@@ -359,11 +369,11 @@ describe('TxTrackerService receipt check', () => {
 
     it('does not restart the clock after the send passed once', async () => {
       const r = rig()
-      throwing(r, err('batch root'))
+      answeringFalse(r)
       expect((await at(r, 0, R)).proof?.state).toBe('waiting')
       r.state.verify = async () => true
       expect((await at(r, 60_000, R)).proof?.state).toBe('verified')
-      throwing(r, err('batch root'))
+      answeringFalse(r)
       expect((await at(r, 130_000, R2)).proof?.state).toBe('waiting')
     })
 
@@ -371,7 +381,7 @@ describe('TxTrackerService receipt check', () => {
       const r = rig()
       throwing(r, new MissingSendError())
       expect((await at(r, 0, R)).proof?.state).toBe('waiting')
-      throwing(r, err('batch root'))
+      answeringFalse(r)
       const s = await at(r, 130_000, R)
       expect(proofOf(s).state).toBe('waiting')
       expect(proofOf(s).reason).toMatch(/no batch 0/)
@@ -379,7 +389,7 @@ describe('TxTrackerService receipt check', () => {
 
     it('fails a held finalized receipt at the limit', async () => {
       const r = rig()
-      throwing(r, err('finality'), (rc) => rc.tag === 'finalized')
+      answeringFalse(r, (rc) => rc.tag === 'finalized')
       const first = await at(r, 0, FIN)
       expect(first.proof?.state).toBe('waiting')
       expect(first.stage).toBe('submitted')
@@ -401,7 +411,7 @@ describe('TxTrackerService receipt check', () => {
 
     it('does not clear the clock when latest and finalized receipts alternate', async () => {
       const r = rig()
-      throwing(r, err('finality'), (rc) => rc.tag === 'finalized')
+      answeringFalse(r, (rc) => rc.tag === 'finalized')
       expect((await at(r, 0, R)).proof?.state).toBe('verified')
       expect((await at(r, 10_000, FIN)).proof?.state).toBe('waiting')
       expect((await at(r, 60_000, R)).proof?.state).toBe('verified')
@@ -410,9 +420,9 @@ describe('TxTrackerService receipt check', () => {
 
     it('starts the finality clock apart from an earlier batch wait', async () => {
       const r = rig()
-      throwing(r, err('batch root'))
+      answeringFalse(r)
       expect((await at(r, 0, R)).proof?.state).toBe('waiting')
-      throwing(r, err('finality'), (rc) => rc.tag === 'finalized')
+      answeringFalse(r, (rc) => rc.tag === 'finalized')
       for (const now of [130_000, 249_999]) {
         const s = await at(r, now, FIN)
         expect(s.proof?.state).toBe('waiting')
@@ -455,7 +465,8 @@ describe('TxTrackerService receipt check', () => {
     it('fails under the finality hold without marking the latest copy checked', async () => {
       const r = rig()
       r.state.verify = async (_h, rc) => {
-        throw rc.tag === 'finalized' ? err('finality') : sidecar()
+        if (rc.tag === 'finalized') return false
+        throw sidecar()
       }
       const first = await at(r, 0, FIN)
       expect(first.proof?.state).toBe('waiting')
@@ -468,7 +479,7 @@ describe('TxTrackerService receipt check', () => {
 
     it('shares the batch clock with a missing batch', async () => {
       const r = rig()
-      throwing(r, err('batch root'))
+      answeringFalse(r)
       await at(r, 0, R)
       throwing(r, sidecar())
       expect((await at(r, NODE_BEHIND_LIMIT_MS, R)).proof?.state).toBe('failed')
@@ -488,7 +499,7 @@ describe('TxTrackerService receipt check', () => {
     })
   })
 
-  it('caches a definite outcome for an identical receipt only', async () => {
+  it('caches a true outcome and a contradiction for an identical receipt only', async () => {
     const r = rig()
     r.state.block = { received: true }
     r.state.receipt = R
@@ -514,7 +525,7 @@ describe('TxTrackerService receipt check', () => {
     pending.state.receipt = receipt('pending')
     await pending.tracker.snapshot(HASH)
     await pending.tracker.snapshot(HASH)
-    expect(pending.state.verifyCalls).toHaveLength(1)
+    expect(pending.state.verifyCalls).toHaveLength(2)
 
     const reconnect = rig()
     reconnect.state.block = { received: true }
@@ -524,15 +535,73 @@ describe('TxTrackerService receipt check', () => {
     await reconnect.tracker.snapshot(HASH)
     expect(reconnect.state.verifyCalls).toHaveLength(2)
 
-    for (const error of [err('batch root'), new MissingSendError()]) {
-      const wait = rig()
-      wait.state.block = { received: true }
-      wait.state.receipt = R
-      throwing(wait, error)
-      await wait.tracker.snapshot(HASH)
-      await wait.tracker.snapshot(HASH)
-      expect(wait.state.verifyCalls).toHaveLength(2)
-    }
+    const missing = rig()
+    missing.state.block = { received: true }
+    missing.state.receipt = R
+    throwing(missing, new MissingSendError())
+    await missing.tracker.snapshot(HASH)
+    await missing.tracker.snapshot(HASH)
+    expect(missing.state.verifyCalls).toHaveLength(2)
+
+    const behind = rig()
+    behind.state.block = { received: true }
+    behind.state.receipt = R
+    answeringFalse(behind)
+    await behind.tracker.snapshot(HASH)
+    await behind.tracker.snapshot(HASH)
+    expect(behind.state.verifyCalls).toHaveLength(2)
+  })
+
+  it('holds a false at latest only until the node catches up, for the same receipt', async () => {
+    const r = rig()
+    r.state.block = { received: true }
+    r.state.receipt = R
+    let held = false
+    r.state.verify = async () => held
+    const first = await r.tracker.snapshot(HASH)
+    expect(first.stage).toBe('received')
+    expect(proofOf(first).state).toBe('waiting')
+    held = true
+    const second = await r.tracker.snapshot(HASH)
+    expect(second.stage).toBe('submitted')
+    expect(second.proof).toEqual({ state: 'verified' })
+    expect(r.state.verifyCalls).toHaveLength(2)
+  })
+
+  it('treats a thrown batch root check as a contradiction, failed at once and cached', async () => {
+    const r = rig()
+    r.state.block = { received: true }
+    r.state.receipt = R
+    throwing(r, err('batch root'))
+    const s = await r.tracker.snapshot(HASH)
+    expect(s.stage).toBe('received')
+    expect(s.proof?.state).toBe('failed')
+    await r.tracker.snapshot(HASH)
+    expect(r.state.verifyCalls).toHaveLength(1)
+  })
+
+  it('shows a stale answer as waiting, not a contradiction, and checks the same receipt again', async () => {
+    const r = rig()
+    throwing(r, new StaleAnswerError('zeno_getReceipt', 'the gateway answered from another height'))
+    const first = await at(r, 0, R)
+    expect(first.proof?.state).toBe('waiting')
+    expect(first.stage).toBe('received')
+    expect((await at(r, 1, R)).proof?.state).toBe('waiting')
+    // Neither stale answer was held, so the second read ran the check.
+    expect(r.state.verifyCalls).toHaveLength(2)
+    r.state.verify = async () => true
+    expect((await at(r, 2, R)).proof?.state).toBe('verified')
+  })
+
+  it('binds a pending receipt on false at Executed and starts no clock', async () => {
+    const r = rig()
+    answeringFalse(r)
+    const pending = await at(r, 0, receipt('pending'))
+    expect(pending.proof).toEqual({ state: 'bound' })
+    expect(pending.stage).toBe('executed')
+    // A clock started at 0 would fail this latest receipt at the limit.
+    const latest = await at(r, NODE_BEHIND_LIMIT_MS, R)
+    expect(latest.proof?.state).toBe('waiting')
   })
 
   it('follows a finalized receipt through the finality hold', async () => {
@@ -541,7 +610,7 @@ describe('TxTrackerService receipt check', () => {
     r.state.block = { received: true }
     r.state.receipt = FIN
     r.state.verify = async (_h, rc) => {
-      if (rc.tag === 'finalized' && ++finalizedCalls <= 2) throw err('finality')
+      if (rc.tag === 'finalized' && ++finalizedCalls <= 2) return false
       return true
     }
     const seen: TrackState[] = []
@@ -587,25 +656,25 @@ describe('createsDomainInput', () => {
     expect(to(call)).toBe(true)
     expect(to(writer.deposit(1, contract, 1000n, TokenStandard.parse('zts1znnxxxxxxxxxxxxx9z4ulx'), 5n))).toBe(true)
     expect(to(writer.pause(1, false, 1, true))).toBe(false)
-    expect(to(writer.relayMessage(1, 1, Uint8Array.of(1), Uint8Array.of(2)))).toBe(false)
+    expect(to(writer.relayMessage(1, 1n, Uint8Array.of(1), Uint8Array.of(2)))).toBe(false)
     expect(to(writer.releaseWithdrawals(1))).toBe(false)
     expect(createsDomainInput('z1qother', call.data)).toBe(false)
     expect(createsDomainInput(SETTLEMENT_ADDRESS.toString(), call.data.slice(0, 3))).toBe(false)
   })
 
-  it('is true for each of the eight sends that queue a domain input', () => {
-    for (const name of ['Deposit', 'CallL2', 'DeployContractStart', 'DeployContractChunk', 'DeployContractFinalize', 'UpgradeContract', 'TransferContractOwnership', 'BuyStorage']) {
+  it('is true for each of the four sends that queue a domain input', () => {
+    for (const name of ['Deposit', 'CallL2', 'ChunkedInputFinalize', 'BuyStorage']) {
       const data = Buffer.concat([Buffer.from(SettlementContract.abi.getSighash(name).replace(/^0x/, ''), 'hex'), Buffer.alloc(8)])
       expect(createsDomainInput(SETTLEMENT_ADDRESS.toString(), data), name).toBe(true)
     }
   })
 
   it('is false for every other Settlement method', () => {
-    const inputs = ['Deposit', 'CallL2', 'DeployContractStart', 'DeployContractChunk', 'DeployContractFinalize', 'UpgradeContract', 'TransferContractOwnership', 'BuyStorage']
+    const inputs = ['Deposit', 'CallL2', 'ChunkedInputFinalize', 'BuyStorage']
     const others = Object.keys(SettlementContract.abi.functions)
       .map((signature) => signature.split('(')[0])
       .filter((name) => !inputs.includes(name))
-    expect(others).toEqual(expect.arrayContaining(['Update', 'CollectReward', 'SubmitBatch', 'Pause']))
+    expect(others).toEqual(expect.arrayContaining(['Update', 'CollectReward', 'SubmitBatch', 'Pause', 'ChunkedInputStart', 'ChunkedInputChunk']))
     for (const name of others) {
       const data = Buffer.concat([Buffer.from(SettlementContract.abi.getSighash(name).replace(/^0x/, ''), 'hex'), Buffer.alloc(8)])
       expect(createsDomainInput(SETTLEMENT_ADDRESS.toString(), data), name).toBe(false)

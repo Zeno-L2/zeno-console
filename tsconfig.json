@@ -22,5 +22,5 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["src/**/*.ts", "src/**/*.vue", "*.ts"]
+  "include": ["src/**/*.ts", "src/**/*.vue", "*.ts", "test/**/*.ts"]
 }

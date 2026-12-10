@@ -1,7 +1,7 @@
-/* The Zeno skin for nom-ui, imported after nom-ui/style.css. Every variable
-   in the two theme blocks is one nom-ui already reads, so nom-ui components
-   pick it up unchanged. The values come from the Zeno Design System's
-   tokens.json. */
+/* The Zeno skin for nom-ui-vue, imported after nom-ui-vue/style.css.
+   Every variable in the two theme blocks is one nom-ui-vue already
+   reads, so nom-ui-vue components pick it up unchanged. The values come
+   from the Zeno Design System's tokens.json. */
 
 @layer base {
   :root {
@@ -111,7 +111,8 @@
   }
 }
 
-/* Tokens nom-ui has no slot for. Register them for Tailwind utilities. */
+/* Tokens nom-ui-vue has no slot for. Register them for Tailwind
+   utilities. */
 @theme inline {
   --color-on-plasma: var(--on-plasma);
   --color-link: var(--link);

@@ -1,16 +1,18 @@
 import { expect, vi } from 'vitest'
 import type { VueWrapper } from '@vue/test-utils'
-import { call } from './replay-client'
+import { call, decoded } from './replay-client'
 import { useDomainHeads } from '@/core'
 
 /** A gateway page. */
 export const pageOf = (items: unknown[], extra: Record<string, unknown> = {}) => ({
-  domainId: 1,
-  batchId: 3,
-  verified: true,
-  items,
-  nextCursor: null,
-  ...extra,
+  unverified: {
+    domainId: 1,
+    batchId: 3n,
+    verified: true,
+    items,
+    nextCursor: null,
+    ...extra,
+  },
 })
 
 /** Waits until a list page shows a table, the unreached note or an alert. */
@@ -21,8 +23,8 @@ export async function settled(wrapper: VueWrapper) {
 }
 
 /** Moves the polled head of domain 1 to `batchId`, as a poll that found a new batch would. */
-export function advanceHead(batchId: number, status?: string) {
-  const head = structuredClone(call('getHead').response.result) as Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
+export function advanceHead(batchId: bigint, status?: string) {
+  const head = decoded<Record<string, any>>(call('getHead').response.result) // eslint-disable-line @typescript-eslint/no-explicit-any
   head.latest.batchId = batchId
   head.pending.batchId = batchId
   if (status) head.status = status

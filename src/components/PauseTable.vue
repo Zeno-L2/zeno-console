@@ -1,23 +1,32 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { SettlementPauseInfo } from 'znn-typescript-sdk'
-import { Badge, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui'
+import { Badge, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui-vue'
 import { RouterLink } from 'vue-router'
+import { domainPhase, phaseOf } from '@/core/pause'
+import type { PausePhase } from '@/core/pause'
 
-const props = defineProps<{ pause: SettlementPauseInfo; domainIds: number[] }>()
+const props = defineProps<{
+  pause: SettlementPauseInfo
+  domainIds: number[]
+  frontierHeight: number
+  /** The network's pause cooldown in momentums; null when unknown. */
+  cooldown: number | null
+}>()
 
 interface Row {
   label: string
   domainId?: number
-  submit: boolean
-  relay: boolean
+  submit: PausePhase
+  relay: PausePhase
 }
 
-// A domain is paused when its own flag or the global flag is set.
+// A domain is paused while its own or the global scope is in force.
 const rows = computed<Row[]>(() => {
   const global = props.pause.global
-  const globalSubmit = global?.submitPaused ?? false
-  const globalRelay = global?.relayPaused ?? false
+  const at = props.frontierHeight
+  const globalSubmit = phaseOf(global?.submitPaused ?? false, global?.submitEndHeight ?? 0, at, props.cooldown)
+  const globalRelay = phaseOf(global?.relayPaused ?? false, global?.relayEndHeight ?? 0, at, props.cooldown)
   return [
     { label: 'All domains', submit: globalSubmit, relay: globalRelay },
     ...props.domainIds.map((domainId) => {
@@ -25,12 +34,22 @@ const rows = computed<Row[]>(() => {
       return {
         label: `Domain ${domainId}`,
         domainId,
-        submit: globalSubmit || (own?.submitPaused ?? false),
-        relay: globalRelay || (own?.relayPaused ?? false),
+        submit: domainPhase(globalSubmit, phaseOf(own?.submitPaused ?? false, own?.submitEndHeight ?? 0, at, props.cooldown)),
+        relay: domainPhase(globalRelay, phaseOf(own?.relayPaused ?? false, own?.relayEndHeight ?? 0, at, props.cooldown)),
       }
     }),
   ]
 })
+
+function text(phase: PausePhase): string {
+  if (phase.kind === 'paused') return `Paused, ends at height ${phase.until}`
+  if (phase.kind === 'cooldown') return `Cooldown, ends at height ${phase.until}`
+  if (phase.kind === 'ended') return `Ended at height ${phase.at}`
+  return 'Active'
+}
+
+const variant = (phase: PausePhase) =>
+  phase.kind === 'paused' ? 'warning' : phase.kind === 'active' ? 'success' : 'secondary'
 </script>
 
 <template>
@@ -55,10 +74,10 @@ const rows = computed<Row[]>(() => {
           <span v-else>{{ row.label }}</span>
         </TableCell>
         <TableCell>
-          <Badge :variant="row.submit ? 'warning' : 'success'">{{ row.submit ? 'Paused' : 'Active' }}</Badge>
+          <Badge :variant="variant(row.submit)">{{ text(row.submit) }}</Badge>
         </TableCell>
         <TableCell>
-          <Badge :variant="row.relay ? 'warning' : 'success'">{{ row.relay ? 'Paused' : 'Active' }}</Badge>
+          <Badge :variant="variant(row.relay)">{{ text(row.relay) }}</Badge>
         </TableCell>
       </TableRow>
     </TableBody>

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { TooltipProvider } from 'nom-ui'
+import { TooltipProvider } from 'nom-ui-vue'
 import { h } from 'vue'
 import { SettlementService, useDomains } from '@/core'
 import { useNavActive, useNavItems } from '@/nav'

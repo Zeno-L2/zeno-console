@@ -1,6 +1,7 @@
 import { GatewayVerificationError, NotFoundError, ResponseSizeError } from 'zeno-client'
 import type { GatewayClient, ReceiptResult } from 'zeno-client'
 import { SETTLEMENT_ADDRESS, SettlementContract } from 'znn-typescript-sdk'
+import { isFailedCheck } from './verification'
 
 /**
  * The stages one send moves through (`ZENO-CONSOLE.md` 5.4):
@@ -122,16 +123,7 @@ export interface TrackerDeps {
   now?: () => number
 }
 
-const INPUT_METHODS = [
-  'Deposit',
-  'CallL2',
-  'DeployContractStart',
-  'DeployContractChunk',
-  'DeployContractFinalize',
-  'UpgradeContract',
-  'TransferContractOwnership',
-  'BuyStorage',
-]
+const INPUT_METHODS = ['Deposit', 'CallL2', 'ChunkedInputFinalize', 'BuyStorage']
 
 const INPUT_SIGHASHES = new Set(INPUT_METHODS.map((name) => SettlementContract.abi.getSighash(name).replace(/^0x/, '')))
 
@@ -155,37 +147,35 @@ const STAGE_OF_TAG = { pending: 'executed', latest: 'submitted', finalized: 'fin
 
 const rank = (stage: TrackStage) => TRACK_STAGES.indexOf(stage)
 
-const checkKey = (sendHash: string, receipt: ReceiptResult) => `${sendHash}\n${JSON.stringify(receipt)}`
+const checkKey = (sendHash: string, receipt: ReceiptResult) => `${sendHash}\n${JSON.stringify(receipt, (_key, v) => (typeof v === 'bigint' ? v.toString() : v))}`
+
+/** What the node does not show yet: the send, its batch or finality. */
+type BehindCause = 'send' | 'batch root' | 'finality'
+
+/** The send the node does not show yet, or null for any other error. */
+const behindCause = (e: unknown): 'send' | null => (e instanceof MissingSendError ? 'send' : null)
 
 /**
- * What the node does not show yet: the send, the receipt's batch, or the
- * batch's finality. Null for any other outcome.
- */
-const behindCause = (e: unknown): 'send' | 'batch root' | 'finality' | null => {
-  if (e instanceof MissingSendError) return 'send'
-  if (e instanceof GatewayVerificationError && (e.check === 'batch root' || e.check === 'finality')) return e.check
-  return null
-}
-
-/**
- * A failed check the same receipt fails again: not a node-behind cause,
- * and not a transport limit.
+ * A failed check the same receipt fails again: not a stale answer, and
+ * not a transport limit.
  */
 const isContradiction = (e: unknown): e is GatewayVerificationError =>
-  e instanceof GatewayVerificationError && !(e instanceof ResponseSizeError) && behindCause(e) === null
+  isFailedCheck(e) && !(e instanceof ResponseSizeError)
 
 /** Follows one send from the wallet's publish to its finalized receipt. */
 export class TxTrackerService {
   /**
-   * The last definite verifyReceipt outcome, which a check of the identical
-   * receipt on the same client repeats.
+   * The last definite verifyReceipt outcome, which a check of the
+   * identical receipt on the same client repeats. A `false` is never
+   * held: the node catches up while the gateway serves the same
+   * receipt.
    */
-  private lastCheck: { client: object; key: string; outcome: boolean | { error: unknown } } | null = null
+  private lastCheck: { client: object; key: string; outcome: true | { error: unknown } } | null = null
 
   /**
    * When the tracked send first met a node-behind cause of this group.
-   * `send` is a missing send block; `batch` is a `batch root` or `finality`
-   * error, or a gateway read failure.
+   * `send` is a missing send block; `batch` is a batch Settlement does
+   * not hold or has not finalized, or a gateway read failure.
    */
   private behindSince: { sendHash: string; group: 'send' | 'batch'; at: number } | null = null
 
@@ -208,7 +198,7 @@ export class TxTrackerService {
     } catch (error) {
       outcome = { error }
     }
-    if (typeof outcome === 'boolean' || isContradiction(outcome.error)) {
+    if (outcome === true || (typeof outcome === 'object' && isContradiction(outcome.error))) {
       this.lastCheck = { client, key, outcome }
     }
     return outcome
@@ -230,7 +220,9 @@ export class TxTrackerService {
 
     let outcome = await this.verify(client, sendHash, receipt)
     let held = false
-    if (typeof outcome === 'object' && outcome.error instanceof GatewayVerificationError && outcome.error.check === 'finality') {
+    // A finalized receipt Settlement has not finalized yet may still
+    // pass as its latest copy.
+    if (outcome === false && receipt.tag === 'finalized') {
       const latest = await this.verify(client, sendHash, { ...receipt, tag: 'latest' })
       if (latest === true) {
         held = true
@@ -240,45 +232,53 @@ export class TxTrackerService {
       }
     }
 
-    if (typeof outcome === 'object') {
-      const { error } = outcome
-      if (isContradiction(error)) return { proof: { state: 'failed', reason: error.message } }
-      const cause = behindCause(error)
-      // Any other failure of a gateway read (the sidecar) while the node is up.
-      const gatewayRead = cause === null && !(error instanceof NodeReadError)
-      if (cause || gatewayRead) {
-        const group = cause === 'send' ? 'send' : 'batch'
-        if (!this.behindSince || this.behindSince.sendHash !== sendHash || this.behindSince.group !== group) {
-          this.behindSince = { sendHash, group, at: now }
-        }
-        const expired = now - this.behindSince.at >= NODE_BEHIND_LIMIT_MS
-        const where = `batch ${receipt.batchId} for domain ${receipt.domainId}`
-        let reason: string
-        if (cause === 'send') {
-          reason = expired
-            ? "Your node still does not show this send after 2 minutes. Your node is behind, or the gateway's receipt is for a send your node never saw."
-            : 'Your node does not show this send yet, so the receipt is not checked. The console checks again on the next read.'
-        } else if (cause === 'batch root') {
-          reason = expired
-            ? `Settlement on your node still has no ${where} after 2 minutes. Your node is behind, or the gateway's receipt names a batch Settlement never accepted.`
-            : `Settlement on your node has no ${where} yet. The console checks again on the next read.`
-        } else if (cause === 'finality') {
-          reason = expired
-            ? `Settlement on your node still does not report batch ${receipt.batchId} as finalized after 2 minutes. Your node is behind, or the gateway's claim that the batch is final is false.`
-            : `Settlement on your node does not report batch ${receipt.batchId} as finalized yet. The console checks again on the next read.`
-        } else {
-          const message = error instanceof Error ? error.message : 'the read failed'
-          reason = expired
-            ? `The gateway still has not served batch ${receipt.batchId}'s receipt data after 2 minutes, so the receipt cannot be checked.`
-            : `The gateway did not serve batch ${receipt.batchId}'s receipt data: ${message}. The console checks again on the next read.`
-        }
-        const latestChecked = held ? ({ latestChecked: true } as const) : {}
-        const proof: ReceiptCheck = expired
-          ? { state: 'failed', reason, ...latestChecked }
-          : { state: 'waiting', reason, bindingsChecked: cause !== 'send', ...latestChecked }
-        return held ? { proof, stage: 'submitted' } : { proof }
+    const thrown = typeof outcome === 'object'
+    const error = typeof outcome === 'object' ? outcome.error : undefined
+    if (thrown && isContradiction(error)) return { proof: { state: 'failed', reason: error.message } }
+    let cause: BehindCause | null = thrown ? behindCause(error) : null
+    // A false answer at latest or finalized: Settlement on the node
+    // does not hold the batch.
+    if (held) cause = 'finality'
+    else if (outcome === false && receipt.tag !== 'pending') cause = 'batch root'
+
+    // Any other failure of a gateway read (the sidecar) while the node
+    // is up.
+    const gatewayRead = thrown && cause === null && !(error instanceof NodeReadError)
+    if (cause || gatewayRead) {
+      const group = cause === 'send' ? 'send' : 'batch'
+      if (!this.behindSince || this.behindSince.sendHash !== sendHash || this.behindSince.group !== group) {
+        this.behindSince = { sendHash, group, at: now }
       }
-      // The trusted node could not be read: no clock, the next read checks again.
+      const expired = now - this.behindSince.at >= NODE_BEHIND_LIMIT_MS
+      const where = `batch ${receipt.batchId} for domain ${receipt.domainId}`
+      let reason: string
+      if (cause === 'send') {
+        reason = expired
+          ? "Your node still does not show this send after 2 minutes. Your node is behind, or the gateway's receipt is for a send your node never saw."
+          : 'Your node does not show this send yet, so the receipt is not checked. The console checks again on the next read.'
+      } else if (cause === 'batch root') {
+        reason = expired
+          ? `Settlement on your node still has no ${where} after 2 minutes. Your node is behind, or the gateway's receipt names a batch Settlement never accepted.`
+          : `Settlement on your node has no ${where} yet. The console checks again on the next read.`
+      } else if (cause === 'finality') {
+        reason = expired
+          ? `Settlement on your node still does not report batch ${receipt.batchId} as finalized after 2 minutes. Your node is behind, or the gateway's claim that the batch is final is false.`
+          : `Settlement on your node does not report batch ${receipt.batchId} as finalized yet. The console checks again on the next read.`
+      } else {
+        const message = error instanceof Error ? error.message : 'the read failed'
+        reason = expired
+          ? `The gateway still has not served batch ${receipt.batchId}'s receipt data after 2 minutes, so the receipt cannot be checked.`
+          : `The gateway did not serve batch ${receipt.batchId}'s receipt data: ${message}. The console checks again on the next read.`
+      }
+      const latestChecked = held ? ({ latestChecked: true } as const) : {}
+      const proof: ReceiptCheck = expired
+        ? { state: 'failed', reason, ...latestChecked }
+        : { state: 'waiting', reason, bindingsChecked: cause !== 'send', ...latestChecked }
+      return held ? { proof, stage: 'submitted' } : { proof }
+    }
+    // The trusted node could not be read: no clock, the next read
+    // checks again.
+    if (thrown) {
       return {
         proof: {
           state: 'waiting',
@@ -320,7 +320,7 @@ export class TxTrackerService {
 
     try {
       const client = await this.deps.gateway.client()
-      const receipt = await client.getReceipt(sendHash)
+      const receipt = (await client.getReceipt(sendHash)).unverified
       state.receipt = receipt
       const { proof, stage } = await this.check(client, sendHash, receipt)
       state.proof = proof

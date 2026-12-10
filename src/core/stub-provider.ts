@@ -14,19 +14,25 @@ export class StubProvider implements ZenonProvider {
     getAccounts: ['z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f'],
     getChainId: 1,
     getNodeUrl: 'ws://localhost:35998',
-    sendAccountBlock: { hash: 'ab'.repeat(32) },
   }
   failures: Record<string, { code: number; message: string }> = {}
   private listeners = new Map<ProviderEventName, Set<Listener>>()
   /** When set, `sendAccountBlock` waits for these before resolving, in call order. */
   sendGates: (() => void)[] = []
   gateSends = false
+  /** Each `sendAccountBlock` request and its reply, in call order. */
+  sent: { block: unknown; reply: unknown }[] = []
 
   private async handle(method: string, args: unknown[] = []): Promise<unknown> {
     this.calls.push({ method, args })
     const failure = this.failures[method]
     if (failure) throw failure
-    return this.results[method]
+    const reply =
+      method === 'sendAccountBlock' && !('sendAccountBlock' in this.results)
+        ? { hash: 'ab'.repeat(32), address: (this.results.getAccounts as string[])[0], height: 1 }
+        : this.results[method]
+    if (method === 'sendAccountBlock') this.sent.push({ block: args[0], reply })
+    return reply
   }
 
   connect() {

@@ -22,6 +22,6 @@ export const PLAYGROUND_METHODS: { method: string; params: unknown[] }[] = [
   { method: 'zeno_read', params: [1, 'contract', { contractId: CONTRACT }] },
   {
     method: 'zeno_simulate',
-    params: [1, { kind: 'CallL2', sender: SENDER, targetContract: CONTRACT, payload: '', plasmaLimit: 1000000 }],
+    params: [1, { kind: 'CallL2', sender: SENDER, targetContract: CONTRACT, payload: '', plasmaLimit: '1000000' }],
   },
 ]

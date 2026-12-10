@@ -15,7 +15,7 @@ import {
   DescriptionItem,
   EmptyState,
   Skeleton,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { DomainCard } from '@/components'
 import { GatewayService, SettlementService, useNetwork } from '@/core'
 import { useCursorList, useCustody, useDomainHeads, useDomains, useMomentumTick } from '@/core'
@@ -48,7 +48,7 @@ async function loadInfo() {
   infoError.value = null
   try {
     const result = await (await GatewayService.getInstance().client()).info(id)
-    if (id === domainId.value) info.value = result
+    if (id === domainId.value) info.value = result.unverified
   } catch (err) {
     if (id !== domainId.value) return
     infoError.value =

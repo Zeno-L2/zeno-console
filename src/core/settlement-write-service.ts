@@ -1,18 +1,8 @@
 import { Address, Hash, TokenStandard, ZNN_ZTS, settlement } from 'znn-typescript-sdk'
 import type { AccountBlockTemplate, RegisterDomainParams } from 'znn-typescript-sdk'
-import { encodeMetadata } from 'zeno-client'
+import { WASM_DEPLOYER, encodeTransferOwnershipCall } from 'zeno-client'
 import { ZenonService } from './zenon-service'
 import type { IZenonService } from './chain-service'
-
-export interface DeployInput {
-  module: Uint8Array
-  /** The 23-byte `ContractMetadata`, or empty for an upgrade's staged module. */
-  metadata: Uint8Array
-  /** ZNN per byte of bytecode, from the periphery config. */
-  znnPerByteOfBytecode: bigint
-  /** Plasma the sender has available, for the chunks-in-flight estimate. */
-  availablePlasma: number
-}
 
 /**
  * Builds the unsigned Settlement sends the console asks the wallet to sign.
@@ -36,47 +26,41 @@ export class SettlementWriteService {
     return this.zenonService.getZenon().embedded.settlement
   }
 
-  /** The metadata bytes of a new deploy: upgrade policy and owner. */
-  deployMetadata(upgradePolicy: number, owner: Address): Uint8Array {
-    return encodeMetadata({ upgradePolicy, owner })
+  /** Splits a WASM_DEPLOYER payload into chunk sends and prices it. */
+  planChunkedInput(
+    payload: Uint8Array,
+    znnPerByteOfPayload: bigint,
+    availablePlasma: number
+  ): settlement.ChunkedInputPlan {
+    return settlement.planChunkedInput(payload, { znnPerByteOfPayload }, availablePlasma)
   }
 
-  /** Splits `module` into chunk sends and prices the deploy. */
-  planDeploy(input: DeployInput): settlement.DeployPlan {
-    return settlement.planDeploy(
-      input.module,
-      input.metadata,
-      { znnPerByteOfBytecode: input.znnPerByteOfBytecode },
-      input.availablePlasma
-    )
-  }
-
-  start(domainId: number, plan: settlement.DeployPlan, metadata: Uint8Array): AccountBlockTemplate {
-    return this.api.deployContractStart(
+  start(
+    domainId: number,
+    plan: settlement.ChunkedInputPlan,
+    plasmaLimit: bigint
+  ): AccountBlockTemplate {
+    return this.api.chunkedInputStart(
       domainId,
-      plan.codeHash,
-      plan.metadataHash,
+      WASM_DEPLOYER,
+      plasmaLimit,
+      plan.payloadHash,
       plan.totalSize,
-      plan.chunkCount,
-      metadata
+      plan.chunkCount
     )
   }
 
-  chunk(domainId: number, plan: settlement.DeployPlan, index: number): AccountBlockTemplate {
+  chunk(domainId: number, plan: settlement.ChunkedInputPlan, index: number): AccountBlockTemplate {
     const chunk = plan.chunks[index]
     if (!chunk) throw new Error(`the plan has no chunk ${index}`)
-    return this.api.deployContractChunk(domainId, plan.codeHash, chunk.index, chunk.chunkHash, chunk.data)
+    return this.api.chunkedInputChunk(domainId, plan.payloadHash, chunk.index, chunk.chunkHash, chunk.data)
   }
 
-  finalize(domainId: number, plan: settlement.DeployPlan): AccountBlockTemplate {
-    return this.api.deployContractFinalize(domainId, plan.codeHash, plan.fee)
+  finalize(domainId: number, plan: settlement.ChunkedInputPlan): AccountBlockTemplate {
+    return this.api.chunkedInputFinalize(domainId, plan.payloadHash, plan.fee)
   }
 
-  upgrade(domainId: number, contractId: Hash, plan: settlement.DeployPlan): AccountBlockTemplate {
-    return this.api.upgradeContract(domainId, contractId, plan.codeHash, plan.fee)
-  }
-
-  /** A `CallL2` with an optional ZTS deposit. `payload` is at most `MaxCallPayload`. */
+  /** A `CallL2` with an optional ZTS deposit. */
   callL2(
     domainId: number,
     contractId: Hash,
@@ -97,14 +81,14 @@ export class SettlementWriteService {
     return this.api.buyStorage(domainId, contractId, bytes, bytes * znnPerByteOfState)
   }
 
-  /** The zero address as `newOwner` renounces ownership. */
+  /** A TRANSFER_OWNERSHIP call to WASM_DEPLOYER. The zero address as `newOwner` renounces ownership. */
   transferOwnership(domainId: number, contractId: Hash, newOwner: Address): AccountBlockTemplate {
-    return this.api.transferContractOwnership(domainId, contractId, newOwner)
+    return this.api.callL2(domainId, WASM_DEPLOYER, 0n, encodeTransferOwnershipCall(contractId, newOwner))
   }
 
   /** Relays one withdrawal message of an accepted batch. Anyone may send it. */
-  relayMessage(domainId: number, batchId: number, message: Uint8Array, inclusionProof: Uint8Array): AccountBlockTemplate {
-    return this.api.relayMessage(domainId, BigInt(batchId), message, inclusionProof)
+  relayMessage(domainId: number, batchId: bigint, message: Uint8Array, inclusionProof: Uint8Array): AccountBlockTemplate {
+    return this.api.relayMessage(domainId, batchId, message, inclusionProof)
   }
 
   /** Releases the withdrawals whose delay has passed. Anyone may send it. */
@@ -134,15 +118,11 @@ export class SettlementWriteService {
     return this.api.pause(domainId, isGlobal, scope, active)
   }
 
-  initiateEscapeHatch(domainId: number): AccountBlockTemplate {
-    return this.api.initiateEscapeHatch(domainId)
-  }
-
-  registerExecutor(pillarName: string, executorAddress: Address): AccountBlockTemplate {
-    return this.api.registerExecutor(pillarName, executorAddress)
-  }
-
-  setPeripheryConfig(znnPerByteOfBytecode: bigint, znnPerByteOfState: bigint): AccountBlockTemplate {
-    return this.api.setPeripheryConfig(znnPerByteOfBytecode, znnPerByteOfState)
+  setPeripheryConfig(
+    znnPerByteOfPayload: bigint,
+    znnPerByteOfState: bigint,
+    fallbackDelay: bigint
+  ): AccountBlockTemplate {
+    return this.api.setPeripheryConfig(znnPerByteOfPayload, znnPerByteOfState, fallbackDelay)
   }
 }

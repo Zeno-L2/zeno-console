@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
-import { DescriptionItem } from 'nom-ui'
+import { DescriptionItem } from 'nom-ui-vue'
 import type { Head } from 'zeno-client'
 import { VerificationBadge } from '@/components'
 
@@ -20,7 +20,7 @@ const TAGS = ['pending', 'latest', 'finalized'] as const
           >
             batch {{ head[name]?.batchId }}
           </RouterLink>
-          <VerificationBadge :verified="head[name]?.verified ?? false" :domain-status="head.status" />
+          <VerificationBadge :check="null" :domain-status="head.status" />
         </div>
       </template>
       <span v-else class="text-muted-foreground">None yet</span>

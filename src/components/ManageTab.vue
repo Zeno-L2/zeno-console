@@ -19,8 +19,9 @@ import {
   FieldLabel,
   Input,
   Label,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import type { ContractFeatures, ContractView } from 'zeno-client'
+import type { Check } from '@/core/verification'
 import { formatZnn } from '@/core'
 import { TriangleAlertIcon } from '@lucide/vue'
 import { DEFAULT_PLASMA_LIMIT } from '@/core/composables/useContractCall'
@@ -31,6 +32,7 @@ const props = defineProps<{
   domainId: number
   contractId: string
   view: ContractView | null
+  check: Check | null
   features: ContractFeatures | null
 }>()
 
@@ -39,6 +41,7 @@ const manage = useContractManage({
   domainId: toRef(props, 'domainId'),
   contractId: toRef(props, 'contractId'),
   view: toRef(props, 'view'),
+  check: toRef(props, 'check'),
   features: toRef(props, 'features'),
 })
 
@@ -77,7 +80,11 @@ function submitStorage() {
       </div>
     </Alert>
 
-    <EmptyState v-if="wallet.isConnected.value && nothing" title="Nothing to manage">
+    <p v-if="manage.ownerUnchecked.value" class="text-sm text-muted-foreground" data-slot="owner-unchecked">
+      The console has not checked this contract's owner against Settlement yet, so Ownership and Upgrade stay hidden. They show once the contract's batch is checked.
+    </p>
+
+    <EmptyState v-if="wallet.isConnected.value && nothing && !manage.ownerUnchecked.value" title="Nothing to manage">
       This domain offers no action you can take on this contract with the connected address.
     </EmptyState>
 

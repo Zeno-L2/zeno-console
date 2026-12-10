@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { GlobeIcon, GlobeXIcon } from '@lucide/vue'
-import { Tooltip, TooltipContent, TooltipTrigger } from 'nom-ui'
+import { Tooltip, TooltipContent, TooltipTrigger } from 'nom-ui-vue'
 
 export interface NetworkIndicatorProps {
   connected: boolean

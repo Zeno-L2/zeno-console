@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { SettlementBatch } from 'znn-typescript-sdk'
-import { Badge, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui'
+import { Badge, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui-vue'
 import { RouterLink } from 'vue-router'
 import { daModeLabel } from '@/core'
 

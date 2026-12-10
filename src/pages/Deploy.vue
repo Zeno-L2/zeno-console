@@ -32,13 +32,13 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { settlement } from 'znn-typescript-sdk'
 import { ContractRegistryService, describeReceipt, fieldsChecked, formatZnn, useDomains, useSettlement, useTxTracker } from '@/core'
 import { TriangleAlertIcon } from '@lucide/vue'
 import DomainSelect from '@/components/DomainSelect.vue'
 import DryRunPanel from '@/components/DryRunPanel.vue'
-import { useDeploy } from '@/core/composables/useDeploy'
+import { MAX_MODULE_BYTES, useDeploy } from '@/core/composables/useDeploy'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
@@ -58,6 +58,21 @@ watch(
     else tracker.untrack()
   },
   { immediate: true }
+)
+
+// A finalize Settlement refused at its receive ends with the cause.
+const lastStepHash = computed(() => {
+  const j = deploy.journal.value
+  return j?.steps[j.steps.length - 1]?.hash?.toLowerCase() ?? null
+})
+watch(
+  () => {
+    const state = tracker.state.value
+    return deploy.step.value === 5 && state?.refused === true && lastStepHash.value !== null && state.sendHash === lastStepHash.value
+  },
+  (refused) => {
+    if (refused) void deploy.finalizeRefused()
+  }
 )
 
 const check = computed(() => tracker.state.value?.proof)
@@ -97,9 +112,16 @@ watch(domainId, () => {
   deploy.step.value = isUpgrade.value ? 1 : 2
 })
 
+// A new upgrade target or mode resets the flow, with no remount.
+watch(
+  () => route.query.upgrade,
+  (contract) => {
+    deploy.configureUpgrade(typeof contract === 'string' && /^[0-9a-fA-F]{64}$/.test(contract) ? contract : null)
+  },
+  { immediate: true }
+)
+
 onMounted(async () => {
-  const contract = route.query.upgrade
-  deploy.configureUpgrade(typeof contract === 'string' && /^[0-9a-fA-F]{64}$/.test(contract) ? contract : null)
   if (overview.frontierHeight.value === 0) overview.loadOverview()
   await Promise.all([deploy.loadPending(), deploy.loadRecords(domainId.value)])
 })
@@ -138,7 +160,7 @@ const planRows = computed(() => {
   }
 })
 
-const expiryMinutes = Math.round((settlement.DeploymentExpiryWindow * 10) / 60)
+const expiryMinutes = Math.round((settlement.ChunkedInputExpiryWindow * 10) / 60)
 const phaseFailed = computed(() => deploy.phase.value === 'failed')
 </script>
 
@@ -150,7 +172,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
       </h2>
       <p class="text-sm text-muted-foreground">
         Every send is an L1 transaction to Settlement that your wallet signs. A deploy takes a start,
-        one send per chunk of the module, and a finalize that carries the bytecode fee.
+        one send per chunk of the module, and a finalize that carries the payload fee.
       </p>
     </div>
 
@@ -162,11 +184,15 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
       </div>
     </Alert>
 
+    <p v-if="deploy.error.value && deploy.step.value <= 3" role="alert" class="text-sm text-destructive" data-slot="deploy-error">
+      {{ deploy.error.value }}
+    </p>
+
     <Card v-if="deploy.pending.value.length > 0 && deploy.step.value === 1">
       <CardHeader>
         <CardTitle>Unfinished deploys</CardTitle>
         <CardDescription>
-          Drop the same module again to continue. The module is not stored in this browser.
+          Drop the same module again, with the same upgrade policy and owner, to continue. The module is not stored in this browser.
           Discard drops the record in this browser only.
         </CardDescription>
       </CardHeader>
@@ -178,6 +204,20 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
         >
           <span class="font-mono text-xs break-all">{{ j.codeHash }}</span>
           <span class="text-xs text-muted-foreground" data-slot="journal-domain">Domain {{ j.domainId }}</span>
+          <span v-if="j.kind === 'deploy'" class="text-xs text-muted-foreground" data-slot="journal-policy">
+            <template v-if="j.policy">
+              {{ j.policy }}, owner <span class="font-mono break-all">{{ j.owner }}</span>
+            </template>
+            <template v-else>Policy not recorded</template>
+          </span>
+          <RouterLink
+            v-else-if="j.contractId"
+            :to="`/deploy?upgrade=${j.contractId}&domain=${j.domainId}`"
+            class="text-xs underline"
+            data-slot="journal-upgrade-link"
+          >
+            Continue the upgrade of {{ j.contractId }}
+          </RouterLink>
           <Badge variant="warning">
             {{ j.steps.filter((s) => s.status === 'published').length }} of {{ j.steps.length }} sent
           </Badge>
@@ -198,14 +238,14 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
         <Table density="compact">
           <TableHeader>
             <TableRow>
-              <TableHead>Module hash</TableHead>
+              <TableHead>Payload hash</TableHead>
               <TableHead>Chunks received</TableHead>
               <TableHead>State</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            <TableRow v-for="r in deploy.records.value" :key="r.codeHash.toString()">
-              <TableCell><Address :address="r.codeHash.toString()" :copy="false" /></TableCell>
+            <TableRow v-for="r in deploy.records.value" :key="r.payloadHash.toString()">
+              <TableCell><Address :address="r.payloadHash.toString()" :copy="false" /></TableCell>
               <TableCell class="font-mono tabular-nums">{{ r.receivedCount }} / {{ r.chunkCount }}</TableCell>
               <TableCell>
                 <Badge v-if="r.isExpired" variant="destructive">Expired</Badge>
@@ -224,10 +264,13 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
         <CardDescription>The compiled module, and its interface file when you have one.</CardDescription>
       </CardHeader>
       <CardContent class="space-y-4">
+        <DescriptionItem v-if="isUpgrade" label="Upgrade target">
+          <span data-slot="deploy-target"><Address :address="deploy.upgradeContractId.value ?? ''" wrap /></span>
+        </DescriptionItem>
         <FileDropzone
           :model-value="deploy.moduleFile.value"
           accept=".wasm"
-          :max-size="settlement.MaxCodeSize"
+          :max-size="MAX_MODULE_BYTES"
           hint=".wasm, up to 256 KiB"
           :error="deploy.loadError.value ?? undefined"
           @update:model-value="deploy.loadModule($event)"
@@ -327,13 +370,28 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
           <DescriptionItem label="Domain">
             <span class="font-mono tabular-nums" data-slot="planned-domain">{{ deploy.plannedDomainId.value }}</span>
           </DescriptionItem>
+          <DescriptionItem label="Target">
+            <span data-slot="deploy-target">
+              <Address v-if="deploy.reviewed.value?.upgradeContractId" :address="deploy.reviewed.value.upgradeContractId" wrap />
+              <template v-else>A new contract</template>
+            </span>
+          </DescriptionItem>
+          <DescriptionItem label="Module hash">
+            <span class="font-mono text-xs break-all" data-slot="reviewed-code-hash">{{ deploy.reviewed.value?.codeHash }}</span>
+          </DescriptionItem>
+          <DescriptionItem v-if="deploy.reviewed.value?.mode === 'deploy'" label="Upgrade policy">
+            <span data-slot="reviewed-policy">{{ deploy.reviewed.value.policy }}</span>
+          </DescriptionItem>
+          <DescriptionItem v-if="deploy.reviewed.value?.mode === 'deploy'" label="Owner">
+            <span class="font-mono text-xs break-all" data-slot="reviewed-owner">{{ deploy.reviewed.value.owner }}</span>
+          </DescriptionItem>
           <DescriptionItem label="Chunks">
             <span class="font-mono tabular-nums">{{ planRows.chunkCount }}</span>
           </DescriptionItem>
           <DescriptionItem label="Sends">
             <span class="font-mono tabular-nums">{{ planRows.sendCount }}</span>
           </DescriptionItem>
-          <DescriptionItem label="Bytecode fee">
+          <DescriptionItem label="Payload fee">
             <Amount :value="planRows.fee" symbol="ZNN" />
           </DescriptionItem>
           <DescriptionItem label="Available plasma">
@@ -343,7 +401,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
             <span class="font-mono tabular-nums">{{ planRows.maxChunkPlasma }}</span>
           </DescriptionItem>
           <DescriptionItem label="Expires if unfinished">
-            about {{ expiryMinutes }} minutes ({{ settlement.DeploymentExpiryWindow }} momentums)
+            about {{ expiryMinutes }} minutes ({{ settlement.ChunkedInputExpiryWindow }} momentums)
           </DescriptionItem>
         </div>
         <Alert v-if="planRows.needsFusedPlasma">
@@ -381,6 +439,12 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
         <DescriptionItem v-if="deploy.journal.value" label="Domain">
           <span class="font-mono tabular-nums" data-slot="journal-domain-send">{{ deploy.journal.value.domainId }}</span>
         </DescriptionItem>
+        <DescriptionItem v-if="deploy.journal.value" label="Target">
+          <span data-slot="deploy-target">
+            <Address v-if="deploy.journal.value.contractId" :address="deploy.journal.value.contractId" wrap />
+            <template v-else>A new contract</template>
+          </span>
+        </DescriptionItem>
         <Stepper :steps="deploy.stepItems.value" />
         <p v-if="deploy.error.value" role="alert" class="text-sm text-destructive">{{ deploy.error.value }}</p>
       </CardContent>
@@ -402,6 +466,12 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
       <CardContent v-if="deploy.journal.value" class="space-y-4">
         <DescriptionItem label="Domain">
           <span class="font-mono tabular-nums" data-slot="journal-domain-result">{{ deploy.journal.value.domainId }}</span>
+        </DescriptionItem>
+        <DescriptionItem label="Target">
+          <span data-slot="deploy-target">
+            <Address v-if="deploy.journal.value.contractId" :address="deploy.journal.value.contractId" wrap />
+            <template v-else>A new contract</template>
+          </span>
         </DescriptionItem>
         <DescriptionItem label="Module hash">
           <HexView :value="deploy.journal.value.codeHash" label="code_hash" />

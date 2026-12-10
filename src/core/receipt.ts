@@ -1,8 +1,4 @@
-import {
-  decodeDeployReturnData,
-  decodeUpgradeReturnData,
-  interfaceEncoderFor,
-} from 'zeno-client'
+import { WASM_DEPLOYER, decodeDeployReturnData, interfaceEncoderFor } from 'zeno-client'
 import type { ContractInterface, DecodedError, DecodedEvent, EventJson, ReceiptResult, SimulateResult, Value } from 'zeno-client'
 
 const fromHex = (hex: string): Uint8Array => Uint8Array.from(Buffer.from(hex, 'hex'))
@@ -89,7 +85,7 @@ export interface DepositRefund {
 export interface ReceiptDetails {
   status: string
   tone: StatusTone
-  gasUsed: number
+  gasUsed: bigint
   abortCode: number
   /** The plain-language meaning of the status and what to do next. */
   explanation: string
@@ -103,10 +99,13 @@ export interface ReceiptDetails {
   returnValue?: Record<string, Value>
   /** A `REVERT`'s error, named from its abort code. */
   error?: DecodedError
-  /** A deploy's `code_hash` and `CodeHash`, from a successful finalize. */
-  deployed?: { sourceCodeHash: string; codeHash: string }
-  /** An upgrade's old and new `CodeHash`. */
-  upgraded?: { oldCodeHash: string; newCodeHash: string }
+  /**
+   * The result of a chunked input to the deployer: `first` is the
+   * `code_hash` of a deploy or the previous `CodeHash` of an upgrade,
+   * and `codeHash` is the new `CodeHash`. The receipt does not say
+   * which.
+   */
+  deployer?: { first: string; codeHash: string }
   events: { decoded: DecodedEvent | null; raw: EventJson }[]
   /** Why decoding stopped, when the interface did not fit the data. */
   decodeError?: string
@@ -148,13 +147,14 @@ export function describeReceipt(receipt: ReceiptResult, iface?: ContractInterfac
   const kind = receipt.input?.kind
 
   try {
-    if (status === 'SUCCESS' && kind === 'DeployContractFinalize' && data.length > 0) {
+    if (
+      status === 'SUCCESS' &&
+      kind === 'ChunkedInputFinalize' &&
+      receipt.input?.targetContract === WASM_DEPLOYER.toString() &&
+      data.length === 64
+    ) {
       const d = decodeDeployReturnData(data)
-      details.deployed = { sourceCodeHash: d.codeHash.toString(), codeHash: d.executableCodeHash.toString() }
-    }
-    if (status === 'SUCCESS' && kind === 'UpgradeContract' && data.length > 0) {
-      const u = decodeUpgradeReturnData(data)
-      details.upgraded = { oldCodeHash: u.oldCodeHash.toString(), newCodeHash: u.newCodeHash.toString() }
+      details.deployer = { first: d.codeHash.toString(), codeHash: d.executableCodeHash.toString() }
     }
 
     if (iface) {

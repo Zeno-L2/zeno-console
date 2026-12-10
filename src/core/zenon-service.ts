@@ -6,6 +6,7 @@ import {
   STORAGE_KEY_NETWORK_ID,
   STORAGE_KEY_SELECTED_NODE,
 } from '../config'
+import { isNodeUrl } from './settings-check'
 import { storageService } from './storage/storage-service'
 
 /**
@@ -134,7 +135,7 @@ export class ZenonService {
       if (storedChainId !== null || storedNetworkId !== null) {
         ZenonService.updateNetworkConfig(sanitizeId(storedChainId), sanitizeId(storedNetworkId))
       }
-      if (storedNode) {
+      if (isNodeUrl(storedNode)) {
         this.nodeUrl = storedNode
       }
     } catch (error) {

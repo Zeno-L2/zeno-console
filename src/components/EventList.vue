@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Badge, DescriptionItem, EmptyState, HexView } from 'nom-ui'
+import { Badge, DescriptionItem, EmptyState, HexView } from 'nom-ui-vue'
 import type { ReceiptDetails } from '../core/receipt'
 import { formatValue } from '../core/receipt'
 import { guessEvent } from '../core/event-guess'

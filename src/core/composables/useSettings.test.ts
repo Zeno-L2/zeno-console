@@ -12,6 +12,7 @@ describe('useSettings', () => {
     const s = useSettings()
     await s.load()
     expect(s.settings.value).toEqual(DEFAULT_SETTINGS)
+    expect(DEFAULT_SETTINGS).not.toHaveProperty('adminAddress')
     expect(s.isLoaded.value).toBe(true)
   })
 
@@ -31,9 +32,35 @@ describe('useSettings', () => {
     expect(s.settings.value.localRunnerUrl).toBe(DEFAULT_LOCAL_RUNNER_URL)
   })
 
+  it('replaces each stored value that fails its check with the default and drops other keys', async () => {
+    localStorage.setItem(
+      STORAGE_KEY_SETTINGS,
+      JSON.stringify({ gatewayUrl: 42, domainId: -1, localRunnerUrl: 'http://evil.example', extra: 1 })
+    )
+    const s = useSettings()
+    await s.load()
+    expect(s.settings.value).toEqual(DEFAULT_SETTINGS)
+    expect(s.settings.value).not.toHaveProperty('extra')
+  })
+
+  it.each(['"x"', 'null', '[1]'])('takes the defaults for a stored %s', async (raw) => {
+    localStorage.setItem(STORAGE_KEY_SETTINGS, raw)
+    const s = useSettings()
+    await s.load()
+    expect(s.settings.value).toEqual(DEFAULT_SETTINGS)
+  })
+
+  it('keeps valid stored values', async () => {
+    const stored = { gatewayUrl: 'wss://gw.example', domainId: 7, localRunnerUrl: 'http://[::1]:9000' }
+    localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(stored))
+    const s = useSettings()
+    await s.load()
+    expect(s.settings.value).toEqual(stored)
+  })
+
   it('restores the defaults and clears the stored value', async () => {
     const s = useSettings()
-    await s.update({ adminAddress: 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp' })
+    await s.update({ domainId: 9 })
     await s.reset()
     expect(s.settings.value).toEqual(DEFAULT_SETTINGS)
     expect(localStorage.getItem(STORAGE_KEY_SETTINGS)).toBeNull()

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  RunnerTokenRefusedError,
   RunnerUnreachableError,
   runCommands,
   runnerVersion,
@@ -58,7 +59,7 @@ describe('runCommands', () => {
   it('posts the commands as JSON and returns the results', async () => {
     const results = [{ ok: true, receipt: receipt(), contractId: '11'.repeat(32) }]
     const fetchFn = stubFetch(json({ results }))
-    expect(await runCommands('http://127.0.0.1:8547', [deploy])).toEqual(results)
+    expect(await runCommands('http://127.0.0.1:8547', '', [deploy])).toEqual(results)
     const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit]
     expect(url).toBe('http://127.0.0.1:8547/v1/run')
     expect(init.method).toBe('POST')
@@ -70,38 +71,105 @@ describe('runCommands', () => {
     const fetchFn = stubFetch(
       json({ results: [{ ok: false, error: { kind: 'halt', message: 'x' } }] })
     )
-    await runCommands('http://127.0.0.1:8547//', [deploy])
+    await runCommands('http://127.0.0.1:8547//', '', [deploy])
     expect((fetchFn.mock.calls[0] as unknown as [string])[0]).toBe('http://127.0.0.1:8547/v1/run')
   })
 
   it('throws RunnerUnreachableError when fetch rejects', async () => {
     stubFetch(new TypeError('Failed to fetch'))
-    const run = runCommands('http://127.0.0.1:8547', [deploy])
+    const run = runCommands('http://127.0.0.1:8547', '', [deploy])
     await expect(run).rejects.toBeInstanceOf(RunnerUnreachableError)
     await expect(run).rejects.toThrow('zeno-exec is not answering at http://127.0.0.1:8547')
   })
 
   it('reports the status and text of a non-2xx answer', async () => {
     stubFetch(new Response('body must be {"commands":[...]}\n', { status: 400 }))
-    await expect(runCommands('http://x', [deploy])).rejects.toThrow(
+    await expect(runCommands('http://127.0.0.1:8547', '', [deploy])).rejects.toThrow(
       'zeno-exec answered 400: body must be {"commands":[...]}'
     )
   })
 
   it('throws when the results do not match the commands', async () => {
     stubFetch(json({ results: [] }))
-    await expect(runCommands('http://x', [deploy])).rejects.toThrow(/0 results for 1 commands/)
+    await expect(runCommands('http://127.0.0.1:8547', '', [deploy])).rejects.toThrow(/0 results for 1 commands/)
+  })
+})
+
+describe('the session token', () => {
+  const okResults = () => json({ results: [{ ok: true, receipt: receipt() }] })
+  const okVersion = () => json({ version: '1', revision: 'abc', modified: false })
+
+  it('sends the trimmed token as a bearer token on both requests', async () => {
+    const fetchFn = stubFetch(okResults())
+    await runCommands('http://127.0.0.1:8547', ' t0k ', [deploy])
+    fetchFn.mockImplementation(async () => okVersion())
+    await runnerVersion('http://127.0.0.1:8547', ' t0k ')
+    for (const call of fetchFn.mock.calls) {
+      const init = (call as unknown as [string, RequestInit])[1]
+      expect((init.headers as Record<string, string>).Authorization).toBe('Bearer t0k')
+    }
+  })
+
+  it('sends no Authorization header for an empty token', async () => {
+    const fetchFn = stubFetch(okResults())
+    await runCommands('http://127.0.0.1:8547', '  ', [deploy])
+    const init = (fetchFn.mock.calls[0] as unknown as [string, RequestInit])[1]
+    expect(init.headers).toEqual({ 'Content-Type': 'application/json' })
+  })
+
+  it('throws RunnerTokenRefusedError on a 401 from either request', async () => {
+    stubFetch(new Response('unauthorized', { status: 401 }))
+    for (const run of [
+      () => runCommands('http://127.0.0.1:8547', 'bad', [deploy]),
+      () => runnerVersion('http://127.0.0.1:8547', 'bad'),
+    ]) {
+      const error = await run().catch((e) => e)
+      expect(error).toBeInstanceOf(RunnerTokenRefusedError)
+      expect(error.message).toBe('zeno-exec refused the session token')
+    }
+  })
+
+  it('keeps a failed fetch an unreachable runner', async () => {
+    stubFetch(new TypeError('Failed to fetch'))
+    await expect(runnerVersion('http://127.0.0.1:8547', 't')).rejects.toBeInstanceOf(RunnerUnreachableError)
+  })
+})
+
+describe('the runner URL', () => {
+  const loopback = 'The local runner URL must be http on 127.0.0.1, localhost or [::1], where zeno-exec serve listens.'
+
+  it.each([
+    'http://runner.example:8547',
+    'https://127.0.0.1:8547',
+    'http://127.0.0.2:8547',
+    'http://u:p@127.0.0.1:8547',
+  ])('refuses %s before any request', async (url) => {
+    const fetchFn = stubFetch(json({ results: [] }))
+    await expect(runCommands(url, 't', [deploy])).rejects.toThrow(loopback)
+    await expect(runnerVersion(url, 't')).rejects.toThrow(loopback)
+    expect(fetchFn).not.toHaveBeenCalled()
+  })
+
+  it.each(['http://localhost:8547', 'http://[::1]:8547'])('reaches fetch for %s', async (url) => {
+    const fetchFn = stubFetch(json({ results: [{ ok: true, receipt: receipt() }] }))
+    await runCommands(url, 't', [deploy])
+    expect(fetchFn).toHaveBeenCalledTimes(1)
   })
 })
 
 describe('response checks', () => {
+  it.each(['stateDiff', 'contractId', 'codeHash', 'claimedDeposit'])('rejects a receipt with no %s', async (field) => {
+    stubFetch(json({ results: [{ ok: true, receipt: { ...receipt(), [field]: undefined } }] }))
+    await expect(runCommands('http://127.0.0.1:8547', '', [deploy])).rejects.toThrow('cannot read')
+  })
+
   it('rejects a result it cannot read', async () => {
     stubFetch(json({ results: [{ ok: true, receipt: { status: 1 } }] }))
-    await expect(runCommands('http://x', [deploy])).rejects.toThrow('cannot read')
+    await expect(runCommands('http://127.0.0.1:8547', '', [deploy])).rejects.toThrow('cannot read')
     stubFetch(json({ results: [{ ok: false, error: 'boom' }] }))
-    await expect(runCommands('http://x', [deploy])).rejects.toThrow('cannot read')
+    await expect(runCommands('http://127.0.0.1:8547', '', [deploy])).rejects.toThrow('cannot read')
     stubFetch(json({ results: [null] }))
-    await expect(runCommands('http://x', [deploy])).rejects.toThrow('cannot read')
+    await expect(runCommands('http://127.0.0.1:8547', '', [deploy])).rejects.toThrow('cannot read')
   })
 
   it.each([
@@ -114,32 +182,32 @@ describe('response checks', () => {
     ['the error is a list', { ok: false, error: [] }],
   ])('rejects a result when %s', async (_name, result) => {
     stubFetch(json({ results: [result] }))
-    await expect(runCommands('http://x', [deploy])).rejects.toThrow('cannot read')
+    await expect(runCommands('http://127.0.0.1:8547', '', [deploy])).rejects.toThrow('cannot read')
   })
 
   it('accepts a successful and a failed result', async () => {
     const failed = { ok: false, error: { kind: 'k', message: 'm' } }
     stubFetch(json({ results: [{ ok: true, receipt: receipt() }, failed] }))
-    await expect(runCommands('http://x', [deploy, deploy])).resolves.toHaveLength(2)
+    await expect(runCommands('http://127.0.0.1:8547', '', [deploy, deploy])).resolves.toHaveLength(2)
   })
 
   it('rejects a body that is not an object or not JSON', async () => {
     stubFetch(json(null))
-    await expect(runCommands('http://x', [deploy])).rejects.toThrow('0 results')
+    await expect(runCommands('http://127.0.0.1:8547', '', [deploy])).rejects.toThrow('0 results')
     stubFetch(new Response('not json', { status: 200 }))
-    await expect(runCommands('http://x', [deploy])).rejects.toThrow('not JSON')
+    await expect(runCommands('http://127.0.0.1:8547', '', [deploy])).rejects.toThrow('not JSON')
   })
 
   it('rejects a version document with the wrong member types', async () => {
     stubFetch(json({ version: '1', revision: 5, modified: false }))
-    await expect(runnerVersion('http://x')).rejects.toThrow('cannot read')
+    await expect(runnerVersion('http://127.0.0.1:8547', '')).rejects.toThrow('cannot read')
     stubFetch(json({ version: '1', revision: 'r', modified: 'no' }))
-    await expect(runnerVersion('http://x')).rejects.toThrow('cannot read')
+    await expect(runnerVersion('http://127.0.0.1:8547', '')).rejects.toThrow('cannot read')
   })
 
   it.each([[null], [[]], ['text']])('rejects a version document that is %j', async (body) => {
     stubFetch(json(body))
-    await expect(runnerVersion('http://x')).rejects.toThrow('cannot read')
+    await expect(runnerVersion('http://127.0.0.1:8547', '')).rejects.toThrow('cannot read')
   })
 })
 
@@ -147,14 +215,14 @@ describe('result shape', () => {
   const good = () => ({ ok: true, receipt: receipt() })
   const reject = async (result: unknown) => {
     stubFetch(json({ results: [result] }))
-    await expect(runCommands('http://x', [deploy])).rejects.toThrow(
+    await expect(runCommands('http://127.0.0.1:8547', '', [deploy])).rejects.toThrow(
       'zeno-exec answered a result this console cannot read'
     )
   }
 
   it('accepts a complete receipt', async () => {
     stubFetch(json({ results: [good()] }))
-    await expect(runCommands('http://x', [deploy])).resolves.toHaveLength(1)
+    await expect(runCommands('http://127.0.0.1:8547', '', [deploy])).resolves.toHaveLength(1)
   })
 
   it('rejects a returnData that is not a string', async () => {
@@ -172,6 +240,17 @@ describe('result shape', () => {
     for (const event of [null, 5, 'x', []]) {
       await reject({ ok: true, receipt: { ...receipt(), events: [event] } })
     }
+  })
+
+  it('rejects a gas or input index that is not a safe integer', async () => {
+    const event = receipt().events[0]
+    await reject({ ok: true, receipt: { ...receipt(), gasUsed: 2 ** 53 } })
+    await reject({ ok: true, receipt: { ...receipt(), gasUsed: 1.5 } })
+    await reject({ ok: true, receipt: { ...receipt(), events: [{ ...event, inputIndex: 2 ** 53 }] } })
+    await reject({ ok: true, receipt: { ...receipt(), events: [{ ...event, inputIndex: undefined }] } })
+    const item = { inputIndex: 1.5 }
+    await reject({ ok: true, receipt: { ...receipt(), outbox: [item] } })
+    await reject({ ok: true, receipt: { ...receipt(), outbox: [{}] } })
   })
 
   it('rejects a gas, abort code, outbox or contract id of the wrong type', async () => {
@@ -205,7 +284,7 @@ describe('timeout', () => {
     vi.useFakeTimers()
     stubHungFetch(false)
     let settled = false
-    const pending = runnerVersion('http://127.0.0.1:8547')
+    const pending = runnerVersion('http://127.0.0.1:8547', '')
     const assertion = expect(pending).rejects.toThrow(
       'zeno-exec did not answer within 30 s at http://127.0.0.1:8547'
     )
@@ -219,7 +298,7 @@ describe('timeout', () => {
   it('gives up after 30 s when the answer starts but its body never ends', async () => {
     vi.useFakeTimers()
     stubHungFetch(true)
-    const pending = runCommands('http://127.0.0.1:8547', [deploy])
+    const pending = runCommands('http://127.0.0.1:8547', '', [deploy])
     const assertion = expect(pending).rejects.toThrow('zeno-exec did not answer within 30 s')
     await vi.advanceTimersByTimeAsync(30_000)
     await assertion
@@ -228,7 +307,7 @@ describe('timeout', () => {
   it('leaves no timer running after an answer', async () => {
     vi.useFakeTimers()
     stubFetch(json({ version: '1', revision: 'r', modified: false }))
-    await runnerVersion('http://x')
+    await runnerVersion('http://127.0.0.1:8547', '')
     expect(vi.getTimerCount()).toBe(0)
   })
 })
@@ -238,7 +317,7 @@ describe('runnerVersion', () => {
     const fetchFn = stubFetch(
       json({ version: '1.2.3', revision: 'abcdef0123456789', modified: false })
     )
-    expect(await runnerVersion('http://127.0.0.1:8547/')).toEqual({
+    expect(await runnerVersion('http://127.0.0.1:8547/', '')).toEqual({
       version: '1.2.3',
       revision: 'abcdef0123456789',
       modified: false,
@@ -250,7 +329,7 @@ describe('runnerVersion', () => {
 
   it('maps a rejected fetch to RunnerUnreachableError', async () => {
     stubFetch(new TypeError('Failed to fetch'))
-    await expect(runnerVersion('http://x')).rejects.toBeInstanceOf(RunnerUnreachableError)
+    await expect(runnerVersion('http://127.0.0.1:8547', '')).rejects.toBeInstanceOf(RunnerUnreachableError)
   })
 })
 
@@ -369,11 +448,14 @@ describe('toSimulateResult', () => {
     expect(sim.status).toBe('REVERT')
     expect(sim.abortCode).toBe(1)
     expect(sim.returnData).toBe('ff')
-    expect(sim.events).toEqual(r.events)
+    expect(sim.events).toEqual(r.events.map((e) => ({ ...e, inputIndex: BigInt(e.inputIndex) })))
+    expect(sim.gasUsed).toBe(BigInt(r.gasUsed))
     expect(sim).toMatchObject({
       domainId: 0,
-      batchId: 0,
-      inputIndex: 0,
+      batchId: 0n,
+      inputIndex: 0n,
+      momentumHeight: 0n,
+      momentumTime: 0n,
       simulated: true,
       verified: false,
       postStateRoot: '',

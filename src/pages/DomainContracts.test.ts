@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import { UnsupportedProfileError } from 'zeno-client'
+import { UnsupportedProfileError, WASM_DEPLOYER } from 'zeno-client'
 import { ContractRegistryService, useDomainHeads } from '@/core'
 import { ADDRESS, connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
 import { altered, call, result } from '../../test/replay-client'
@@ -11,9 +11,10 @@ import DomainContracts from './DomainContracts.vue'
 const routes = [{ path: '/domains/:domainId(\\d+)/contracts', component: DomainContracts }]
 const recorded = result<{ items: Record<string, any>[] }>('getInputs by contract') // eslint-disable-line @typescript-eslint/no-explicit-any
 
-// The recorded contract page with its params replaced: the filter becomes a domain-wide inputKind 4.
+// The recorded contract page with its params replaced: the filter
+// becomes a domain-wide inputKind 8.
 const sent = call('getInputs by contract').params[0] as Record<string, unknown>
-const params = { domainId: sent.domainId, inputKind: 4 }
+const params = { domainId: sent.domainId, inputKind: 8 }
 const deploy = (n: number, status: string) => {
   const hash = `${n.toString(16).padStart(2, '0')}de${'00'.repeat(30)}`
   const input = { ...recorded.items[0].input }
@@ -24,7 +25,13 @@ const deploy = (n: number, status: string) => {
     sendHash: hash,
     inputKind: params.inputKind,
     receipt: { ...recorded.items[0].receipt, status },
-    input: { ...input, kind: 'Deploy', inputKind: params.inputKind, sourceAccountBlockHash: hash },
+    input: {
+      ...input,
+      kind: 'ChunkedInputFinalize',
+      inputKind: params.inputKind,
+      sourceAccountBlockHash: hash,
+      targetContract: WASM_DEPLOYER.toString(),
+    },
   }
 }
 const ok1 = deploy(1, 'SUCCESS')
@@ -59,11 +66,11 @@ describe('DomainContracts', () => {
     useDomainHeads().errors.value = {}
   })
 
-  it('asks for inputKind 4 of the domain at latest', async () => {
+  it('asks for inputKind 8 of the domain at latest', async () => {
     const client = useGateway({ getInputs: vi.fn(async () => pageOf([ok1])) })
     const { wrapper } = await render('/domains/7/contracts')
     expect(client.getInputs).toHaveBeenCalledWith(
-      expect.objectContaining({ domainId: 7, inputKind: 4, toBatch: 'latest', limit: 25 })
+      expect.objectContaining({ domainId: 7, inputKind: 8, toBatch: 'latest', limit: 25 })
     )
     wrapper.unmount()
   })
@@ -76,6 +83,17 @@ describe('DomainContracts', () => {
     expect(wrapper.find(`a[href="/tx/${ok1.sendHash}"]`).exists()).toBe(true)
     expect(wrapper.find(`a[href="/tx/${ok2.sendHash}"]`).exists()).toBe(true)
     expect(wrapper.find(`a[href="/tx/${failed.sendHash}"]`).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('leaves out an input to another target and an input with no reader, and says deploys and upgrades', async () => {
+    const other = { ...ok1, sendHash: 'aa'.repeat(32), input: { ...ok1.input, targetContract: 'cc'.repeat(32) } }
+    const unread = { ...ok1, sendHash: 'bb'.repeat(32), input: null }
+    useGateway({ getInputs: vi.fn(async () => pageOf([ok1, other, unread])) })
+    const { wrapper } = await render()
+    expect(wrapper.findAll('[data-slot="input-table"] tbody tr')).toHaveLength(1)
+    expect(wrapper.find(`a[href="/tx/${ok1.sendHash}"]`).exists()).toBe(true)
+    expect(wrapper.text()).toContain('Deploys and upgrades in this domain, newest first.')
     wrapper.unmount()
   })
 
@@ -103,7 +121,7 @@ describe('DomainContracts', () => {
     await button(wrapper, 'Older').trigger('click')
     await vi.waitFor(() => expect(wrapper.find('[data-slot="page-number"]').text()).toBe('Page 2'))
     expect(getInputs).toHaveBeenLastCalledWith(
-      expect.objectContaining({ cursor: 'c1', inputKind: 4 })
+      expect.objectContaining({ cursor: 'c1', inputKind: 8 })
     )
     expect(wrapper.find(`a[href="/tx/${ok2.sendHash}"]`).exists()).toBe(true)
     wrapper.unmount()
@@ -212,7 +230,7 @@ describe('DomainContracts', () => {
     expect(client.getInputs.mock.calls.at(-1)?.[0]).not.toHaveProperty('sender')
     await wrapper.find('button[role="switch"]').trigger('click')
     await vi.waitFor(() =>
-      expect(client.getInputs).toHaveBeenLastCalledWith(expect.objectContaining({ sender: ADDRESS, inputKind: 4 }))
+      expect(client.getInputs).toHaveBeenLastCalledWith(expect.objectContaining({ sender: ADDRESS, inputKind: 8 }))
     )
     await wrapper.find('button[role="switch"]').trigger('click')
     await vi.waitFor(() => expect(client.getInputs.mock.calls.at(-1)?.[0]).not.toHaveProperty('sender'))

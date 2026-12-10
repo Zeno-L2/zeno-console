@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { TooltipProvider } from 'nom-ui'
+import { TooltipProvider } from 'nom-ui-vue'
 import { h } from 'vue'
 import { QSR_ZTS, settlement } from 'znn-typescript-sdk'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -58,11 +58,30 @@ describe('OutboxTable', () => {
     expect(w.text()).toContain('Queued for release')
   })
 
-  it('shows verified, pending and inconsistent badges', () => {
+  it('shows a gateway badge whatever the row says is verified, and inconsistent for an inconsistent domain', () => {
     const items = [withdrawal, { ...withdrawal, outboxId: 'cd'.repeat(32), verified: false }]
     const ok = render({ items, domainId: 5, states: new Map(), domainStatus: 'OK' })
-    expect(ok.findAll('[data-slot="verification-badge"]').map((b) => b.attributes('data-state'))).toEqual(['verified', 'pending'])
+    expect(ok.findAll('[data-slot="verification-badge"]').map((b) => b.attributes('data-state'))).toEqual(['gateway', 'gateway'])
     const bad = render({ items, domainId: 5, states: new Map(), domainStatus: 'INCONSISTENT' })
     expect(bad.findAll('[data-slot="verification-badge"]').map((b) => b.attributes('data-state'))).toEqual(['inconsistent', 'inconsistent'])
+  })
+
+  it('shows an L1 burn with its kind and amount, no recipient and no withdrawal state, and a gateway badge', () => {
+    const burn = {
+      ...message,
+      kind: 'L1_BURN',
+      recipient: null,
+      targetContract: null,
+      assetId: ZNN_ASSET,
+      amount: '300',
+      verified: true,
+    } as OutboxItem
+    const w = render({ items: [burn], domainId: 5, states: new Map(), domainStatus: null })
+    const row = w.find('tbody tr')
+    expect(row.text()).toContain('L1_BURN')
+    expect(row.text()).toContain('300')
+    expect(row.find('a[href^="/address/"]').exists()).toBe(false)
+    expect(row.text()).not.toContain('Queued')
+    expect(row.find('[data-slot="verification-badge"]').attributes('data-state')).toBe('gateway')
   })
 })

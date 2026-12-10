@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { ReceiptResult } from 'zeno-client'
 import { h } from 'vue'
-import { TooltipProvider } from 'nom-ui'
+import { TooltipProvider } from 'nom-ui-vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { setTrackerFactory } from '@/core'
 import type { TxTrackerService } from '@/core'
@@ -62,7 +62,7 @@ describe('CallTab', () => {
     expect(w.find('#raw-payload').exists()).toBe(true)
   })
 
-  it('shows the preview result with its gas, return value and an unverified badge', async () => {
+  it('shows the preview result with its gas, return value and a gateway badge', async () => {
     await connectWallet()
     const w = await render()
     await w.find('#arg-amount').setValue('5')
@@ -72,7 +72,7 @@ describe('CallTab', () => {
     expect(sim.text()).toContain('SUCCESS')
     expect(sim.text()).toContain('4000')
     expect(sim.text()).toContain('9')
-    expect(sim.find('[data-slot="verification-badge"]').attributes('data-state')).toBe('pending')
+    expect(sim.find('[data-slot="verification-badge"]').attributes('data-state')).toBe('gateway')
   })
 
   it('shows a simulated revert by name before anything is sent', async () => {

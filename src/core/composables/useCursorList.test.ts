@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
-import type { Page } from 'zeno-client'
+import type { Page, Unverified } from 'zeno-client'
 import { useCursorList } from './useCursorList'
 
 type Row = { n: number }
 
-const pageOf = (items: number[], nextCursor: string | null, batchId: number | null = 3): Page<Row> =>
-  ({ domainId: 1, batchId, verified: true, items: items.map((n) => ({ n })), nextCursor }) as Page<Row>
+const pageOf = (items: number[], nextCursor: string | null, batchId: number | null = 3): Unverified<Page<Row>> => ({
+  unverified: { domainId: 1, batchId, verified: true, items: items.map((n) => ({ n })), nextCursor } as Page<Row>,
+})
 
 /** Serves `c1` after the first page and `c2` after `c1`. */
 function chain() {
@@ -24,6 +25,14 @@ describe('useCursorList', () => {
     expect(list.hasNewer.value).toBe(false)
     expect(list.hasOlder.value).toBe(false)
     expect(list.items.value).toEqual([])
+  })
+
+  it('holds the unwrapped page in page and items', async () => {
+    const list = useCursorList(chain())
+    await list.reset()
+    expect(list.page.value).toEqual(pageOf([1, 2], 'c1').unverified)
+    expect(list.page.value).not.toHaveProperty('unverified')
+    expect(list.items.value).toEqual([{ n: 1 }, { n: 2 }])
   })
 
   it('loads the first page with a null cursor and the page size', async () => {
@@ -121,10 +130,10 @@ describe('useCursorList', () => {
   })
 
   it('does not let a slow earlier response overwrite a newer one', async () => {
-    let releaseSlow: (page: Page<Row>) => void = () => undefined
+    let releaseSlow: (page: Unverified<Page<Row>>) => void = () => undefined
     const fetchPage = vi
       .fn()
-      .mockImplementationOnce(() => new Promise<Page<Row>>((resolve) => (releaseSlow = resolve)))
+      .mockImplementationOnce(() => new Promise<Unverified<Page<Row>>>((resolve) => (releaseSlow = resolve)))
       .mockImplementationOnce(async () => pageOf([9], null))
     const list = useCursorList<Row>(fetchPage)
     const slow = list.reset()
@@ -142,7 +151,7 @@ describe('useCursorList', () => {
     let failSlow: (err: Error) => void = () => undefined
     const fetchPage = vi
       .fn()
-      .mockImplementationOnce(() => new Promise<Page<Row>>((_, reject) => (failSlow = reject)))
+      .mockImplementationOnce(() => new Promise<Unverified<Page<Row>>>((_, reject) => (failSlow = reject)))
       .mockImplementationOnce(async () => pageOf([1], null))
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const list = useCursorList<Row>(fetchPage)
@@ -200,11 +209,11 @@ describe('useCursorList', () => {
   })
 
   it('refresh reloads the newest page but waits while a read is in flight', async () => {
-    let release: (page: Page<Row>) => void = () => undefined
+    let release: (page: Unverified<Page<Row>>) => void = () => undefined
     const fetchPage = vi
       .fn()
       .mockImplementationOnce(async () => pageOf([1, 2], 'c1'))
-      .mockImplementationOnce(() => new Promise<Page<Row>>((resolve) => (release = resolve)))
+      .mockImplementationOnce(() => new Promise<Unverified<Page<Row>>>((resolve) => (release = resolve)))
     const list = useCursorList<Row>(fetchPage)
     await list.reset()
     const older = list.older()

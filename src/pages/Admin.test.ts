@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
-import { TooltipProvider } from 'nom-ui'
+import { TooltipProvider } from 'nom-ui-vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { SettlementService, useSettings } from '@/core'
 import { fakeZenonService } from '../../test/rpc-fixture'
-import { ADDRESS, connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
+import { DEVNET_ADMIN, connectWallet, disconnectWallet, setNodeChain } from '@/core/composables/call-test-helpers'
 import { useNavItems } from '@/nav'
+import { NETWORK_RULES } from '@/config'
 import { actionFor } from '@/core/admin-actions'
 import { AdminSendError } from '@/core/admin-service'
 import { setAdminService } from '@/core/composables/useAdmin'
@@ -28,17 +29,18 @@ describe('Admin page', () => {
   afterEach(async () => {
     await useSettings().reset()
     await disconnectWallet()
+    await setNodeChain(null)
     setAdminService(null)
     vi.restoreAllMocks()
   })
 
   const HASH = 'cd'.repeat(32)
-  const texts = { znnPerByteOfBytecode: '100', znnPerByteOfState: '200' }
+  const texts = { znnPerByteOfPayload: '100', znnPerByteOfState: '200', fallbackDelay: '10' }
 
   /** An AdminService whose send and pause run `send`. */
   function fakeAdmin(send: () => Promise<string>) {
     setAdminService({
-      parse: (a: ReturnType<typeof actionFor>, t: Record<string, string>) => ({ params: a.parse(t as never), hashed: { key: 'k', hash: 'h' } }),
+      parse: (a: ReturnType<typeof actionFor>, t: Record<string, string>) => ({ params: a.parse(t as never, NETWORK_RULES[69]), hashed: { key: 'k', hash: 'h' } }),
       send,
       pause: send,
       saved: async () => null,
@@ -52,41 +54,62 @@ describe('Admin page', () => {
     await flushPromises()
   }
 
-  it('turns away a visitor who is not the administrator', async () => {
+  it('turns away a visitor who is not the administrator and names the administrator', async () => {
+    await setNodeChain(69)
     await connectWallet()
     const w = await render()
     expect(w.find('[data-slot="admin-denied"]').exists()).toBe(true)
+    expect(w.find('[data-slot="admin-denied"]').text()).toContain('Connect the wallet account')
+    expect(w.find('[data-slot="admin-denied"]').text()).toContain(DEVNET_ADMIN)
     expect(w.find('[data-slot="admin-action"]').exists()).toBe(false)
     expect(w.find('[data-slot="pause-panel"]').exists()).toBe(false)
   })
 
-  it('turns away a connected wallet when no administrator is configured', async () => {
-    await connectWallet()
-    await useSettings().update({ adminAddress: '' })
-    expect((await render()).find('[data-slot="admin-denied"]').exists()).toBe(true)
+  it('keeps the area closed on a chain whose administrator the console does not know', async () => {
+    await setNodeChain(7)
+    await connectWallet(DEVNET_ADMIN)
+    const w = await render()
+    expect(w.find('[data-slot="admin-denied"]').text()).toContain("does not know Settlement's administrator on chain 7, so it sends no administrator change.")
+    expect(w.find('[data-slot="admin-action"]').exists()).toBe(false)
   })
 
   it('shows the pending challenges, the pause panel and the action forms to the administrator', async () => {
-    await connectWallet()
-    await useSettings().update({ adminAddress: ADDRESS })
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
     const w = await render()
     expect(w.find('[data-slot="admin-denied"]').exists()).toBe(false)
     await vi.waitFor(() => expect(w.find('[data-slot="time-challenges"]').exists()).toBe(true))
     expect(w.text()).toContain('SetAssetConfig/3/')
     expect(w.find('[data-slot="pause-panel"]').exists()).toBe(true)
+    expect(w.find('[data-slot="pause-table"]').exists()).toBe(true)
     expect(w.find('[data-slot="admin-action"]').exists()).toBe(true)
   })
 
-  it('tells the administrator to check the signer', async () => {
-    await connectWallet()
-    await useSettings().update({ adminAddress: ADDRESS })
+  it('shows a lifted pause as a cooldown from the network cooldown on the admin page', async () => {
+    const { service } = fakeZenonService(1000, {
+      'embedded.settlement.getPauseState': {
+        global: { submitPaused: false, relayPaused: false, submitEndHeight: 960, relayEndHeight: 0 },
+        domains: [],
+      },
+    })
+    vi.spyOn(SettlementService, 'getInstance').mockReturnValue(new SettlementService(service))
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
     const w = await render()
-    expect(w.find('[data-slot="admin-signer"]').text()).toContain(ADDRESS)
+    await vi.waitFor(() => expect(w.find('[data-slot="pause-table"]').exists()).toBe(true))
+    expect(w.find('[data-slot="pause-table"]').text()).toContain('Cooldown, ends at height 1020')
+  })
+
+  it('tells the administrator to check the signer', async () => {
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
+    const w = await render()
+    expect(w.find('[data-slot="admin-signer"]').text()).toContain(DEVNET_ADMIN)
   })
 
   it('labels the send link as sent after a confirmed send', async () => {
-    await connectWallet()
-    await useSettings().update({ adminAddress: ADDRESS })
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
     fakeAdmin(async () => HASH)
     const w = await render()
     await fillAndSend(w)
@@ -94,8 +117,8 @@ describe('Admin page', () => {
   })
 
   it('does not call a refused send sent, and keeps its link', async () => {
-    await connectWallet()
-    await useSettings().update({ adminAddress: ADDRESS })
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
     fakeAdmin(async () => {
       throw new AdminSendError('Settlement refused this send, so nothing changed.', HASH, true)
     })
@@ -109,8 +132,8 @@ describe('Admin page', () => {
   })
 
   it('labels a send with an unknown result as unknown, not refused', async () => {
-    await connectWallet()
-    await useSettings().update({ adminAddress: ADDRESS })
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
     fakeAdmin(async () => {
       throw new AdminSendError('Settlement has not received this send, so the console cannot tell.', HASH)
     })
@@ -122,8 +145,8 @@ describe('Admin page', () => {
   })
 
   it('keeps the pause waiting line and the form waiting label apart', async () => {
-    await connectWallet()
-    await useSettings().update({ adminAddress: ADDRESS })
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
     let release: (hash: string) => void = () => undefined
     fakeAdmin(() => new Promise((resolve) => (release = resolve)))
     const w = await render()
@@ -147,8 +170,8 @@ describe('Admin page', () => {
   })
 
   it('warns before relay is paused and keeps the pause button disabled until confirmed', async () => {
-    await connectWallet()
-    await useSettings().update({ adminAddress: ADDRESS })
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
     const w = await render()
     expect(w.find('[data-slot="relay-warning"]').exists()).toBe(false)
     await w.find('#s-relay').trigger('click')
@@ -166,6 +189,7 @@ describe('navigation', () => {
   afterEach(async () => {
     await useSettings().reset()
     await disconnectWallet()
+    await setNodeChain(null)
   })
 
   const items = () => {
@@ -177,7 +201,8 @@ describe('navigation', () => {
   it('lists the admin entry only for the administrator', async () => {
     await connectWallet()
     expect(items().value.some((i) => i.to === '/admin')).toBe(false)
-    await useSettings().update({ adminAddress: ADDRESS })
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
     expect(items().value.some((i) => i.to === '/admin')).toBe(true)
     expect(items().value.find((i) => i.to === '/admin')?.requires).toBe('admin')
   })

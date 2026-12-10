@@ -1,7 +1,9 @@
 import { computed, ref } from 'vue'
 import type { Ref } from 'vue'
-import { Address, Hash, TokenStandard, ZNN_ZTS, extractNumberDecimals } from 'znn-typescript-sdk'
+import { Address, Hash, TokenStandard, ZNN_ZTS, extractNumberDecimals, settlement } from 'znn-typescript-sdk'
 import type { ContractFeatures, ContractView } from 'zeno-client'
+import { verificationState } from '../verification'
+import type { Check } from '../verification'
 import { AccountService } from '../account-service'
 import { SettlementService } from '../settlement-service'
 import { SettlementWriteService } from '../settlement-write-service'
@@ -14,6 +16,8 @@ export interface ManageContext {
   domainId: Ref<number>
   contractId: Ref<string>
   view: Ref<ContractView | null>
+  /** The view's check; null when the view has not been checked. */
+  check: Ref<Check | null>
   features: Ref<ContractFeatures | null>
 }
 
@@ -26,9 +30,14 @@ export function useContractManage(ctx: ManageContext) {
   const error = ref<string | null>(null)
   const lastHash = ref<string | null>(null)
 
-  const isOwner = computed(
+  const ownerMatches = computed(
     () => ctx.view.value?.owner != null && ctx.view.value.owner === wallet.address.value
   )
+  const checked = computed(() => verificationState({ check: ctx.check.value }) === 'verified')
+  /** The connected account owns the contract in a checked view. */
+  const isOwner = computed(() => checked.value && ownerMatches.value)
+  /** The connected account owns the contract in an unchecked view. */
+  const ownerUnchecked = computed(() => !checked.value && ownerMatches.value)
   const flag = (name: keyof ContractFeatures) => ctx.features.value?.[name] === true
 
   /** What the Manage tab offers. An action whose flag is unset is hidden. */
@@ -45,13 +54,14 @@ export function useContractManage(ctx: ManageContext) {
   async function run(build: () => Promise<ReturnType<typeof writer.buyStorage>>) {
     error.value = null
     lastHash.value = null
-    if (!wallet.isConnected.value) {
+    const signer = wallet.address.value
+    if (signer === null) {
       error.value = 'Connect a wallet first.'
       return
     }
     isSending.value = true
     try {
-      const published = await (await loadWallet()).send(await build())
+      const published = await (await loadWallet()).send(await build(), signer)
       const hash = (published as { hash?: unknown } | null)?.hash
       lastHash.value = typeof hash === 'string' ? hash : null
     } catch (err) {
@@ -65,6 +75,9 @@ export function useContractManage(ctx: ManageContext) {
   function deposit(token: string, amount: string, plasmaLimit: bigint) {
     const { domainId, contractId } = captured()
     return run(async () => {
+      if (plasmaLimit > settlement.MaxInputGas) {
+        throw new Error(`The plasma limit is above MaxInputGas ${settlement.MaxInputGas}.`)
+      }
       const decimals = await AccountService.getInstance().getTokenDecimals(token)
       if (decimals === null) throw new Error('The token does not exist.')
       const base = extractNumberDecimals(amount.trim(), decimals)
@@ -102,5 +115,5 @@ export function useContractManage(ctx: ManageContext) {
     return transferOwnership(ZERO_ADDRESS)
   }
 
-  return { isOwner, available, isSending, error, lastHash, deposit, buyStorage, storageFee, transferOwnership, renounceOwnership, ZNN: ZNN_ZTS.toString() }
+  return { isOwner, ownerUnchecked, available, isSending, error, lastHash, deposit, buyStorage, storageFee, transferOwnership, renounceOwnership, ZNN: ZNN_ZTS.toString() }
 }

@@ -1,4 +1,4 @@
 @import 'tailwindcss';
-@import 'nom-ui/style.css';
+@import 'nom-ui-vue/style.css';
 @import './zeno-theme.css';
-@source '../node_modules/nom-ui/src';
+@source '../node_modules/nom-ui-vue/src';

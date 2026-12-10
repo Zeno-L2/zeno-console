@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Alert, AlertDescription, AlertTitle } from 'nom-ui'
+import { Alert, AlertDescription, AlertTitle } from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
-import { DomainInconsistentError, GatewayVerificationError, UnknownDomainError } from 'zeno-client'
+import { DomainInconsistentError, UnknownDomainError } from 'zeno-client'
 import type { Head, TagName } from 'zeno-client'
+import { isFailedCheck } from '@/core/verification'
 import InconsistentBanner from './InconsistentBanner.vue'
 
 const props = defineProps<{
@@ -20,7 +21,7 @@ const props = defineProps<{
 
 const inconsistent = computed(() => props.cause instanceof DomainInconsistentError)
 const unknownDomain = computed(() => props.cause instanceof UnknownDomainError)
-const failedCheck = computed(() => props.cause instanceof GatewayVerificationError)
+const failedCheck = computed(() => isFailedCheck(props.cause))
 </script>
 
 <template>

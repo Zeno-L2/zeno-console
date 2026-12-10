@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { settlement } from 'znn-typescript-sdk'
-import { EmptyState, Skeleton, StatTile } from 'nom-ui'
+import { EmptyState, Skeleton, StatTile } from 'nom-ui-vue'
 import { DomainCard } from '@/components'
 import { useDomains, useMomentumTick, useNetwork } from '@/core'
 

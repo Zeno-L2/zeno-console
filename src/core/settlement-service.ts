@@ -1,10 +1,11 @@
 import { Address } from 'znn-typescript-sdk'
-import type { AccountBlock, Hash, SettlementApi } from 'znn-typescript-sdk'
+import type { Hash, SettlementApi } from 'znn-typescript-sdk'
 import type {
   SettlementAssetInfo,
   SettlementBatch,
   SettlementBatchList,
-  SettlementDeployRecordList,
+  SettlementChunkedInputRecord,
+  SettlementChunkedInputRecordList,
   SettlementDomainInfo,
   SettlementDomainInfoList,
   SettlementExecutorList,
@@ -16,6 +17,18 @@ import type {
 } from 'znn-typescript-sdk'
 import { DEFAULT_PAGE_SIZE } from '../config'
 import { ChainService } from './chain-service'
+
+/**
+ * The node's batch answer was refused: an id out of range, an unsafe
+ * field, or the record of another batch or domain.
+ */
+export class BatchRefusedError extends Error {}
+
+/**
+ * The u64 fields of a batch record that the node's RPC carries as JSON
+ * numbers.
+ */
+export const BATCH_U64_FIELDS = ['batchId', 'firstInputSeq', 'lastInputSeq', 'submittedAtHeight', 'finalizeAtHeight'] as const
 
 /**
  * Reads Settlement's L1 state through the node's `embedded.settlement` RPC.
@@ -45,8 +58,29 @@ export class SettlementService extends ChainService {
     return (await this.api()).getAllDomains(pageIndex, pageSize)
   }
 
-  async getBatch(domainId: number, batchId: number): Promise<SettlementBatch | null> {
-    return (await this.api()).getBatch(domainId, batchId)
+  /**
+   * The batch Settlement holds, or null. The node's RPC carries a u64
+   * as a JSON number, so an id above 2^53 - 1 cannot be asked for, and
+   * a reply is refused unless its u64 fields are safe integers and its
+   * batchId and domainId are the ones asked for.
+   */
+  async getBatch(domainId: number, batchId: bigint): Promise<SettlementBatch | null> {
+    if (batchId > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new BatchRefusedError("Settlement batch ids above 9007199254740991 cannot be read through the node's RPC")
+    }
+    const id = Number(batchId)
+    const batch = await (await this.api()).getBatch(domainId, id)
+    if (batch === null) return null
+    for (const field of BATCH_U64_FIELDS) {
+      if (!Number.isSafeInteger(batch[field])) {
+        throw new BatchRefusedError(`The node's record of batch ${id} carries a ${field} that is not a safe integer`)
+      }
+    }
+    if (batch.batchId !== id) throw new BatchRefusedError(`The node answered batch ${batch.batchId} for batch ${id}`)
+    if (batch.domainId !== domainId) {
+      throw new BatchRefusedError(`The node answered domain ${batch.domainId} for domain ${domainId}`)
+    }
+    return batch
   }
 
   /** Newest first. */
@@ -58,15 +92,24 @@ export class SettlementService extends ChainService {
     return (await this.api()).getBatches(domainId, pageIndex, pageSize)
   }
 
-  async getDeployRecords(
+  /** The caller's chunked-input record for `payloadHash`, or null. An expired record not yet swept has `isExpired` true. */
+  async getChunkedInputRecord(
     domainId: number,
-    deployer: string,
+    caller: string,
+    payloadHash: Hash
+  ): Promise<SettlementChunkedInputRecord | null> {
+    return (await this.api()).getChunkedInputRecord(domainId, Address.parse(caller), payloadHash)
+  }
+
+  async getChunkedInputRecords(
+    domainId: number,
+    caller: string,
     pageIndex = 0,
     pageSize = DEFAULT_PAGE_SIZE
-  ): Promise<SettlementDeployRecordList> {
-    return (await this.api()).getDeployRecordsByDeployer(
+  ): Promise<SettlementChunkedInputRecordList> {
+    return (await this.api()).getChunkedInputRecordsByCaller(
       domainId,
-      Address.parse(deployer),
+      Address.parse(caller),
       pageIndex,
       pageSize
     )
@@ -112,11 +155,5 @@ export class SettlementService extends ChainService {
   async getFrontierHeight(): Promise<number> {
     await this.ensureInitialized()
     return (await this.zenon.ledger.getFrontierMomentum()).height
-  }
-
-  /** The account block with this hash, or null when the node does not know it. */
-  async getAccountBlock(hash: Hash): Promise<AccountBlock | null> {
-    await this.ensureInitialized()
-    return this.zenon.ledger.getAccountBlockByHash(hash)
   }
 }

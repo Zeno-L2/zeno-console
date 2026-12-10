@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
-import { Alert, AlertDescription, Badge, Skeleton } from 'nom-ui'
+import { Alert, AlertDescription, Badge, Skeleton } from 'nom-ui-vue'
 import { useDomainHeads, useDomains } from '@/core'
 import DomainSelect from '@/components/DomainSelect.vue'
 import InconsistentBanner from '@/components/InconsistentBanner.vue'

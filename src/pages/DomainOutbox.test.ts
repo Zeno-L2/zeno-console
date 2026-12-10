@@ -57,9 +57,18 @@ describe('DomainOutbox', () => {
     const client = useFakeClient({ getOutbox: vi.fn(async () => pageOf(messages)) })
     const { wrapper } = await render('/domains/1/outbox?batch=3')
     const filter = client.getOutbox.mock.calls[0][0]
-    expect(filter).toMatchObject({ domainId: 1, fromBatch: 3, toBatch: 3 })
+    expect(filter).toMatchObject({ domainId: 1, fromBatch: 3n, toBatch: 3n })
     expect(wrapper.find('[data-slot="batch-filter"]').text()).toContain('Batch 3')
     expect(wrapper.find('[data-slot="tag-selector"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('sends a ?batch= of 2^64 - 1 exactly', async () => {
+    states()
+    const client = useFakeClient({ getOutbox: vi.fn(async () => pageOf(messages)) })
+    const { wrapper } = await render('/domains/1/outbox?batch=18446744073709551615')
+    const filter = client.getOutbox.mock.calls[0][0]
+    expect(filter).toMatchObject({ domainId: 1, fromBatch: 2n ** 64n - 1n, toBatch: 2n ** 64n - 1n })
     wrapper.unmount()
   })
 
@@ -91,12 +100,12 @@ describe('DomainOutbox', () => {
     wrapper.unmount()
   })
 
-  it('shows Pending for a message with verified: false', async () => {
+  it('shows a gateway badge for every message, whatever the gateway says is verified', async () => {
     states({ [withdrawal.outboxId]: 'pending' })
     useFakeClient({ getOutbox: vi.fn(async () => pageOf([{ ...withdrawal, verified: false }, messages[0]])) })
     const { wrapper } = await render()
     const states_ = wrapper.findAll('[data-slot="outbox-table"] [data-slot="verification-badge"]').map((b) => b.attributes('data-state'))
-    expect(states_).toEqual(['pending', 'verified'])
+    expect(states_).toEqual(['gateway', 'gateway'])
     expect(wrapper.find('[data-slot="outbox-table"]').text()).toContain('Waiting for the batch')
     wrapper.unmount()
   })
@@ -129,12 +138,12 @@ describe('DomainOutbox', () => {
     const { wrapper } = await render()
     await vi.waitFor(() => expect(useDomainHeads().heads.value[1]).toBeDefined())
     let before = getOutbox.mock.calls.length
-    advanceHead(9)
+    advanceHead(9n)
     await vi.waitFor(() => expect(getOutbox.mock.calls.length).toBe(before + 1))
     await button(wrapper, 'Older').trigger('click')
     await vi.waitFor(() => expect(wrapper.find('[data-slot="page-number"]').text()).toBe('Page 2'))
     before = getOutbox.mock.calls.length
-    advanceHead(10)
+    advanceHead(10n)
     await flushPromises()
     expect(getOutbox.mock.calls.length).toBe(before)
     wrapper.unmount()

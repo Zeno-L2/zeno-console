@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
-import { SETTLEMENT_ADDRESS, settlement } from 'znn-typescript-sdk'
+import { Hash, SETTLEMENT_ADDRESS, Zenon, settlement } from 'znn-typescript-sdk'
 import type { ContractFeatures, ContractInterface, TagName } from 'zeno-client'
 import {
   ADDRESS,
@@ -12,6 +12,8 @@ import {
   simulation,
   useSimulateGateway,
 } from './call-test-helpers'
+import { AccountService } from '../account-service'
+import { InterfaceResolver } from '../interface-resolver'
 import { useContractCall } from './useContractCall'
 import { useSettings } from './useSettings'
 
@@ -27,6 +29,14 @@ const make = (opts: { iface?: ContractInterface | null; features?: ContractFeatu
     features: ref(opts.features ?? features()),
     tag: ref(opts.tag ?? 'latest'),
   })
+
+const withReset: ContractInterface = {
+  ...iface,
+  methods: [...iface.methods, { name: 'reset', selector: selectorHex('reset'), payable: false, readonly: false, inputs: [], outputs: [] }],
+}
+
+const ZNN_STANDARD = 'zts1znnxxxxxxxxxxxxx9z4ulx'
+const QSR_STANDARD = 'zts1qsrxxxxxxxxxxxxxmrhc2l'
 
 const domainWord = (id: number) => id.toString(16).padStart(64, '0')
 
@@ -75,6 +85,39 @@ describe('useContractCall', () => {
       const c = make({ iface: null })
       c.rawPayload.value = '00'.repeat(settlement.MaxCallPayload + 1)
       expect(c.payload.value.problem).toMatch(/above MaxCallPayload/)
+    })
+
+    describe('a payload from an interface method taking bytes', () => {
+      const putMethod = {
+        name: 'put', selector: selectorHex('put'), payable: false, readonly: false,
+        inputs: [{ name: 'blob', type: 'bytes' }], outputs: [],
+      }
+      const withPut: ContractInterface = { ...iface, methods: [...iface.methods, putMethod] }
+      const callWith = (size: number) => {
+        const c = make({ iface: withPut })
+        c.selectMethod('put')
+        c.argTexts.value = ['00'.repeat(size)]
+        return c
+      }
+      /** The bytes of the call that carries no blob. */
+      const overhead = () => (callWith(0).payload.value.bytes as Uint8Array).length
+
+      it('refuses a payload one byte above MaxCallPayload, simulating and sending nothing', async () => {
+        const stub = await connectWallet()
+        const rig = useSimulateGateway()
+        const c = callWith(settlement.MaxCallPayload + 1 - overhead())
+        expect(c.payload.value.problem).toMatch(/above MaxCallPayload/)
+        await c.simulate()
+        await c.send()
+        expect(rig.requests.filter((r) => r.method === 'zeno_simulate')).toHaveLength(0)
+        expect(stub.calls.some((x) => x.method === 'sendAccountBlock')).toBe(false)
+      })
+
+      it('accepts a payload of exactly MaxCallPayload', () => {
+        const c = callWith(settlement.MaxCallPayload - overhead())
+        expect(c.payload.value.problem).toBeNull()
+        expect((c.payload.value.bytes as Uint8Array).length).toBe(settlement.MaxCallPayload)
+      })
     })
 
     it('checks the plasma limit', () => {
@@ -126,7 +169,7 @@ describe('useContractCall', () => {
         sender: 'z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f',
         targetContract: CONTRACT_ID,
         payload: selectorHex('get'),
-        plasmaLimit: 10000000,
+        plasmaLimit: '10000000',
       })
       expect(c.details.value?.returnValue).toEqual({ total: 9n })
       expect(c.details.value?.method).toBe('get')
@@ -156,18 +199,18 @@ describe('useContractCall', () => {
 
     it('falls back to latest when the gateway does not serve pending', async () => {
       const rig = useSimulateGateway()
-      rig.answers.latest = simulation({ gasUsed: 77 })
+      rig.answers.latest = simulation({ gasUsed: 77n })
       const c = make({ tag: 'pending' })
       c.selectMethod('get')
       await c.simulate()
       expect(rig.requests.map((r) => r.params[2])).toEqual(['pending', 'latest'])
       expect(c.simulatedAt.value).toBe('latest')
-      expect(c.simulation.value?.gasUsed).toBe(77)
+      expect(c.simulation.value?.gasUsed).toBe(77n)
     })
 
     it('reads at pending when the gateway serves it', async () => {
       const rig = useSimulateGateway()
-      rig.answers.pending = simulation({ gasUsed: 12 })
+      rig.answers.pending = simulation({ gasUsed: 12n })
       const c = make({ tag: 'pending' })
       c.selectMethod('get')
       await c.simulate()
@@ -176,7 +219,7 @@ describe('useContractCall', () => {
 
     it('suggests a plasma limit from the gas used, with a margin, and applies it', async () => {
       const rig = useSimulateGateway()
-      rig.answers.latest = simulation({ gasUsed: 4000 })
+      rig.answers.latest = simulation({ gasUsed: 4000n })
       const c = make()
       c.selectMethod('get')
       expect(c.suggestedPlasma.value).toBeNull()
@@ -298,6 +341,33 @@ describe('useContractCall', () => {
       expect(domain).toBe(2)
       expect(input.targetContract).toBe(CONTRACT_ID)
     })
+
+    it('simulates the payload, plasma limit and deposit of the click when the form changes while a read is pending', async () => {
+      const rig = useSimulateGateway()
+      let release: (decimals: number) => void = () => undefined
+      vi.spyOn(AccountService, 'getInstance').mockReturnValue(
+        Object.assign(Object.create(AccountService.prototype), {
+          getTokenDecimals: () => new Promise<number>((resolve) => (release = resolve)),
+        })
+      )
+      const c = make({ iface: withReset })
+      c.selectMethod('add')
+      c.argTexts.value = ['5']
+      c.plasmaLimit.value = '5000'
+      c.depositEnabled.value = true
+      c.depositAmount.value = '5'
+      const simulating = c.simulate()
+      c.selectMethod('get')
+      c.plasmaLimit.value = '7777'
+      c.depositAmount.value = '9'
+      release(8)
+      await simulating
+      const input = rig.requests[0].params[1] as { payload: string; plasmaLimit: string; deposit: { amount: string } }
+      expect(input.payload).toBe(selectorHex('add') + '0000000000000005')
+      expect(input.plasmaLimit).toBe('5000')
+      expect(input.deposit.amount).toBe('500000000')
+      expect(c.details.value?.method).toBe('add')
+    })
   })
 
   describe('send', () => {
@@ -328,6 +398,111 @@ describe('useContractCall', () => {
       expect(block.amount).toBe('150000000')
     })
 
+    it('signs no value when the method the form shows is not payable', async () => {
+      const stub = await connectWallet()
+      const c = make({ iface: withReset })
+      c.selectMethod('add')
+      c.argTexts.value = ['5']
+      c.depositEnabled.value = true
+      c.depositAmount.value = '5'
+      c.selectMethod('reset')
+      await c.send()
+      expect(c.error.value).toBeNull()
+      const block = stub.calls.find((x) => x.method === 'sendAccountBlock')?.args[0] as { amount: string }
+      expect(block.amount).toBe('0')
+    })
+
+    it('signs no value when the contract no longer takes payable calls', async () => {
+      const stub = await connectWallet()
+      const featuresRef = ref(features())
+      const c = useContractCall({
+        domainId: ref(1),
+        contractId: ref(CONTRACT_ID),
+        iface: ref(iface),
+        features: featuresRef,
+        tag: ref('latest'),
+      })
+      c.selectMethod('add')
+      c.argTexts.value = ['5']
+      c.depositEnabled.value = true
+      c.depositAmount.value = '5'
+      featuresRef.value = features({ payableCalls: false })
+      await c.send()
+      const block = stub.calls.find((x) => x.method === 'sendAccountBlock')?.args[0] as { amount: string }
+      expect(block.amount).toBe('0')
+    })
+
+    it('signs the deposit of a payable method when the deposit is on', async () => {
+      const stub = await connectWallet()
+      const c = make()
+      c.selectMethod('add')
+      c.argTexts.value = ['5']
+      c.depositEnabled.value = true
+      c.depositAmount.value = '5'
+      await c.send()
+      const block = stub.calls.find((x) => x.method === 'sendAccountBlock')?.args[0] as { amount: string }
+      expect(block.amount).toBe('500000000')
+    })
+
+    it('signs the method and deposit of the click when the form changes while a read is pending', async () => {
+      const stub = await connectWallet()
+      let release: (decimals: number) => void = () => undefined
+      vi.spyOn(AccountService, 'getInstance').mockReturnValue(
+        Object.assign(Object.create(AccountService.prototype), {
+          getTokenDecimals: () => new Promise<number>((resolve) => (release = resolve)),
+        })
+      )
+      const c = make({ iface: withReset })
+      c.selectMethod('add')
+      c.argTexts.value = ['5']
+      c.depositEnabled.value = true
+      c.depositAmount.value = '5'
+      const sending = c.send()
+      c.selectMethod('reset')
+      release(8)
+      await sending
+      const block = stub.calls.find((x) => x.method === 'sendAccountBlock')?.args[0] as { amount: string; data: string }
+      expect(Buffer.from(block.data, 'base64').toString('hex')).toContain(selectorHex('add'))
+      expect(block.amount).toBe('500000000')
+    })
+
+    it('signs the deposit amount, token, payload and plasma limit of the click when the form changes while a read is pending', async () => {
+      const stub = await connectWallet()
+      let release: (decimals: number) => void = () => undefined
+      vi.spyOn(AccountService, 'getInstance').mockReturnValue(
+        Object.assign(Object.create(AccountService.prototype), {
+          getTokenDecimals: () => new Promise<number>((resolve) => (release = resolve)),
+        })
+      )
+      const c = make()
+      c.selectMethod('add')
+      c.argTexts.value = ['5']
+      c.plasmaLimit.value = '5000'
+      c.depositEnabled.value = true
+      c.depositAmount.value = '5'
+      const sending = c.send()
+      c.depositAmount.value = '9'
+      c.depositToken.value = QSR_STANDARD
+      c.argTexts.value = ['6']
+      c.plasmaLimit.value = '7777'
+      release(8)
+      await sending
+      const block = stub.calls.find((x) => x.method === 'sendAccountBlock')?.args[0] as {
+        amount: string
+        data: string
+        tokenStandard: string
+      }
+      const expected = Zenon.getInstance().embedded.settlement.callL2(
+        1,
+        Hash.parse(CONTRACT_ID),
+        5000n,
+        Uint8Array.from(Buffer.from(selectorHex('add') + '0000000000000005', 'hex'))
+      )
+      expect(Buffer.from(block.data, 'base64').toString('hex')).toBe(Buffer.from(expected.data).toString('hex'))
+      expect(block.amount).toBe('500000000')
+      expect(block.tokenStandard).toBe(ZNN_STANDARD)
+    })
+
     it('sends even when the preview showed a revert', async () => {
       const rig = useSimulateGateway()
       rig.answers.latest = simulation({ status: 'REVERT', abortCode: 1, returnData: '000000000000002a' })
@@ -339,6 +514,42 @@ describe('useContractCall', () => {
       expect(c.details.value?.tone).toBe('destructive')
       await c.send()
       expect(stub.calls.some((x) => x.method === 'sendAccountBlock')).toBe(true)
+    })
+
+    it('reports a send another account signed, naming both accounts and the hash, and keeps no sent hash', async () => {
+      const stub = await connectWallet()
+      stub.results.sendAccountBlock = { hash: 'cd'.repeat(32), address: 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7' }
+      const c = make()
+      c.selectMethod('add')
+      c.argTexts.value = ['5']
+      c.depositEnabled.value = true
+      c.depositAmount.value = '5'
+      await c.send()
+      expect(c.error.value).toContain('z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7')
+      expect(c.error.value).toContain(ADDRESS)
+      expect(c.error.value).toContain('cd'.repeat(32))
+      expect(c.sentHash.value).toBeNull()
+    })
+
+    it('reports a send the node shows signed by another account, naming it, and keeps no sent hash', async () => {
+      await connectWallet()
+      const other = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7'
+      vi.spyOn(AccountService.prototype, 'getBlockByHash').mockResolvedValue({
+        hash: 'ab'.repeat(32),
+        height: 1,
+        address: other,
+        toAddress: SETTLEMENT_ADDRESS.toString(),
+        tokenStandard: ZNN_STANDARD,
+        amount: '0',
+        data: '',
+      })
+      const c = make()
+      c.selectMethod('add')
+      c.argTexts.value = ['5']
+      await c.send()
+      expect(c.error.value).toContain(other)
+      expect(c.error.value).toContain(ADDRESS)
+      expect(c.sentHash.value).toBeNull()
     })
 
     it('needs a connected wallet', async () => {
@@ -359,6 +570,123 @@ describe('useContractCall', () => {
       await c.send()
       expect(c.error.value).toBe('The request was rejected in the wallet.')
       expect(c.isSending.value).toBe(false)
+    })
+  })
+  describe('a call encoded at the finalized tag', () => {
+    const OTHER_CODE =
+      'The contract runs other code at the latest tag than the interface this call was encoded with, so the console does not send it. Switch the tag to Latest, or send once Finalized shows the same code.'
+    const NOT_CHECKED =
+      'The console could not check the code the contract runs at the latest tag, so it does not send a call encoded at Finalized. Try again, or switch the tag to Latest.'
+    const CODE = 'c0de'.repeat(16)
+    const sends = (stub: { calls: { method: string }[] }) => stub.calls.filter((x) => x.method === 'sendAccountBlock').length
+    const readAtLatest = () => vi.spyOn(InterfaceResolver.prototype, 'readCodeHash')
+
+    const addFive = (c: ReturnType<typeof make>) => {
+      c.selectMethod('add')
+      c.argTexts.value = ['5']
+    }
+
+    it('refuses the call while the latest tag runs other code', async () => {
+      const stub = await connectWallet()
+      readAtLatest().mockResolvedValue('dd'.repeat(32))
+      const c = make({ iface: { ...iface, code_hash: CODE }, tag: 'finalized' })
+      addFive(c)
+      await c.send()
+      expect(c.error.value).toBe(OTHER_CODE)
+      expect(sends(stub)).toBe(0)
+      expect(c.sentHash.value).toBeNull()
+    })
+
+    it('refuses the call when the code at the latest tag cannot be checked', async () => {
+      const stub = await connectWallet()
+      readAtLatest().mockResolvedValue(null)
+      const c = make({ iface: { ...iface, code_hash: CODE }, tag: 'finalized' })
+      addFive(c)
+      await c.send()
+      expect(c.error.value).toBe(NOT_CHECKED)
+      expect(sends(stub)).toBe(0)
+      expect(c.sentHash.value).toBeNull()
+    })
+
+    it('sends when the latest tag runs the same code, whatever the letter case of the hashes', async () => {
+      const stub = await connectWallet()
+      const read = readAtLatest().mockResolvedValue(CODE)
+      const c = make({ iface: { ...iface, code_hash: CODE.toUpperCase() }, tag: 'finalized' })
+      addFive(c)
+      await c.send()
+      expect(read).toHaveBeenCalledWith(1, CONTRACT_ID)
+      expect(c.error.value).toBeNull()
+      expect(sends(stub)).toBe(1)
+      expect(c.sentHash.value).toBe('ab'.repeat(32))
+    })
+
+    it.each(['latest', 'pending'] as const)('reads no code hash for a call at %s', async (tag) => {
+      const stub = await connectWallet()
+      const read = readAtLatest().mockResolvedValue('dd'.repeat(32))
+      const c = make({ tag })
+      addFive(c)
+      await c.send()
+      expect(read).not.toHaveBeenCalled()
+      expect(c.error.value).toBeNull()
+      expect(sends(stub)).toBe(1)
+    })
+
+    it('reads no code hash for a raw payload with no interface', async () => {
+      const stub = await connectWallet()
+      const read = readAtLatest().mockResolvedValue('dd'.repeat(32))
+      const c = make({ iface: null, tag: 'finalized' })
+      c.rawPayload.value = '0xdeadbeef'
+      await c.send()
+      expect(read).not.toHaveBeenCalled()
+      expect(c.error.value).toBeNull()
+      expect(sends(stub)).toBe(1)
+    })
+
+    it('shows the error of a code hash read that fails, and sends nothing', async () => {
+      const stub = await connectWallet()
+      readAtLatest().mockRejectedValue(new Error('gateway down'))
+      const c = make({ iface: { ...iface, code_hash: CODE }, tag: 'finalized' })
+      addFive(c)
+      await c.send()
+      expect(c.error.value).toBe('gateway down')
+      expect(sends(stub)).toBe(0)
+      expect(c.isSending.value).toBe(false)
+    })
+
+    it('compares with the interface of the click when the interface changes during the read', async () => {
+      const stub = await connectWallet()
+      let answer: (hash: string) => void = () => undefined
+      readAtLatest().mockReturnValue(new Promise<string>((resolve) => (answer = resolve)))
+      const ifaceRef = ref<ContractInterface | null>({ ...iface, code_hash: CODE })
+      const c = useContractCall({
+        domainId: ref(1),
+        contractId: ref(CONTRACT_ID),
+        iface: ifaceRef,
+        features: ref(features()),
+        tag: ref('finalized'),
+      })
+      addFive(c)
+      const sending = c.send()
+      ifaceRef.value = { ...iface, code_hash: 'dd'.repeat(32) }
+      answer('dd'.repeat(32))
+      await sending
+      expect(c.error.value).toBe(OTHER_CODE)
+      expect(sends(stub)).toBe(0)
+    })
+
+    it('refuses a payable call with a deposit before it reads the deposit token', async () => {
+      const stub = await connectWallet()
+      readAtLatest().mockResolvedValue('dd'.repeat(32))
+      const decimals = vi.spyOn(AccountService.prototype, 'getTokenDecimals').mockResolvedValue(8)
+      const c = make({ iface: { ...iface, code_hash: CODE }, features: features({ payableCalls: true }), tag: 'finalized' })
+      addFive(c)
+      expect(c.canDeposit.value).toBe(true)
+      c.depositEnabled.value = true
+      c.depositAmount.value = '1'
+      await c.send()
+      expect(c.error.value).toBe(OTHER_CODE)
+      expect(decimals).not.toHaveBeenCalled()
+      expect(sends(stub)).toBe(0)
     })
   })
 })

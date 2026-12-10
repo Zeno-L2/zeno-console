@@ -1,4 +1,5 @@
 import type { EventJson, SimulateResult, StateDiffJson } from 'zeno-client'
+import { isRunnerUrl } from './settings-check'
 
 export const ZENO_EXEC_RELEASES_URL = 'https://github.com/Zeno-L2/zeno-executor/releases'
 
@@ -15,6 +16,13 @@ export type RunnerCommand =
       deposit?: { asset: string; amount: string }
     }
 
+/**
+ * A runner event or outbox item: zeno-exec writes inputIndex as a JSON
+ * number.
+ */
+export type RunnerEvent = Omit<EventJson, 'inputIndex'> & { inputIndex: number }
+export type RunnerOutbox = Omit<SimulateResult['outbox'][number], 'inputIndex'> & { inputIndex: number }
+
 export interface RunnerReceipt {
   status: string
   gasUsed: number
@@ -22,8 +30,8 @@ export interface RunnerReceipt {
   contractId: string
   codeHash: string
   returnData: string
-  events: EventJson[]
-  outbox: SimulateResult['outbox']
+  events: RunnerEvent[]
+  outbox: RunnerOutbox[]
   stateDiff: StateDiffJson[]
   claimedDeposit: string
 }
@@ -41,6 +49,14 @@ export interface RunnerVersion {
 /** The runner did not answer: it is stopped, or the browser refused the origin. */
 export class RunnerUnreachableError extends Error {}
 
+/** zeno-exec answered 401: the token is missing or wrong. */
+export class RunnerTokenRefusedError extends Error {
+  constructor() {
+    super('zeno-exec refused the session token')
+    this.name = 'RunnerTokenRefusedError'
+  }
+}
+
 // The origins `zeno-exec serve` allows without --allow-origin.
 const DEFAULT_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/
 
@@ -52,7 +68,19 @@ export const RUNNER_TIMEOUT_MS = 30_000
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
 
-async function request(baseUrl: string, path: string, init?: RequestInit): Promise<unknown> {
+async function request(
+  baseUrl: string,
+  token: string,
+  path: string,
+  init?: RequestInit
+): Promise<unknown> {
+  if (!isRunnerUrl(baseUrl)) {
+    throw new Error(
+      'The local runner URL must be http on 127.0.0.1, localhost or [::1], where zeno-exec serve listens.'
+    )
+  }
+  const headers: Record<string, string> = { ...(init?.headers as Record<string, string>) }
+  if (token.trim() !== '') headers.Authorization = `Bearer ${token.trim()}`
   const url = `${trimSlashes(baseUrl)}${path}`
   const controller = new AbortController()
   let timedOut = false
@@ -63,11 +91,12 @@ async function request(baseUrl: string, path: string, init?: RequestInit): Promi
   try {
     let response: Response
     try {
-      response = await fetch(url, { ...init, signal: controller.signal })
+      response = await fetch(url, { ...init, headers, signal: controller.signal })
     } catch {
       if (timedOut) throw new Error(`zeno-exec did not answer within 30 s at ${baseUrl}`)
       throw new RunnerUnreachableError(`zeno-exec is not answering at ${baseUrl}`)
     }
+    if (response.status === 401) throw new RunnerTokenRefusedError()
     if (!response.ok) {
       throw new Error(`zeno-exec answered ${response.status}: ${(await response.text()).trim()}`)
     }
@@ -89,19 +118,29 @@ function checkResult(result: unknown): RunnerResult {
   if (result.ok) {
     const receipt = result.receipt
     const isString = (v: unknown) => typeof v === 'string'
+    const isIndex = (v: unknown) => Number.isSafeInteger(v)
     if (
       !isObject(receipt) ||
       typeof receipt.status !== 'string' ||
-      typeof receipt.gasUsed !== 'number' ||
+      !isIndex(receipt.gasUsed) ||
       typeof receipt.abortCode !== 'number' ||
       !isString(receipt.returnData) ||
       !Array.isArray(receipt.outbox) ||
       !Array.isArray(receipt.events) ||
       !receipt.events.every(
         (e) =>
-          isObject(e) && isString(e.data) && Array.isArray(e.topics) && e.topics.every(isString)
+          isObject(e) &&
+          isIndex(e.inputIndex) &&
+          isString(e.data) &&
+          Array.isArray(e.topics) &&
+          e.topics.every(isString)
       ) ||
-      (result.contractId !== undefined && typeof result.contractId !== 'string')
+      !receipt.outbox.every((o) => isObject(o) && isIndex(o.inputIndex)) ||
+      (result.contractId !== undefined && typeof result.contractId !== 'string') ||
+      !Array.isArray(receipt.stateDiff) ||
+      !isString(receipt.contractId) ||
+      !isString(receipt.codeHash) ||
+      !isString(receipt.claimedDeposit)
     ) {
       throw unreadableResult()
     }
@@ -117,9 +156,10 @@ function checkResult(result: unknown): RunnerResult {
 /** Runs `commands` in one fresh session and returns one result per command. */
 export async function runCommands(
   baseUrl: string,
+  token: string,
   commands: RunnerCommand[]
 ): Promise<RunnerResult[]> {
-  const body = await request(baseUrl, '/v1/run', {
+  const body = await request(baseUrl, token, '/v1/run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ commands }),
@@ -133,8 +173,8 @@ export async function runCommands(
   return results.map(checkResult)
 }
 
-export async function runnerVersion(baseUrl: string): Promise<RunnerVersion> {
-  const body = await request(baseUrl, '/v1/version')
+export async function runnerVersion(baseUrl: string, token: string): Promise<RunnerVersion> {
+  const body = await request(baseUrl, token, '/v1/version')
   if (
     !isObject(body) ||
     typeof body.version !== 'string' ||
@@ -178,26 +218,30 @@ function localPort(url?: string): string | null {
   }
 }
 
-/** Reads a runner receipt as the gateway's simulate result, so the call UI can describe it. */
+/**
+ * Reads a runner receipt as the gateway's simulate result, so the call
+ * UI can describe it. zeno-exec writes its u64 fields as JSON numbers;
+ * the gateway's form is a bigint.
+ */
 export function toSimulateResult(receipt: RunnerReceipt): SimulateResult {
   return {
     domainId: 0,
-    batchId: 0,
+    batchId: 0n,
     postStateRoot: '',
     verified: false,
     simulated: true,
-    inputIndex: 0,
-    momentumHeight: 0,
-    momentumTime: 0,
+    inputIndex: 0n,
+    momentumHeight: 0n,
+    momentumTime: 0n,
     momentumHash: '',
     status: receipt.status,
-    gasUsed: receipt.gasUsed,
+    gasUsed: BigInt(receipt.gasUsed),
     abortCode: receipt.abortCode,
     contractId: receipt.contractId,
     codeHash: receipt.codeHash,
     returnData: receipt.returnData,
-    events: receipt.events,
-    outbox: receipt.outbox,
+    events: receipt.events.map((e) => ({ ...e, inputIndex: BigInt(e.inputIndex) })),
+    outbox: receipt.outbox.map((o) => ({ ...o, inputIndex: BigInt(o.inputIndex) })),
     stateDiff: receipt.stateDiff,
   }
 }

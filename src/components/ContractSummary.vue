@@ -1,18 +1,21 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Address, Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, DescriptionItem, Progress } from 'nom-ui'
-import type { ContractView, ReadResult, TagName, Verified } from 'zeno-client'
+import { Address, Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, DescriptionItem, Progress } from 'nom-ui-vue'
+import type { ContractView, ReadAnswer, TagName } from 'zeno-client'
+import type { Checked } from '../core/verification'
 
 const props = defineProps<{
-  view: Verified<ReadResult<ContractView>>
+  view: Checked<ReadAnswer<ContractView>>
   /** The tag the gateway answered at. */
   answeredTag: TagName
 }>()
 
+const result = computed(() => props.view.result)
+
 const quotaPercent = computed(() => {
-  const q = props.view.result.quota
-  if (!q || q.purchased === 0) return 0
-  return Math.min(100, (q.used / q.purchased) * 100)
+  const q = result.value?.quota
+  if (!q || q.purchased === 0n) return 0
+  return Math.min(100, Number((q.used * 10_000n) / q.purchased) / 100)
 })
 </script>
 
@@ -25,28 +28,28 @@ const quotaPercent = computed(() => {
         {{ answeredTag }}.
       </CardDescription>
     </CardHeader>
-    <CardContent class="grid gap-6 sm:grid-cols-2">
+    <CardContent v-if="result" class="grid gap-6 sm:grid-cols-2">
       <DescriptionItem label="CodeHash">
-        <span class="font-mono text-xs break-all">{{ view.result.codeHash }}</span>
+        <span class="font-mono text-xs break-all">{{ result.codeHash }}</span>
       </DescriptionItem>
       <DescriptionItem label="code_hash">
-        <span class="font-mono text-xs break-all">{{ view.result.sourceCodeHash }}</span>
+        <span class="font-mono text-xs break-all">{{ result.sourceCodeHash }}</span>
       </DescriptionItem>
       <DescriptionItem label="Upgrade policy">
-        <Badge variant="secondary">{{ view.result.upgradePolicy }}</Badge>
+        <Badge variant="secondary">{{ result.upgradePolicy }}</Badge>
       </DescriptionItem>
       <DescriptionItem label="Owner">
-        <Address v-if="view.result.owner" :address="view.result.owner" />
+        <Address v-if="result.owner" :address="result.owner" />
         <span v-else class="text-muted-foreground">None</span>
       </DescriptionItem>
-      <DescriptionItem v-if="view.result.nativeAddress" label="Native address">
-        <Address :address="view.result.nativeAddress" />
+      <DescriptionItem v-if="result.nativeAddress" label="Native address">
+        <Address :address="result.nativeAddress" />
       </DescriptionItem>
-      <DescriptionItem v-if="view.result.quota" label="Storage quota">
+      <DescriptionItem v-if="result.quota" label="Storage quota">
         <div class="space-y-2">
           <Progress :model-value="quotaPercent" />
           <p class="font-mono text-xs tabular-nums">
-            {{ view.result.quota.used }} / {{ view.result.quota.purchased }} bytes
+            {{ result.quota.used }} / {{ result.quota.purchased }} bytes
           </p>
         </div>
       </DescriptionItem>

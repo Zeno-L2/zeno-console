@@ -13,10 +13,11 @@ import {
   ItemDescription,
   ItemTitle,
   useToast,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { CheckIcon, TrashIcon } from '@lucide/vue'
 import { useNetwork, useStorage } from '../core'
 import { DEFAULT_NODES, STORAGE_KEY_CUSTOM_NODES } from '../config'
+import { isNodeUrl } from '../core/settings-check'
 
 export interface NetworkSelectorProps {
   currentNode: string
@@ -73,10 +74,8 @@ watch(
 
 async function loadCustomNodes() {
   try {
-    const stored = await storage.get<string[]>(STORAGE_KEY_CUSTOM_NODES)
-    if (stored) {
-      customNodes.value = stored
-    }
+    const stored = await storage.get<unknown>(STORAGE_KEY_CUSTOM_NODES)
+    customNodes.value = Array.isArray(stored) ? stored.filter(isNodeUrl) : []
   } catch (e) {
     console.error('Failed to load custom nodes:', e)
     customNodes.value = []
@@ -136,10 +135,7 @@ async function handleSelect(nodeUrl: string) {
 }
 
 async function handleCustomNodeSubmit() {
-  if (
-    customNode.value &&
-    (customNode.value.startsWith('wss://') || customNode.value.startsWith('ws://'))
-  ) {
+  if (isNodeUrl(customNode.value)) {
     if (!customNodes.value.includes(customNode.value) && !defaultNodes.includes(customNode.value)) {
       customNodes.value.push(customNode.value)
       await saveCustomNodes()

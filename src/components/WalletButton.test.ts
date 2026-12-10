@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { TooltipProvider } from 'nom-ui'
+import { TooltipProvider } from 'nom-ui-vue'
 import { h } from 'vue'
 import { StubProvider } from '@/core/stub-provider'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'

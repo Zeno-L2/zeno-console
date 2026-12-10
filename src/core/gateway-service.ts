@@ -1,14 +1,68 @@
-import { GatewayClient, TagUnavailableError } from 'zeno-client'
-import type { Head, Tag } from 'zeno-client'
+import { GatewayClient, TagUnavailableError, nodeSendSource, nodeSettlementSource } from 'zeno-client'
+import type { Head, SendSource, SettlementSource, Tag } from 'zeno-client'
 import { DEFAULT_GATEWAY_URL } from '../config'
-import { SettlementService } from './settlement-service'
 import { ZenonService } from './zenon-service'
 import { MissingSendError, NodeReadError } from './tx-tracker-service'
+
+/** The reads the client makes of the console's node. */
+export interface NodeSources {
+  settlement: SettlementSource
+  sends: SendSource
+}
+
+/**
+ * Settlement and send reads over the console's node, each after
+ * ensureInitialized.
+ */
+export function nodeSources(): NodeSources {
+  const zenon = ZenonService.getInstance()
+  const { ledger } = zenon.getZenon()
+  const { height, batch, nextBatchId, runtimeKind, processedOutbox } = nodeSettlementSource(ledger)
+  const sends = nodeSendSource(ledger)
+  const ready = () => zenon.ensureInitialized()
+  return {
+    settlement: {
+      height: async () => {
+        await ready()
+        return height()
+      },
+      batch: async (domainId, batchId, atHeight) => {
+        await ready()
+        return batch(domainId, batchId, atHeight)
+      },
+      nextBatchId: async (domainId, atHeight) => {
+        await ready()
+        return nextBatchId(domainId, atHeight)
+      },
+      runtimeKind: async (domainId, atHeight) => {
+        await ready()
+        return runtimeKind(domainId, atHeight)
+      },
+      processedOutbox: async (outboxId, atHeight) => {
+        await ready()
+        return processedOutbox(outboxId, atHeight)
+      },
+    },
+    sends: async (hash) => {
+      await ready()
+      return sends(hash)
+    },
+  }
+}
+
+/** Runs `read`; any rejection becomes a NodeReadError. */
+async function fromNode<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read()
+  } catch (error) {
+    throw new NodeReadError(error)
+  }
+}
 
 /**
  * The shared connection to the gateway. Every L2 read goes through the
  * client it holds, which checks proofs against the roots Settlement
- * records. The client reads send blocks and batches from the node,
+ * records. The client reads Settlement and send blocks from the node,
  * connects on first use, and connects again when the URL changes, the
  * node changes, or a WebSocket connection fails.
  */
@@ -20,7 +74,7 @@ export class GatewayService {
   private clientNode: string | null = null
 
   constructor(
-    private readonly settlement: Pick<SettlementService, 'getBatch' | 'getAccountBlock'> = SettlementService.getInstance(),
+    private readonly sources: () => NodeSources = nodeSources,
     private readonly nodeUrl: () => string = () => ZenonService.getInstance().getNodeUrl()
   ) {}
 
@@ -49,23 +103,20 @@ export class GatewayService {
     if (this.pending && this.clientNode !== node) this.close()
     if (!this.pending) {
       this.clientNode = node
+      const { settlement, sends } = this.sources()
+      const { height, batch, nextBatchId, runtimeKind, processedOutbox } = settlement
       const connecting = GatewayClient.connect(this.url, {
-        batches: async (domainId, batchId) => {
-          try {
-            return await this.settlement.getBatch(domainId, batchId)
-          } catch (error) {
-            throw new NodeReadError(error)
-          }
+        settlement: {
+          height: () => fromNode(() => height()),
+          batch: (domainId, batchId, atHeight) => fromNode(() => batch(domainId, batchId, atHeight)),
+          nextBatchId: (domainId, atHeight) => fromNode(() => nextBatchId(domainId, atHeight)),
+          runtimeKind: (domainId, atHeight) => fromNode(() => runtimeKind(domainId, atHeight)),
+          processedOutbox: (outboxId, atHeight) => fromNode(() => processedOutbox(outboxId, atHeight)),
         },
-        // The same node as `batches`. A missing send throws a typed error, so the
-        // receipt check waits for a lagging node instead of failing the read.
+        // A missing send throws a typed error, so the receipt check
+        // waits for a lagging node instead of failing the read.
         sends: async (hash) => {
-          let block
-          try {
-            block = await this.settlement.getAccountBlock(hash)
-          } catch (error) {
-            throw new NodeReadError(error)
-          }
+          const block = await fromNode(() => sends(hash))
           if (!block) throw new MissingSendError()
           return block
         },
@@ -89,8 +140,9 @@ export class GatewayService {
     closing?.then((client) => client.close()).catch(() => undefined)
   }
 
+  /** The gateway's head, unverified. */
   async getHead(domainId: number): Promise<Head> {
-    return (await this.client()).getHead(domainId)
+    return (await (await this.client()).getHead(domainId)).unverified
   }
 
   /**

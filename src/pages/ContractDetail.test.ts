@@ -2,14 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { toast } from 'vue-sonner'
-import { GatewayClient, parseInterface } from 'zeno-client'
+import { GatewayClient, GatewayError, GatewayVerificationError, StaleAnswerError, parseInterface } from 'zeno-client'
 import { DEFAULT_PAGE_SIZE } from '@/config'
-import { ContractRegistryService, useSettings } from '@/core'
+import { ContractRegistryService, STALE_NOTE, useSettings } from '@/core'
+import { knownInterfaces } from '@/core/interface-resolver'
 import { useDomainHeads } from '@/core'
-import { altered, call, calls, emptyPage, result } from '../../test/replay-client'
+import { altered, call, calls, decoded, emptyPage, entryOf, result, settlementOf } from '../../test/replay-client'
 import { mountAt, useFakeClient, useRecordedGateway } from '../../test/helpers'
 import { advanceHead, button, pageOf } from '../../test/lists'
-import { connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
+import { ADDRESS, connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
 import ContractDetail from './ContractDetail.vue'
 
 const routes = [{ path: '/contracts/:domainId(\\d+)/:contractId', component: ContractDetail }]
@@ -20,6 +21,11 @@ const ABSENT_ID = (
 )[2].contractId
 const SOURCE_HASH = (result('read contract') as { result: { sourceCodeHash: string } }).result
   .sourceCodeHash
+/** A root-checked read answer: fields beside a passing check. */
+const checked = (answer: object) => ({
+  ...decoded<object>(answer),
+  check: { proofs: 1, rootChecked: true, pathsChecked: true },
+})
 const SENDER = 'z16yqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqvrvjf7'
 
 const ifaceOf = (codeHash: string) => ({
@@ -109,14 +115,64 @@ describe('ContractDetail', () => {
       wrapper.unmount()
     })
 
-    it('shows Pending for a result the gateway did not verify', async () => {
+    it('shows Pending, with the summary, for a pending read of a batch Settlement does not hold (Settlement built from the gateway answer)', async () => {
+      const read = call('read contract')
+      const atPending = { ...read, params: [...read.params, 'pending'] }
+      const settlement = settlementOf({ 0: entryOf(result('getBatch by id')) }, { nextBatchId: 3 })
+      useRecordedGateway([atPending], settlement)
+      const { wrapper } = await render()
+      await wrapper.find('[aria-label="Pending"]').trigger('click')
+      await vi.waitFor(() => expect(state(wrapper)).toBe('pending'))
+      expect(wrapper.text()).toContain('IMMUTABLE')
+      expect(wrapper.find('[data-slot="tag-fallback"]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('shows Inconsistent when the gateway sends no proofs', async () => {
       useRecordedGateway([
         altered('read contract', (r) => {
-          r.verified = false
+          r.proofs = []
         }),
       ])
       const { wrapper } = await render()
+      expect(state(wrapper)).toBe('inconsistent')
+      expect(wrapper.text()).toContain('A check failed')
+      wrapper.unmount()
+    })
+
+    it('shows a stale answer as Pending with a Read again button, not as a failed check (Settlement built from the gateway answer)', async () => {
+      const read = call('read contract')
+      const atFinalized = { ...read, params: [...read.params, 'finalized'] }
+      const requests = useRecordedGateway([atFinalized])
+      const { wrapper } = await render()
+      expect(state(wrapper)).toBe('verified')
+      await wrapper.find('[aria-label="Finalized"]').trigger('click')
+      await vi.waitFor(() => expect(wrapper.find('[data-slot="stale-answer"]').exists()).toBe(true))
       expect(state(wrapper)).toBe('pending')
+      expect(wrapper.text()).not.toContain('A check failed')
+      const alert = wrapper.find('[data-slot="stale-answer"]')
+      expect(alert.text()).toContain(STALE_NOTE)
+      const reads = requests.filter((r) => r.method === 'zeno_read').length
+      await alert.find('button').trigger('click')
+      await vi.waitFor(() => expect(requests.filter((r) => r.method === 'zeno_read').length).toBeGreaterThan(reads))
+      wrapper.unmount()
+    })
+
+    it('shows Pending and the stale note when the first read is already stale, with no view to show', async () => {
+      useFakeClient({
+        contracts: vi.fn(async () => ({
+          features: {},
+          interfaceEncodings: [],
+          contract: async () => {
+            throw new StaleAnswerError('zeno_read', 'Settlement has not finalized batch 3')
+          },
+        })),
+      })
+      const { wrapper } = await mountAt(`/contracts/1/${CONTRACT_ID}`, routes)
+      await vi.waitFor(() => expect(wrapper.find('[data-slot="stale-answer"]').exists()).toBe(true))
+      expect(state(wrapper)).toBe('pending')
+      expect(wrapper.text()).not.toContain('A check failed')
+      expect(wrapper.find('[data-slot="contract-error"]').exists()).toBe(false)
       wrapper.unmount()
     })
 
@@ -139,7 +195,7 @@ describe('ContractDetail', () => {
       useRecordedGateway([
         altered('getHead', (r) => {
           r.status = 'INCONSISTENT'
-          r.inconsistentAt = 2
+          r.inconsistentAt = '2'
         }),
       ])
       const { wrapper } = await render()
@@ -200,6 +256,8 @@ describe('ContractDetail', () => {
       useRecordedGateway([
         {
           ...read,
+          // The client names the batch it resolved latest to.
+          params: [...read.params, '3'],
           response: { error: { code: -32003, message: 'domain 1 is inconsistent at batch 2' } },
         },
       ])
@@ -252,14 +310,14 @@ describe('ContractDetail', () => {
       useRegistry(ifaceOf(SOURCE_HASH))
       const storage = vi.fn(async () => ({
         result: { present: true, value: '0000000000000010' },
-        verified: true,
-        batchId: 3,
+        batchId: 3n,
+        check: { proofs: 1, rootChecked: true, pathsChecked: true },
       }))
       useFakeClient({
         contracts: vi.fn(async () => ({
           features: {},
           interfaceEncodings: [],
-          contract: async () => result('read contract'),
+          contract: async () => checked(result('read contract')),
           storage,
         })),
       })
@@ -281,14 +339,14 @@ describe('ContractDetail', () => {
       useRegistry(mapIfaceOf(SOURCE_HASH))
       const storage = vi.fn(async () => ({
         result: { present: true, value: (250).toString(16).padStart(64, '0') },
-        verified: true,
-        batchId: 3,
+        batchId: 3n,
+        check: { proofs: 1, rootChecked: true, pathsChecked: true },
       }))
       useFakeClient({
         contracts: vi.fn(async () => ({
           features: {},
           interfaceEncodings: [],
-          contract: async () => result('read contract'),
+          contract: async () => checked(result('read contract')),
           storage,
         })),
       })
@@ -300,7 +358,7 @@ describe('ContractDetail', () => {
       await button(card() as never, 'Read').trigger('click')
       await vi.waitFor(() => expect(card().find('[data-slot="storage-value"]').exists()).toBe(true))
       expect(storage).toHaveBeenCalledTimes(1)
-      advanceHead(99)
+      advanceHead(99n)
       await vi.waitFor(() => expect(storage).toHaveBeenCalledTimes(2))
       await flushPromises()
       expect((card().find('input').element as HTMLInputElement).value).toBe('3')
@@ -335,7 +393,7 @@ describe('ContractDetail', () => {
         contracts: vi.fn(async () => ({
           features: {},
           interfaceEncodings: [],
-          contract: async () => result('read contract'),
+          contract: async () => checked(result('read contract')),
         })),
         getEvents,
       })
@@ -343,12 +401,12 @@ describe('ContractDetail', () => {
       await vi.waitFor(() => expect(getEvents).toHaveBeenCalledTimes(1))
       await vi.waitFor(() => expect(useDomainHeads().heads.value[1]).toBeDefined())
       await flushPromises()
-      advanceHead(99)
+      advanceHead(99n)
       await vi.waitFor(() => expect(getEvents).toHaveBeenCalledTimes(2))
       await button(wrapper, 'Older').trigger('click')
       await vi.waitFor(() => expect(getEvents).toHaveBeenCalledTimes(3))
       await flushPromises()
-      advanceHead(100)
+      advanceHead(100n)
       await flushPromises()
       expect(getEvents).toHaveBeenCalledTimes(3)
       wrapper.unmount()
@@ -426,6 +484,150 @@ describe('ContractDetail', () => {
       wrapper.unmount()
     })
 
+    describe('a saved interface against the checked code', () => {
+      const viewWith = (rootChecked: boolean) => ({
+        result: {
+          codeHash: '22'.repeat(32), sourceCodeHash: '33'.repeat(32), upgradePolicy: 'IMMUTABLE', owner: null,
+          ownerCaller: '44'.repeat(32), quota: { purchased: 0n, used: 0n }, nativeAddress: null,
+        },
+        check: { proofs: 3, rootChecked, pathsChecked: true },
+      })
+      const show = async (rootChecked: boolean) => {
+        useRegistry(ifaceOf(SOURCE_HASH))
+        useFakeClient({
+          contracts: vi.fn(async () => ({ features: {}, interfaceEncodings: [], contract: async () => viewWith(rootChecked) })),
+        })
+        const { wrapper } = await mountAt(`/contracts/1/${CONTRACT_ID}`, routes)
+        await vi.waitFor(() => expect(wrapper.find('[data-slot="verification-badge"]').exists()).toBe(true))
+        await flushPromises()
+        return wrapper
+      }
+
+      it('says a saved interface belongs to another module once the code is checked', async () => {
+        const w = await show(true)
+        expect(w.text()).toContain(
+          `The saved interface belongs to another module (${SOURCE_HASH.slice(0, 10)}…), not the one this contract runs now. Add the interface file of the current module.`
+        )
+        w.unmount()
+      })
+
+      it('says a saved interface applies once the code is checked while the view is unchecked', async () => {
+        const w = await show(false)
+        expect(w.text()).toContain("The saved interface applies once the console has checked this contract's code against Settlement.")
+        w.unmount()
+      })
+    })
+
+    describe('the Manage tab owner gate', () => {
+      const features = { upgrade: true, ownershipTransfer: true, storageQuota: true, payableCalls: true, deposits: true, nativeAddresses: false }
+      const owned = {
+        result: {
+          codeHash: '22'.repeat(32), sourceCodeHash: '33'.repeat(32), upgradePolicy: 'OWNER_UPGRADEABLE', owner: ADDRESS,
+          ownerCaller: '44'.repeat(32), quota: { purchased: 0n, used: 0n }, nativeAddress: null,
+        },
+      }
+      const answerWith = (rootChecked: boolean) => ({ ...owned, check: { proofs: 3, rootChecked, pathsChecked: true } })
+      const serveReads = (reads: (() => unknown)[]) => {
+        let n = 0
+        useFakeClient({
+          contracts: vi.fn(async () => ({
+            features,
+            interfaceEncodings: [],
+            contract: async () => reads[Math.min(n++, reads.length - 1)](),
+          })),
+        })
+      }
+      const manageAt = async () => {
+        await connectWallet()
+        const { wrapper } = await mountAt(`/contracts/1/${CONTRACT_ID}#manage`, routes)
+        await vi.waitFor(() => expect(wrapper.find('[data-slot="manage-tab"]').exists()).toBe(true))
+        await flushPromises()
+        return wrapper
+      }
+
+      afterEach(async () => {
+        await disconnectWallet()
+      })
+
+      it('hides Ownership and Upgrade and says why while the contract batch is not checked', async () => {
+        serveReads([() => answerWith(false)])
+        const w = await manageAt()
+        expect(w.find('[data-slot="owner-unchecked"]').exists()).toBe(true)
+        expect(w.find('[data-slot="manage-ownership"]').exists()).toBe(false)
+        w.unmount()
+      })
+
+      it('offers Ownership for a checked view', async () => {
+        serveReads([() => answerWith(true)])
+        const w = await manageAt()
+        expect(w.find('[data-slot="manage-ownership"]').exists()).toBe(true)
+        expect(w.find('[data-slot="owner-unchecked"]').exists()).toBe(false)
+        w.unmount()
+      })
+
+      it('hides Ownership while the shown view is stale', async () => {
+        serveReads([() => answerWith(true), () => { throw new StaleAnswerError('zeno_read', 'Settlement has not finalized batch 3') }])
+        const w = await manageAt()
+        expect(w.find('[data-slot="manage-ownership"]').exists()).toBe(true)
+        await w.find('[aria-label="Finalized"]').trigger('click')
+        await vi.waitFor(() => expect(w.find('[data-slot="manage-ownership"]').exists()).toBe(false))
+        w.unmount()
+      })
+
+      it('hides Ownership while another contract is read after a route change', async () => {
+        let release: (answer: unknown) => void = () => undefined
+        serveReads([() => answerWith(true), () => new Promise((resolve) => (release = resolve))])
+        await connectWallet()
+        const { wrapper: w, router } = await mountAt(`/contracts/1/${CONTRACT_ID}#manage`, routes)
+        await vi.waitFor(() => expect(w.find('[data-slot="manage-ownership"]').exists()).toBe(true))
+        await router.push(`/contracts/1/${'cd'.repeat(32)}#manage`)
+        await flushPromises()
+        expect(w.find('[data-slot="manage-ownership"]').exists()).toBe(false)
+        release(answerWith(false))
+        await vi.waitFor(() => expect(w.find('[data-slot="owner-unchecked"]').exists()).toBe(true))
+        expect(w.find('[data-slot="manage-ownership"]').exists()).toBe(false)
+        w.unmount()
+      })
+
+      it('hides Ownership after a reload fails its check, though the earlier view is still held', async () => {
+        serveReads([() => answerWith(true), () => { throw new GatewayVerificationError('zeno_read', 'root') }])
+        const w = await manageAt()
+        expect(w.find('[data-slot="manage-ownership"]').exists()).toBe(true)
+        await w.find('[aria-label="Finalized"]').trigger('click')
+        await vi.waitFor(() => expect(w.find('[data-slot="manage-ownership"]').exists()).toBe(false))
+        w.unmount()
+      })
+    })
+
+    it('offers no method of the finalized interface after the tag moves to Latest and that read answers an error', async () => {
+      const counter = knownInterfaces().find((i) => i.methods.some((m) => m.name === 'increment') && i.methods.length === 1)!
+      const view = {
+        result: {
+          codeHash: '22'.repeat(32), sourceCodeHash: counter.code_hash, upgradePolicy: 'OWNER_UPGRADEABLE', owner: null,
+          ownerCaller: '44'.repeat(32), quota: { purchased: 0n, used: 0n }, nativeAddress: null,
+        },
+        check: { proofs: 3, rootChecked: true, pathsChecked: true },
+      }
+      const reads: (() => unknown)[] = [() => view, () => view, () => { throw new GatewayError('internal error', -32603, 'zeno_read') }]
+      let n = 0
+      useFakeClient({
+        contracts: vi.fn(async () => ({ features: {}, interfaceEncodings: [], contract: async () => reads[Math.min(n++, reads.length - 1)]() })),
+      })
+      const { wrapper } = await mountAt(`/contracts/1/${CONTRACT_ID}#call`, routes)
+      const callTab = () => wrapper.find('[data-slot="call-tab"]')
+      await vi.waitFor(() => expect(callTab().exists()).toBe(true))
+      await wrapper.find('[aria-label="Finalized"]').trigger('click')
+      await vi.waitFor(() => expect(n).toBe(2))
+      await vi.waitFor(() => expect(callTab().text()).toContain('Pick a method and enter its arguments.'))
+      await wrapper.find('[aria-label="Latest"]').trigger('click')
+      await vi.waitFor(() => expect(n).toBe(3))
+      await flushPromises()
+      expect(callTab().find('#raw-payload').exists()).toBe(true)
+      expect(callTab().find('[role="combobox"]').exists()).toBe(false)
+      expect(callTab().text()).not.toContain('Pick a method')
+      wrapper.unmount()
+    })
+
     it('opens Overview and shows the failed check for #call when the read fails', async () => {
       useRecordedGateway([
         altered('read contract', (r) => {
@@ -456,7 +658,13 @@ describe('ContractDetail', () => {
     const onDomain = (domainId: number) =>
       calls
         .filter((c) => c.params[0] === 1)
-        .map((c) => ({ ...c, params: [domainId, ...c.params.slice(1)] }))
+        .map((c) => {
+          const response = structuredClone(c.response) as { result?: { domainId?: number } }
+          if (response.result && typeof response.result === 'object' && 'domainId' in response.result) {
+            response.result.domainId = domainId
+          }
+          return { ...c, params: [domainId, ...c.params.slice(1)], response }
+        })
 
     it('opens Call for #call without a wallet', async () => {
       useRecordedGateway()

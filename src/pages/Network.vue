@@ -16,7 +16,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { PauseBanner, TimeChallengeTable } from '@/components'
 import { domainClassLabel, domainStatusLabel, finalityModelLabel, useNetwork, useSettlement } from '@/core'
 import { useCustody, useDomains, useMomentumTick } from '@/core'
@@ -46,7 +46,7 @@ useMomentumTick(refresh)
 <template>
   <div class="space-y-6">
     <h2 class="text-2xl font-semibold tracking-tight">Network</h2>
-    <PauseBanner :pause="settlement.pause.value" />
+    <PauseBanner :pause="settlement.pause.value" :frontier-height="settlement.frontierHeight.value" />
 
     <p v-if="settlement.error.value" role="alert" class="text-sm text-destructive">{{ settlement.error.value }}</p>
 
@@ -56,7 +56,13 @@ useMomentumTick(refresh)
       </CardHeader>
       <CardContent>
         <Skeleton v-if="!settlement.pause.value" class="h-24 w-full" />
-        <PauseTable v-else :pause="settlement.pause.value" :domain-ids="domainIds" />
+        <PauseTable
+          v-else
+          :pause="settlement.pause.value"
+          :domain-ids="domainIds"
+          :frontier-height="settlement.frontierHeight.value"
+          :cooldown="network.rules.value?.pauseCooldown ?? null"
+        />
       </CardContent>
     </Card>
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Badge, Tooltip, TooltipContent, TooltipTrigger } from 'nom-ui'
-import { CircleCheckIcon, CircleDashedIcon, TriangleAlertIcon } from '@lucide/vue'
+import { Badge, Tooltip, TooltipContent, TooltipTrigger } from 'nom-ui-vue'
+import { CircleCheckIcon, CircleDashedIcon, ServerIcon, TriangleAlertIcon } from '@lucide/vue'
 import { verificationNote, verificationState } from '../core/verification'
 import type { VerificationInput } from '../core/verification'
 
@@ -13,17 +13,21 @@ const note = computed(() => verificationNote(props))
 const LABELS = {
   verified: 'Verified',
   pending: 'Pending',
+  gateway: 'Gateway',
   inconsistent: 'Inconsistent',
 } as const
 
 const DESCRIPTIONS = {
-  verified: 'Accepted on Settlement, with every proof checked against its batch root.',
-  pending: 'Built by the executor and not yet accepted on L1.',
+  verified:
+    'Your console checked this value against the root that Settlement, read from your node, records for its batch.',
+  pending:
+    'Not checked yet. The console has not confirmed this answer against Settlement at the height it read.',
+  gateway: 'Reported by the gateway with no proof. The console has not checked it.',
   inconsistent: 'The domain is inconsistent or a check failed. Treat this value as untrusted.',
 } as const
 
 const variant = computed(
-  () => ({ verified: 'success', pending: 'pending', inconsistent: 'destructive' }) as const
+  () => ({ verified: 'success', pending: 'pending', gateway: 'secondary', inconsistent: 'destructive' }) as const
 )
 </script>
 
@@ -34,6 +38,7 @@ const variant = computed(
         <Badge :variant="variant[state]">
           <CircleCheckIcon v-if="state === 'verified'" />
           <CircleDashedIcon v-else-if="state === 'pending'" />
+          <ServerIcon v-else-if="state === 'gateway'" />
           <TriangleAlertIcon v-else />
           {{ LABELS[state] }}
         </Badge>

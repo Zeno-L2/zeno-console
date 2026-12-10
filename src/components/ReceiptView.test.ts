@@ -3,7 +3,7 @@ import { mount } from '@vue/test-utils'
 import { h } from 'vue'
 import { selectorOf, sha3 } from 'zeno-client'
 import type { ContractInterface, ReceiptResult } from 'zeno-client'
-import { TooltipProvider } from 'nom-ui'
+import { TooltipProvider } from 'nom-ui-vue'
 import { result } from '../../test/replay-client'
 import type { ReceiptCheck } from '../core/tx-tracker-service'
 import ReceiptView from './ReceiptView.vue'
@@ -37,7 +37,7 @@ const source = '00'.repeat(32)
 const withdrawal = {
   outboxId: '11'.repeat(32),
   sourceContract: source,
-  inputIndex: 11,
+  inputIndex: 11n,
   outboxIndex: 0,
   kind: 'L1_WITHDRAWAL',
   targetContract: null,
@@ -46,10 +46,9 @@ const withdrawal = {
   amount: '50000000000',
   payload: '',
 }
-const event = { contractId: '11'.repeat(32), inputIndex: 1, eventIndex: 0, topics: [hex(sha3(new TextEncoder().encode('Added')))], data: '0000000000000005' }
+const event = { contractId: '11'.repeat(32), inputIndex: 1n, eventIndex: 0, topics: [hex(sha3(new TextEncoder().encode('Added')))], data: '0000000000000005' }
 
 const finalize = (): ReceiptResult => ({ ...base(), events: [event], outbox: [withdrawal] }) as unknown as ReceiptResult
-const upgrade = (): ReceiptResult => ({ ...base(), input: { kind: 'UpgradeContract', inputKind: 5, sourceAccountBlockHash: source } }) as unknown as ReceiptResult
 const call = (): ReceiptResult =>
   ({
     ...base(),
@@ -69,8 +68,7 @@ const view = (receipt: ReceiptResult, proof: ReceiptCheck) =>
 
 const COMMON = ['Batch', 'Input index', 'Gas used', 'Abort code', 'Contract', 'Input', 'Events']
 const cases: [string, () => ReceiptResult, string[]][] = [
-  ['a deploy finalize', finalize, [...COMMON, 'Deployed', 'Return data']],
-  ['an upgrade', upgrade, [...COMMON, 'Upgraded', 'Return data']],
+  ['a deploy or upgrade finalize', finalize, [...COMMON, 'Deploy or upgrade', 'Return data']],
   ['a call', call, [...COMMON, 'Method', 'Return value']],
   ['a revert', revert, [...COMMON, 'Method', 'Overflow']],
 ]
@@ -89,6 +87,14 @@ describe('ReceiptView unchecked marks', () => {
   it.each(cases)('marks nothing of %s once the receipt is verified', (_name, make) => {
     const w = view(make(), { state: 'verified' })
     expect(w.text()).not.toContain('(unchecked)')
+    w.unmount()
+  })
+
+  it('renders a refund amount that is not a number as malformed, without throwing', () => {
+    const znn = '00'.repeat(22) + '14e66318c6318c6318c6'
+    const receipt = { ...revert(), outbox: [{ ...withdrawal, assetId: znn, amount: 'x' }] } as unknown as ReceiptResult
+    const w = view(receipt, { state: 'verified' })
+    expect(w.find('[data-slot="status-explanation"]').text()).toContain('Malformed amount')
     w.unmount()
   })
 
@@ -125,5 +131,37 @@ describe('ReceiptView unchecked marks', () => {
     expect(text).not.toContain('Gas used (unchecked)')
     expect(text).not.toContain('Events (unchecked)')
     w.unmount()
+  })
+})
+
+describe('ReceiptView deploy or upgrade', () => {
+  it('names both hashes and marks the item unchecked until the receipt is verified', () => {
+    const bound = view(finalize(), { state: 'bound' })
+    expect(bound.text()).toContain('Deploy or upgrade (unchecked)')
+    expect(bound.text()).toContain('code_hash (deploy) or previous CodeHash (upgrade)')
+    expect(bound.text()).toContain('CodeHash')
+    bound.unmount()
+    const verified = view(finalize(), { state: 'verified' })
+    expect(verified.text()).toContain('Deploy or upgrade')
+    expect(verified.text()).not.toContain('Deploy or upgrade (unchecked)')
+    verified.unmount()
+  })
+})
+
+describe('ReceiptView badge', () => {
+  const stateOf = (proof: ReceiptCheck) =>
+    view(call(), proof).find('[data-slot="verification-badge"]').attributes('data-state')
+
+  it('shows Verified only for a verified receipt', () => {
+    expect(stateOf({ state: 'verified' })).toBe('verified')
+  })
+
+  it('shows Pending for a bound or waiting receipt', () => {
+    expect(stateOf({ state: 'bound' })).toBe('pending')
+    expect(stateOf({ state: 'waiting', reason: 'x', bindingsChecked: true })).toBe('pending')
+  })
+
+  it('shows Inconsistent for a failed receipt', () => {
+    expect(stateOf({ state: 'failed', reason: 'x' })).toBe('inconsistent')
   })
 })

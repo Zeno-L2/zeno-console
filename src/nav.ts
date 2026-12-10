@@ -15,7 +15,7 @@ import {
   UploadIcon,
   ZapIcon,
 } from '@lucide/vue'
-import { useDomains, useSettings } from '@/core'
+import { useDomains, useNetwork } from '@/core'
 import { isAdminAddress } from '@/core/admin-gate'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 
@@ -51,7 +51,7 @@ export function useNavDomain() {
  * useNavDomain. Detail pages light the item of the list they belong to.
  */
 export function useNavItems() {
-  const { settings } = useSettings()
+  const network = useNetwork()
   const wallet = useWalletProvider()
   const domainId = useNavDomain()
   return computed<NavItem[]>(() => {
@@ -126,7 +126,7 @@ export function useNavItems() {
         group: 'Manage',
       },
     ]
-    const isAdmin = isAdminAddress(wallet.address.value, settings.value.adminAddress)
+    const isAdmin = isAdminAddress(wallet.address.value, network.rules.value?.administrator ?? null)
     return items.filter(
       (item) =>
         !item.requires ||

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Alert, AlertDescription, AlertTitle } from 'nom-ui'
+import { Alert, AlertDescription, AlertTitle } from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
 import { useNetwork } from '@/core'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'

@@ -1,6 +1,6 @@
 import { l1Caller, parseType } from 'zeno-client'
 import type { Param, Value } from 'zeno-client'
-import { Address, TokenStandard, settlement } from 'znn-typescript-sdk'
+import { Address, Hash, TokenStandard, settlement } from 'znn-typescript-sdk'
 
 /** Where a 32-byte value came from when the text was an address or a token standard. */
 export interface ResolvedKey {
@@ -11,10 +11,10 @@ export interface ResolvedKey {
   hex: string
 }
 
-/** True for the types that hold 32 bytes: `hash` and `bytes32`. */
+/** True for the types that hold 32 bytes: `hash`, `bytes32` and `assetId`. */
 export function isKey32(type: string): boolean {
   const spec = parseType(type)
-  return spec.kind === 'hash' || (spec.kind === 'bytesN' && spec.length === 32)
+  return spec.kind === 'hash' || spec.kind === 'assetId' || (spec.kind === 'bytesN' && spec.length === 32)
 }
 
 /**
@@ -46,10 +46,31 @@ export function resolveKeyText(text: string): ResolvedKey | null {
 }
 
 /**
+ * Resolves the text of an `assetId` field to the token standard and the
+ * asset id it encodes, from a `zts1` token standard or from canonical
+ * hex. Returns null for any other text, a `z1` address included, and
+ * throws like `resolveKeyText` for a malformed token standard.
+ */
+export function resolveAssetIdText(text: string): ResolvedKey | null {
+  const source = text.trim()
+  if (source.startsWith('zts1')) return resolveKeyText(source)
+  const hex = source.replace(/^0x/i, '')
+  if (!/^[0-9a-fA-F]{64}$/.test(hex)) return null
+  try {
+    const token = settlement.ztsFromAssetId(Hash.parse(hex))
+    return { kind: 'asset', source: token.toString(), hex: hex.toLowerCase() }
+  } catch {
+    return null
+  }
+}
+
+/**
  * Turns the text a user typed into the value of `type`. Integers take
  * decimal or `0x` hex, bytes take hex (a 32-byte type also takes a `z1`
- * address or a `zts1` token standard and returns the resolved hex), a bool takes `true` or `false`, and a
- * list or tuple takes JSON. Throws an `Error` that names what is wrong.
+ * address or a `zts1` token standard and returns the resolved hex, and
+ * an `assetId` takes a `zts1` token standard but no `z1` address), and
+ * a bool takes `true` or `false`. A list or tuple type is refused, as
+ * the client refuses it. Throws an `Error` that names what is wrong.
  */
 export function parseTextValue(type: string, text: string): Value {
   const spec = parseType(type)
@@ -67,14 +88,27 @@ export function parseTextValue(type: string, text: string): Value {
       return trimmed === 'true'
     case 'bytes':
     case 'bytesN':
-    case 'hash': {
+    case 'hash':
+    case 'assetId': {
+      if (spec.kind === 'assetId' && trimmed.startsWith('z1')) {
+        throw new Error('Enter a token standard that starts with zts1, or an asset id as hex.')
+      }
       if (isKey32(type)) {
         const resolved = resolveKeyText(trimmed)
         if (resolved) return resolved.hex
       }
       const hex = trimmed.replace(/^0x/i, '')
       if (!/^([0-9a-fA-F]{2})*$/.test(hex)) throw new Error('Enter bytes as hex.')
-      if (spec.kind === 'hash' && hex.length !== 64) throw new Error('Enter 32 bytes (64 hex digits).')
+      if ((spec.kind === 'hash' || spec.kind === 'assetId') && hex.length !== 64) throw new Error('Enter 32 bytes (64 hex digits).')
+      if (spec.kind === 'assetId') {
+        // The client's rule: go-zenon must map the id to a token
+        // standard.
+        try {
+          settlement.ztsFromAssetId(Hash.parse(hex))
+        } catch {
+          throw new Error('Enter a canonical asset id.')
+        }
+      }
       if (spec.kind === 'bytesN' && hex.length !== spec.length * 2) {
         throw new Error(`Enter ${spec.length} bytes (${spec.length * 2} hex digits).`)
       }
@@ -85,17 +119,6 @@ export function parseTextValue(type: string, text: string): Value {
     case 'l1Address':
       if (!/^z1[0-9a-z]{38}$/.test(trimmed)) throw new Error('Enter an address that starts with z1.')
       return trimmed
-    case 'list':
-    case 'tuple': {
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(trimmed)
-      } catch {
-        throw new Error('Enter a JSON array, for example [1, 2].')
-      }
-      if (!Array.isArray(parsed)) throw new Error('Enter a JSON array, for example [1, 2].')
-      return parsed as Value
-    }
   }
 }
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { QSR_ZTS, ZNN_ZTS } from 'znn-typescript-sdk'
-import { Address, Amount, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui'
+import { Address, Amount, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui-vue'
 import { RouterLink } from 'vue-router'
 import { formatZnn } from '@/core'
 import type { CustodyRow } from '@/core'

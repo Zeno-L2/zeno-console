@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { parseArgs, parseTextValue } from './arg-parser'
+import { UnsupportedTypeError } from 'zeno-client'
+import { parseArgs, parseTextValue, resolveAssetIdText } from './arg-parser'
 
 describe('parseTextValue', () => {
   it('parses integers as bigints from decimal or hex', () => {
@@ -46,9 +47,38 @@ describe('parseTextValue', () => {
       )
     })
 
+    it('accepts a canonical asset id, and refuses a malformed or non-canonical one', () => {
+      expect(parseTextValue('assetId', ZNN_ASSET)).toBe(ZNN_ASSET)
+      expect(parseTextValue('assetId', `0x${QSR_ASSET}`)).toBe(`0x${QSR_ASSET}`)
+      expect(() => parseTextValue('assetId', 'ab')).toThrow(/32 bytes/)
+      expect(() => parseTextValue('assetId', 'zz'.repeat(32))).toThrow(/hex/)
+      expect(() => parseTextValue('assetId', '11'.repeat(32))).toThrow(/canonical asset id/)
+    })
+
     it('turns a zts1 token standard into its asset id', () => {
       expect(parseTextValue('bytes32', 'zts1znnxxxxxxxxxxxxx9z4ulx')).toBe(ZNN_ASSET)
       expect(parseTextValue('hash', 'zts1qsrxxxxxxxxxxxxxmrhjll')).toBe(QSR_ASSET)
+    })
+
+    it('turns a zts1 token standard into the asset id of an assetId field', () => {
+      expect(parseTextValue('assetId', 'zts1znnxxxxxxxxxxxxx9z4ulx')).toBe(ZNN_ASSET)
+      expect(parseTextValue('assetId', ' zts1qsrxxxxxxxxxxxxxmrhjll ')).toBe(QSR_ASSET)
+      expect(() => parseTextValue('assetId', 'zts1abc')).toThrow('valid token standard')
+    })
+
+    it('refuses a z1 address in an assetId field', () => {
+      const message = 'Enter a token standard that starts with zts1, or an asset id as hex.'
+      expect(() => parseTextValue('assetId', ADDRESS)).toThrow(message)
+      expect(() => parseTextValue('assetId', 'z1abc')).toThrow(message)
+    })
+
+    it('resolves an assetId text to its full token standard and asset id', () => {
+      const znn = { kind: 'asset', source: 'zts1znnxxxxxxxxxxxxx9z4ulx', hex: ZNN_ASSET }
+      expect(resolveAssetIdText('zts1znnxxxxxxxxxxxxx9z4ulx')).toEqual(znn)
+      expect(resolveAssetIdText(`0x${ZNN_ASSET.toUpperCase()}`)).toEqual(znn)
+      expect(resolveAssetIdText('11'.repeat(32))).toBeNull()
+      expect(resolveAssetIdText(ADDRESS)).toBeNull()
+      expect(resolveAssetIdText('ab')).toBeNull()
     })
 
     it('keeps hex working with or without 0x', () => {
@@ -78,11 +108,9 @@ describe('parseTextValue', () => {
     expect(() => parseTextValue('l1Address', 'nope')).toThrow('z1')
   })
 
-  it('parses lists and tuples as JSON arrays', () => {
-    expect(parseTextValue('list<u32>', '[1, 2]')).toEqual([1, 2])
-    expect(parseTextValue('(u8,bytes4)', '[9, "aabbccdd"]')).toEqual([9, 'aabbccdd'])
-    expect(() => parseTextValue('list<u32>', '1, 2')).toThrow('JSON array')
-    expect(() => parseTextValue('list<u32>', '{"a":1}')).toThrow('JSON array')
+  it('refuses list and tuple types, as the client does', () => {
+    expect(() => parseTextValue('list<u32>', '[1, 2]')).toThrow(UnsupportedTypeError)
+    expect(() => parseTextValue('(u8,bytes4)', '[9, "aabbccdd"]')).toThrow(UnsupportedTypeError)
   })
 })
 

@@ -5,6 +5,7 @@ import { prepareCall } from 'zeno-client'
 import type { ContractFeatures, ContractInterface, SimulateResult, TagName } from 'zeno-client'
 import { AccountService } from '../account-service'
 import { GatewayService } from '../gateway-service'
+import { InterfaceResolver } from '../interface-resolver'
 import { describeSimulation } from '../receipt'
 import { parseArgs } from '../arg-parser'
 import type { ReceiptDetails } from '../receipt'
@@ -16,7 +17,7 @@ import { useWalletProvider } from './useWalletProvider'
 const ANONYMOUS_SENDER = 'z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f'
 
 /** Margin added to a simulated gas figure when suggesting a limit. */
-const GAS_MARGIN = 1.25
+const GAS_MARGIN_PERCENT = 125n
 
 export const DEFAULT_PLASMA_LIMIT = '10000000'
 
@@ -26,6 +27,18 @@ export interface CallContext {
   iface: Ref<ContractInterface | null>
   features: Ref<ContractFeatures | null>
   tag: Ref<TagName>
+}
+
+/** The form's values at the click, kept across the sends' awaits. */
+interface CallInputs {
+  domainId: number
+  contractId: string
+  payload: Uint8Array
+  plasmaLimit: bigint
+  canDeposit: boolean
+  depositEnabled: boolean
+  depositToken: string
+  depositAmount: string
 }
 
 const fromHex = (hex: string) => Uint8Array.from(Buffer.from(hex, 'hex'))
@@ -71,18 +84,20 @@ export function useContractCall(ctx: CallContext) {
 
   /** The payload bytes, or the reason there are none yet. */
   const payload = computed<{ bytes: Uint8Array | null; problem: string | null }>(() => {
+    let bytes: Uint8Array
     if (hasInterface.value) {
       if (!method.value) return { bytes: null, problem: 'Choose a method.' }
       if (!args.value.values) return { bytes: null, problem: 'Fix the arguments first.' }
       try {
-        return { bytes: prepareCall(ctx.iface.value as ContractInterface, method.value.name, args.value.values), problem: null }
+        bytes = prepareCall(ctx.iface.value as ContractInterface, method.value.name, args.value.values)
       } catch (err) {
         return { bytes: null, problem: err instanceof Error ? err.message : 'The payload could not be encoded.' }
       }
+    } else {
+      const hex = rawPayload.value.trim().replace(/^0x/i, '')
+      if (!/^([0-9a-fA-F]{2})*$/.test(hex)) return { bytes: null, problem: 'Enter the payload as hex.' }
+      bytes = fromHex(hex)
     }
-    const hex = rawPayload.value.trim().replace(/^0x/i, '')
-    if (!/^([0-9a-fA-F]{2})*$/.test(hex)) return { bytes: null, problem: 'Enter the payload as hex.' }
-    const bytes = fromHex(hex)
     if (bytes.length > settlement.MaxCallPayload) {
       return { bytes: null, problem: `The payload is ${bytes.length} bytes, above MaxCallPayload ${settlement.MaxCallPayload}.` }
     }
@@ -99,14 +114,28 @@ export function useContractCall(ctx: CallContext) {
     return { value, problem: null }
   })
 
-  /** The deposit as base units, or the reason it cannot be built. */
-  async function deposit(): Promise<{ token: TokenStandard; amount: bigint } | null> {
-    if (!depositEnabled.value || depositAmount.value.trim() === '') return null
-    const decimals = await AccountService.getInstance().getTokenDecimals(depositToken.value)
+  /** The deposit as base units, or null when the form showed none. */
+  async function deposit(inputs: CallInputs): Promise<{ token: TokenStandard; amount: bigint } | null> {
+    if (!inputs.canDeposit || !inputs.depositEnabled || inputs.depositAmount.trim() === '') return null
+    const decimals = await AccountService.getInstance().getTokenDecimals(inputs.depositToken)
     if (decimals === null) throw new Error('The deposit token does not exist.')
-    const amount = extractNumberDecimals(depositAmount.value.trim(), decimals)
+    const amount = extractNumberDecimals(inputs.depositAmount.trim(), decimals)
     if (amount <= 0n) throw new Error('Enter a deposit above zero.')
-    return { token: TokenStandard.parse(depositToken.value), amount }
+    return { token: TokenStandard.parse(inputs.depositToken), amount }
+  }
+
+  /** The form's values now, kept by the send or simulation. */
+  function capture(bytes: Uint8Array, plasmaLimit: bigint): CallInputs {
+    return {
+      domainId: ctx.domainId.value,
+      contractId: ctx.contractId.value,
+      payload: bytes,
+      plasmaLimit,
+      canDeposit: canDeposit.value,
+      depositEnabled: depositEnabled.value,
+      depositToken: depositToken.value,
+      depositAmount: depositAmount.value,
+    }
   }
 
   /** The L1 plasma the send needs, from the size of its calldata. */
@@ -122,8 +151,8 @@ export function useContractCall(ctx: CallContext) {
 
   const suggestedPlasma = computed(() => {
     const gas = simulation.value?.gasUsed
-    if (gas === undefined || gas <= 0) return null
-    const suggested = BigInt(Math.ceil(gas * GAS_MARGIN))
+    if (gas === undefined || gas <= 0n) return null
+    const suggested = (gas * GAS_MARGIN_PERCENT + 99n) / 100n
     return suggested > settlement.MaxInputGas ? settlement.MaxInputGas : suggested
   })
 
@@ -135,35 +164,34 @@ export function useContractCall(ctx: CallContext) {
 
   /** Simulates the call at the selected tag. A remote gateway answers `pending` from `latest`. */
   async function simulate() {
-    const domainId = ctx.domainId.value
-    const contractId = ctx.contractId.value
     error.value = null
     if (!payload.value.bytes || plasma.value.value === null) {
       error.value = payload.value.problem ?? plasma.value.problem
       return
     }
+    const inputs = capture(payload.value.bytes, plasma.value.value)
     isSimulating.value = true
     try {
-      const dep = await deposit()
+      const dep = await deposit(inputs)
       const service = GatewayService.getInstance()
       const client = await service.client()
       const { value, tag } = await service.withTagFallback(ctx.tag.value, (t) =>
         client.simulate(
-          domainId,
+          inputs.domainId,
           {
             kind: 'CallL2',
             sender: wallet.address.value ?? ANONYMOUS_SENDER,
-            targetContract: contractId,
-            payload: Buffer.from(payload.value.bytes as Uint8Array).toString('hex'),
+            targetContract: inputs.contractId,
+            payload: Buffer.from(inputs.payload).toString('hex'),
             deposit: dep ? { asset: dep.token.toString(), amount: dep.amount.toString() } : undefined,
-            plasmaLimit: plasma.value.value as bigint,
+            plasmaLimit: inputs.plasmaLimit,
           },
           t
         )
       )
       simulation.value = value
       simulatedAt.value = tag as TagName
-      details.value = describeSimulation(value, ctx.iface.value, Buffer.from(payload.value.bytes).toString('hex'))
+      details.value = describeSimulation(value, ctx.iface.value, Buffer.from(inputs.payload).toString('hex'))
     } catch (err) {
       simulation.value = null
       details.value = null
@@ -173,13 +201,17 @@ export function useContractCall(ctx: CallContext) {
     }
   }
 
-  /** Previews the call, then asks the wallet to sign it. A simulated revert does not stop the send. */
+  /**
+   * Previews the call, then asks the wallet to sign it. A simulated
+   * revert does not stop the send. At Finalized, the call is sent only
+   * while the latest tag runs the code its interface is for; an
+   * upgrade that has reached `pending` but not `latest` is not seen.
+   */
   async function send() {
-    const domainId = ctx.domainId.value
-    const contractId = ctx.contractId.value
     error.value = null
     sentHash.value = null
-    if (!wallet.isConnected.value) {
+    const signer = wallet.address.value
+    if (signer === null) {
       error.value = 'Connect a wallet first.'
       return
     }
@@ -187,17 +219,33 @@ export function useContractCall(ctx: CallContext) {
       error.value = payload.value.problem ?? plasma.value.problem
       return
     }
+    const inputs = capture(payload.value.bytes, plasma.value.value)
+    const tag = ctx.tag.value
+    const encodedWith = ctx.iface.value
     isSending.value = true
     try {
-      const dep = await deposit()
+      if (tag === 'finalized' && encodedWith !== null) {
+        const latest = await InterfaceResolver.getInstance().readCodeHash(inputs.domainId, inputs.contractId)
+        if (latest === null) {
+          throw new Error(
+            'The console could not check the code the contract runs at the latest tag, so it does not send a call encoded at Finalized. Try again, or switch the tag to Latest.'
+          )
+        }
+        if (latest.toLowerCase() !== encodedWith.code_hash.toLowerCase()) {
+          throw new Error(
+            'The contract runs other code at the latest tag than the interface this call was encoded with, so the console does not send it. Switch the tag to Latest, or send once Finalized shows the same code.'
+          )
+        }
+      }
+      const dep = await deposit(inputs)
       const template = writer.callL2(
-        domainId,
-        Hash.parse(contractId),
-        plasma.value.value,
-        payload.value.bytes,
+        inputs.domainId,
+        Hash.parse(inputs.contractId),
+        inputs.plasmaLimit,
+        inputs.payload,
         dep ?? undefined
       )
-      const published = await (await loadWallet()).send(template)
+      const published = await (await loadWallet()).send(template, signer)
       const hash = (published as { hash?: unknown } | null)?.hash
       sentHash.value = typeof hash === 'string' ? hash : null
     } catch (err) {

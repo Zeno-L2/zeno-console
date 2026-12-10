@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
-import { SettlementContract } from 'znn-typescript-sdk'
+import { Address, SettlementContract, settlement } from 'znn-typescript-sdk'
+import { WASM_DEPLOYER } from 'zeno-client'
 import type { ContractFeatures, ContractView } from 'zeno-client'
 import { AccountService } from '../account-service'
 import { SettlementService } from '../settlement-service'
+import type { Check } from '../verification'
 import { ADDRESS, CONTRACT_ID, connectWallet, disconnectWallet } from './call-test-helpers'
 import { useContractManage } from './useContractManage'
 import { useSettings } from './useSettings'
@@ -14,11 +16,17 @@ const features = (over: Partial<ContractFeatures> = {}): ContractFeatures => ({
 
 const view = (over: Partial<ContractView> = {}): ContractView => ({
   codeHash: '22'.repeat(32), sourceCodeHash: '33'.repeat(32), upgradePolicy: 'OWNER_UPGRADEABLE', owner: ADDRESS,
-  ownerCaller: '44'.repeat(32), quota: { purchased: 0, used: 0 }, nativeAddress: null, ...over,
+  ownerCaller: '44'.repeat(32), quota: { purchased: 0n, used: 0n }, nativeAddress: null, ...over,
 })
 
-const make = (v: ContractView | null = view(), f: ContractFeatures | null = features(), domainId = 1) =>
-  useContractManage({ domainId: ref(domainId), contractId: ref(CONTRACT_ID), view: ref(v), features: ref(f) })
+const VERIFIED: Check = { proofs: 3, rootChecked: true, pathsChecked: true }
+
+const make = (
+  v: ContractView | null = view(),
+  f: ContractFeatures | null = features(),
+  domainId = 1,
+  check: Check | null = VERIFIED
+) => useContractManage({ domainId: ref(domainId), contractId: ref(CONTRACT_ID), view: ref(v), check: ref(check), features: ref(f) })
 
 const sighash = (name: string) => SettlementContract.abi.getSighash(name).replace(/^0x/, '')
 const dataOf = (stub: { calls: { method: string; args: unknown[] }[] }) =>
@@ -36,6 +44,27 @@ describe('useContractManage', () => {
     it('offers every action to the owner of an upgradeable contract on a domain that allows them', async () => {
       await connectWallet()
       expect(make().available.value).toEqual({ deposit: true, buyStorage: true, ownership: true, upgrade: true })
+    })
+
+    it('offers ownership and upgrade only from a checked view', async () => {
+      await connectWallet()
+      const unrooted = make(view(), features(), 1, { proofs: 3, rootChecked: false, pathsChecked: true })
+      expect(unrooted.available.value).toMatchObject({ ownership: false, upgrade: false })
+      expect(unrooted.ownerUnchecked.value).toBe(true)
+      const rooted = make(view(), features(), 1, { proofs: 3, rootChecked: true, pathsChecked: true })
+      expect(rooted.available.value).toMatchObject({ ownership: true, upgrade: true })
+      expect(rooted.ownerUnchecked.value).toBe(false)
+      const noProofs = make(view(), features(), 1, { proofs: 0, rootChecked: true, pathsChecked: true })
+      expect(noProofs.available.value).toMatchObject({ ownership: false, upgrade: false })
+      const none = make(view(), features(), 1, null)
+      expect(none.available.value).toMatchObject({ ownership: false, upgrade: false })
+    })
+
+    it('does not say the owner is unchecked to an account that is not the owner', async () => {
+      await connectWallet('z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7')
+      const unrooted = make(view(), features(), 1, { proofs: 3, rootChecked: false, pathsChecked: true })
+      expect(unrooted.ownerUnchecked.value).toBe(false)
+      expect(make(view(), features(), 1, null).ownerUnchecked.value).toBe(false)
     })
 
     it('hides each action whose flag is unset', async () => {
@@ -90,7 +119,7 @@ describe('useContractManage', () => {
     it('keeps the domain of the click when the route changes during the send', async () => {
       const stub = await connectWallet()
       const domainId = ref(2)
-      const m = useContractManage({ domainId, contractId: ref(CONTRACT_ID), view: ref(view()), features: ref(features()) })
+      const m = useContractManage({ domainId, contractId: ref(CONTRACT_ID), view: ref(view()), check: ref(VERIFIED), features: ref(features()) })
       const sending = m.deposit(m.ZNN, '1', 1000n)
       domainId.value = 3
       await sending
@@ -100,7 +129,7 @@ describe('useContractManage', () => {
     it('keeps the contract of the click when the route changes during the send', async () => {
       const stub = await connectWallet()
       const contractId = ref(CONTRACT_ID)
-      const m = useContractManage({ domainId: ref(2), contractId, view: ref(view()), features: ref(features()) })
+      const m = useContractManage({ domainId: ref(2), contractId, view: ref(view()), check: ref(VERIFIED), features: ref(features()) })
       const sending = m.deposit(m.ZNN, '1', 1000n)
       contractId.value = '22'.repeat(32)
       await sending
@@ -118,6 +147,17 @@ describe('useContractManage', () => {
       expect(amountOf(stub)).toBe('200000000')
       expect(dataOf(stub).startsWith(sighash('Deposit'))).toBe(true)
       expect(m.lastHash.value).toBe('ab'.repeat(32))
+    })
+
+    it('refuses a plasma limit above MaxInputGas and sends nothing, as the Call tab does', async () => {
+      const stub = await connectWallet()
+      const m = make()
+      await m.deposit(m.ZNN, '1', settlement.MaxInputGas + 1n)
+      expect(m.error.value).toBe(`The plasma limit is above MaxInputGas ${settlement.MaxInputGas}.`)
+      expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
+      await m.deposit(m.ZNN, '1', settlement.MaxInputGas)
+      expect(m.error.value).toBeNull()
+      expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(true)
     })
 
     it('refuses a deposit of zero and an unknown token', async () => {
@@ -166,8 +206,11 @@ describe('useContractManage', () => {
       await m.transferOwnership('z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7')
       expect(m.error.value).toBeNull()
       const data = dataOf(stub)
-      expect(data.startsWith(sighash('TransferContractOwnership'))).toBe(true)
-      expect(data.slice(-64)).not.toBe('0'.repeat(64))
+      expect(data.startsWith(sighash('CallL2'))).toBe(true)
+      expect(data.slice(72, 136)).toBe(WASM_DEPLOYER.toString())
+      expect(data.slice(136, 200)).toBe('0'.repeat(64))
+      const owner = Buffer.from(Address.parse('z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7').core).toString('hex')
+      expect(data).toContain('02' + CONTRACT_ID + '00000014' + owner + '00000000')
     })
 
     it('renounces ownership by transferring to the zero address', async () => {
@@ -176,8 +219,10 @@ describe('useContractManage', () => {
       await m.renounceOwnership()
       expect(m.error.value).toBeNull()
       const data = dataOf(stub)
-      expect(data.startsWith(sighash('TransferContractOwnership'))).toBe(true)
-      expect(data.slice(-64)).toBe('0'.repeat(64))
+      expect(data.startsWith(sighash('CallL2'))).toBe(true)
+      expect(data.slice(72, 136)).toBe(WASM_DEPLOYER.toString())
+      expect(data.slice(136, 200)).toBe('0'.repeat(64))
+      expect(data).toContain('02' + CONTRACT_ID + '00000014' + '00'.repeat(20) + '00000000')
     })
 
     it('rejects an address that does not parse', async () => {
@@ -186,6 +231,25 @@ describe('useContractManage', () => {
       await m.transferOwnership('not-an-address')
       expect(m.error.value).toBeTruthy()
       expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
+    })
+
+    it('reports a send another account signed, naming the hash, and keeps no last hash', async () => {
+      const stub = await connectWallet()
+      stub.results.sendAccountBlock = { hash: 'cd'.repeat(32), address: 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7' }
+      vi.spyOn(SettlementService, 'getInstance').mockReturnValue({
+        getPeripheryConfig: async () => ({ znnPerByteOfState: 1n }),
+      } as never)
+      const m = make()
+      for (const act of [
+        () => m.transferOwnership('z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7'),
+        () => m.deposit(m.ZNN, '1', 1000n),
+        () => m.buyStorage(10n),
+      ]) {
+        await act()
+        expect(m.error.value).toContain('cd'.repeat(32))
+        expect(m.lastHash.value).toBeNull()
+        m.error.value = null
+      }
     })
 
     it('needs a connected wallet', async () => {

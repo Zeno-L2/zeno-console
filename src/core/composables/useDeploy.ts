@@ -1,18 +1,33 @@
 import { computed, ref, shallowRef } from 'vue'
-import { Address, settlement } from 'znn-typescript-sdk'
-import { parseInterface, prepareDeploy, sha3 } from 'zeno-client'
+import { Address, Hash, settlement } from 'znn-typescript-sdk'
+import {
+  WASM_DEPLOYER,
+  encodeUpgradeCall,
+  parseInterface,
+  prepareDeploy,
+  sha3,
+} from 'zeno-client'
 import type { ContractInterface } from 'zeno-client'
-import type { SettlementDeployRecord } from 'znn-typescript-sdk'
+import type { SettlementChunkedInputRecord } from 'znn-typescript-sdk'
 import { AccountService } from '../account-service'
 import { SettlementService } from '../settlement-service'
-import type { StepItem } from 'nom-ui'
-import { DeployService, createDeployService } from '../deploy-service'
-import type { DeployJournal, DeployPhase, PreflightProblem } from '../deploy-service'
+import type { StepItem } from 'nom-ui-vue'
+import { DeployService, createDeployService, journalId } from '../deploy-service'
+import type {
+  DeployJournal,
+  DeployPhase,
+  PreflightProblem,
+  ReviewedPlan,
+  UpgradePolicyName,
+} from '../deploy-service'
 import { SettlementWriteService } from '../settlement-write-service'
 import { useWalletProvider } from './useWalletProvider'
 
+/** The hard ceiling on a domain's max_chunked_payload. The domain's own value is checked when the plan is built. */
+export const MAX_MODULE_BYTES = 256 * 1024
+
 export type DeployStepNumber = 1 | 2 | 3 | 4 | 5
-export type UpgradePolicyName = 'IMMUTABLE' | 'OWNER_UPGRADEABLE'
+export type { UpgradePolicyName }
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex')
 
@@ -30,11 +45,12 @@ const loadError = ref<string | null>(null)
 const interfaceError = ref<string | null>(null)
 const policy = ref<UpgradePolicyName>('IMMUTABLE')
 const owner = ref('')
-const plan = shallowRef<settlement.DeployPlan | null>(null)
-/** The domain the plan was checked against. `send()` and `retry()` use it. */
-const plannedDomainId = ref<number | null>(null)
-const records = shallowRef<SettlementDeployRecord[]>([])
-const metadata = shallowRef<Uint8Array>(new Uint8Array(0))
+/** What the user reviewed. `send()` builds every block from it. */
+const reviewed = shallowRef<ReviewedPlan | null>(null)
+const plan = computed(() => reviewed.value?.plan ?? null)
+/** The domain the plan was checked against. */
+const plannedDomainId = computed(() => reviewed.value?.domainId ?? null)
+const records = shallowRef<SettlementChunkedInputRecord[]>([])
 const availablePlasma = ref(0)
 const problems = ref<PreflightProblem[]>([])
 const journal = ref<DeployJournal | null>(null)
@@ -75,8 +91,8 @@ export function useDeploy() {
     moduleBytes.value = null
     clearPlan()
     if (!file) return
-    if (file.size > settlement.MaxCodeSize) {
-      loadError.value = `The module is ${file.size} bytes, above the ${settlement.MaxCodeSize} byte limit.`
+    if (file.size > MAX_MODULE_BYTES) {
+      loadError.value = `The module is ${file.size} bytes, above the ${MAX_MODULE_BYTES} byte limit.`
       return
     }
     moduleBytes.value = new Uint8Array(await file.arrayBuffer())
@@ -116,7 +132,7 @@ export function useDeploy() {
     pending.value = all.filter((j) => !isFinished(j))
   }
 
-  /** Reads the connected address's unfinished deploy records on L1 in `domainId`. */
+  /** Reads the connected address's unfinished chunked-input records on L1 in `domainId`. */
   async function loadRecords(domainId: number) {
     const request = ++recordsRequest
     const address = wallet.address.value
@@ -125,8 +141,11 @@ export function useDeploy() {
       return
     }
     try {
-      const list = (await SettlementService.getInstance().getDeployRecords(domainId, address)).list
-      if (request === recordsRequest) records.value = list
+      const list = (await SettlementService.getInstance().getChunkedInputRecords(domainId, address)).list
+      const deployer = WASM_DEPLOYER.toString()
+      if (request === recordsRequest) {
+        records.value = list.filter((r) => r.targetContract.toString() === deployer)
+      }
     } catch {
       if (request === recordsRequest) records.value = []
     }
@@ -136,13 +155,20 @@ export function useDeploy() {
   function clearPlan() {
     planRequest++
     isBuilding.value = false
-    plan.value = null
-    plannedDomainId.value = null
+    reviewed.value = null
   }
 
+  /**
+   * Sets the upgrade target, or none for a deploy. A new target or mode
+   * resets the flow to step 1, unless a send is running.
+   */
   function configureUpgrade(contractId: string | null) {
-    mode.value = contractId ? 'upgrade' : 'deploy'
-    upgradeContractId.value = contractId
+    if (phase.value === 'sending') return
+    const target = contractId ? contractId.toLowerCase() : null
+    const nextMode = target ? 'upgrade' : 'deploy'
+    if (nextMode !== mode.value || target !== upgradeContractId.value) reset()
+    mode.value = nextMode
+    upgradeContractId.value = target
   }
 
   /**
@@ -152,6 +178,8 @@ export function useDeploy() {
    */
   async function buildPlan(domainId: number) {
     error.value = null
+    // A rebuild that cannot start leaves no earlier review standing.
+    clearPlan()
     const address = wallet.address.value
     const bytes = moduleBytes.value
     if (!address) {
@@ -162,47 +190,77 @@ export function useDeploy() {
       error.value = 'Load a module first.'
       return
     }
-    clearPlan()
     const request = planRequest
     isBuilding.value = true
+    // Everything the plan encodes is read here, before the first await.
+    const input = {
+      mode: mode.value,
+      policy: policy.value,
+      owner: owner.value,
+      target: upgradeContractId.value,
+      iface: iface.value,
+      encodings: acceptedEncodings.value,
+      codeHash: moduleHash.value as string,
+    }
     try {
       const settlementReads = SettlementService.getInstance()
+      const domain = await settlementReads.getDomain(domainId)
+      if (request !== planRequest) return
+      if (!domain) throw new Error(`Domain ${domainId} is not registered.`)
+      const config = settlement.decodeRuntimeConfig(domain.runtimeConfig)
       const periphery = await settlementReads.getPeripheryConfig()
       if (request !== planRequest) return
       const info = await AccountService.getInstance().getPlasma(address)
       if (request !== planRequest) return
       availablePlasma.value = info.currentPlasma
 
-      let deployBytes = bytes
-      if (mode.value === 'deploy') {
-        deployBytes = prepareDeploy(bytes, iface.value ?? undefined, {
-          interfaceEncodings: acceptedEncodings.value ?? undefined,
-        })
-        const ownerAddress = policy.value === 'OWNER_UPGRADEABLE' ? Address.parse(owner.value || address) : Address.parse(address)
-        metadata.value = SettlementWriteService.getInstance().deployMetadata(
-          policy.value === 'OWNER_UPGRADEABLE'
-            ? settlement.UpgradePolicy.OWNER_UPGRADEABLE
-            : settlement.UpgradePolicy.IMMUTABLE,
-          policy.value === 'OWNER_UPGRADEABLE' ? ownerAddress : Address.fromCore(Buffer.alloc(20))
+      let payload: Uint8Array
+      let ownerAddress: Address | null = null
+      if (input.mode === 'deploy') {
+        ownerAddress =
+          input.policy === 'OWNER_UPGRADEABLE'
+            ? Address.parse(input.owner || address)
+            : Address.fromCore(Buffer.alloc(20))
+        payload = prepareDeploy(
+          bytes,
+          { upgradePolicy: settlement.UpgradePolicy[input.policy], owner: ownerAddress },
+          input.iface ?? undefined,
+          {
+            interfaceEncodings: input.encodings ?? undefined,
+            maxChunkedPayload: config.maxChunkedPayload,
+          }
         )
       } else {
-        metadata.value = new Uint8Array(0)
+        payload = encodeUpgradeCall(Hash.parse(input.target as string), bytes)
+        if (payload.length > config.maxChunkedPayload) {
+          throw new Error(
+            `The upgrade payload is ${payload.length} bytes, above the domain's max_chunked_payload ${config.maxChunkedPayload}.`
+          )
+        }
       }
 
-      const built = SettlementWriteService.getInstance().planDeploy({
-        module: deployBytes,
-        metadata: metadata.value,
-        znnPerByteOfBytecode: periphery?.znnPerByteOfBytecode ?? 0n,
-        availablePlasma: info.currentPlasma,
-      })
+      const built = SettlementWriteService.getInstance().planChunkedInput(
+        payload,
+        periphery?.znnPerByteOfPayload ?? 0n,
+        info.currentPlasma
+      )
       const found = await deployService().preflight({
         domainId,
         deployer: address,
         fee: built.fee,
       })
       if (request !== planRequest) return
-      plan.value = built
-      plannedDomainId.value = domainId
+      reviewed.value = {
+        mode: input.mode,
+        domainId,
+        deployer: address,
+        upgradeContractId: input.mode === 'upgrade' ? input.target : null,
+        codeHash: input.codeHash,
+        policy: input.mode === 'deploy' ? input.policy : null,
+        owner: ownerAddress ? ownerAddress.toString() : null,
+        plasmaLimit: config.maxInputGas,
+        plan: built,
+      }
       problems.value = found
       step.value = 3
     } catch (err) {
@@ -213,31 +271,26 @@ export function useDeploy() {
     }
   }
 
-  /** Starts the sends to the planned domain. Needs a plan with no preflight problem. */
+  /** Starts the sends to the reviewed domain. Needs a plan. */
   async function send() {
     const address = wallet.address.value
-    const domainId = plannedDomainId.value
-    if (!plan.value || !address || domainId === null) return
+    const r = reviewed.value
+    if (!r || !address) return
+    if (address !== r.deployer) {
+      clearPlan()
+      step.value = r.mode === 'upgrade' ? 1 : 2
+      error.value = 'The wallet account changed after you reviewed the deploy. Review it again before sending.'
+      return
+    }
     error.value = null
     step.value = 4
     phase.value = 'sending'
     try {
       const svc = deployService()
-      const stored = await svc.journal(
-        `${domainId}:${address}:${plan.value.codeHash.toString()}`
-      )
-      const existing = stored && !isFinished(stored) ? stored : null
-      journal.value =
-        existing ??
-        (await svc.begin({
-          kind: mode.value,
-          domainId,
-          deployer: address,
-          plan: plan.value,
-          metadata: metadata.value,
-          contractId: upgradeContractId.value ?? undefined,
-        }))
-      phase.value = await svc.resume(journal.value, plan.value, { onUpdate: (j) => (journal.value = { ...j }) })
+      const stored = await svc.journal(journalId(r.domainId, r.deployer, r.plan.payloadHash.toString()))
+      const existing = stored && !isFinished(stored) && svc.matches(stored, r) ? stored : null
+      journal.value = existing ?? (await svc.begin(r))
+      phase.value = await svc.resume(journal.value, r, { onUpdate: (j) => (journal.value = { ...j }) })
       if (phase.value === 'submitted') step.value = 5
     } catch (err) {
       phase.value = 'failed'
@@ -245,9 +298,61 @@ export function useDeploy() {
     }
   }
 
-  /** Retries from the first step that is not published. */
+  /**
+   * Retries from the first step that is not published. When the
+   * domain's limits or the payload price changed since the review, it
+   * returns to the review step with a new plan instead.
+   */
   async function retry() {
+    const r = reviewed.value
+    if (!r) {
+      await send()
+      return
+    }
+    try {
+      const reads = SettlementService.getInstance()
+      const [domain, periphery] = await Promise.all([reads.getDomain(r.domainId), reads.getPeripheryConfig()])
+      const config = domain ? settlement.decodeRuntimeConfig(domain.runtimeConfig) : null
+      const fee = r.plan.totalSize * (periphery?.znnPerByteOfPayload ?? 0n)
+      const changed =
+        !config ||
+        config.maxInputGas !== r.plasmaLimit ||
+        BigInt(config.maxChunkedPayload) < r.plan.totalSize ||
+        fee !== r.plan.fee
+      if (changed) {
+        await buildPlan(r.domainId)
+        if (reviewed.value) {
+          phase.value = 'idle'
+          error.value = "The payload price or the domain's limits changed since your review. Check the new plan, then send."
+        }
+        return
+      }
+    } catch (err) {
+      phase.value = 'failed'
+      error.value = err instanceof Error ? err.message : 'The deploy could not be checked.'
+      return
+    }
     await send()
+  }
+
+  /** Ends the finalize step with Settlement's refusal. */
+  async function finalizeRefused() {
+    const j = journal.value
+    const r = reviewed.value
+    if (!j || !r) return
+    let reason: string
+    try {
+      reason = await deployService().refusalReason(r)
+    } catch (err) {
+      reason = `Settlement refused the finalize. The console could not read the cause: ${err instanceof Error ? err.message : 'the read failed.'}`
+    }
+    const steps = j.steps.map((s, i) => (i === j.steps.length - 1 ? { ...s, status: 'failed' as const, error: reason } : s))
+    const next = { ...j, steps }
+    await deployService().save(next)
+    journal.value = next
+    phase.value = 'failed'
+    step.value = 4
+    error.value = reason
   }
 
   async function discard() {
@@ -285,9 +390,7 @@ export function useDeploy() {
           ? 'Start deploy'
           : s.kind === 'chunk'
             ? `Chunk ${(s.index ?? 0) + 1} of ${journal.value?.chunkCount}`
-            : s.kind === 'finalize'
-              ? 'Finalize'
-              : 'Upgrade contract',
+            : 'Finalize',
       description: s.error ?? (s.hash ? `Published as ${s.hash.slice(0, 10)}...` : s.status === 'approving' ? 'Waiting for wallet approval' : undefined),
       state: s.status === 'waiting' ? 'waiting' : s.status === 'approving' ? 'active' : s.status === 'published' ? 'done' : 'failed',
     }))
@@ -309,6 +412,7 @@ export function useDeploy() {
     interfaceError,
     policy,
     owner,
+    reviewed,
     plan,
     plannedDomainId,
     records,
@@ -330,6 +434,7 @@ export function useDeploy() {
     buildPlan,
     send,
     retry,
+    finalizeRefused,
     discard,
     discardPending,
     reset,

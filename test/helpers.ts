@@ -2,26 +2,31 @@ import { vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
 import type { Component } from 'vue'
-import { TooltipProvider } from 'nom-ui'
+import { TooltipProvider } from 'nom-ui-vue'
 import { RouterView, createMemoryHistory, createRouter } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
 import { GatewayClient } from 'zeno-client'
-import type { SendSource } from 'zeno-client'
+import type { SendSource, SettlementSource } from 'zeno-client'
 import { GatewayService, SettlementService, ZenonService } from '@/core'
-import { call, recordedSends, replayClient, settlementBatches } from './replay-client'
+import { call, decoded, recordedSends, replayClient, settlementFromGateway } from './replay-client'
 import type { RecordedCall } from './replay-client'
 import { fakeZenonService } from './rpc-fixture'
 
-/** One GatewayService whose client replays the recorded gateway, with the roots Settlement holds. */
+/**
+ * One GatewayService whose client replays the recorded gateway. Its
+ * default Settlement holds entries built from the gateway's own
+ * answers, so a Verified badge shows the client's checks ran, not
+ * that the gateway is honest.
+ */
 export const gatewayService = new GatewayService({ getBatch: async () => null } as never)
 
 export function useRecordedGateway(
   extra: RecordedCall[] = [],
-  roots: typeof settlementBatches = settlementBatches,
+  settlement: SettlementSource = settlementFromGateway(),
   sends: SendSource = recordedSends
 ) {
   const { client, requests } = replayClient(extra)
-  vi.spyOn(gatewayService, 'client').mockResolvedValue(new GatewayClient(client, { batches: roots, sends }))
+  vi.spyOn(gatewayService, 'client').mockResolvedValue(new GatewayClient(client, { settlement, sends }))
   vi.spyOn(GatewayService, 'getInstance').mockReturnValue(gatewayService)
   return requests
 }
@@ -75,8 +80,8 @@ export function useFakeNode(height = 1000) {
  * asserted on the filter they send. `getHead` answers the recorded head.
  */
 export function useFakeClient(methods: Record<string, unknown>) {
-  const head = structuredClone(call('getHead').response.result)
-  const client = { getHead: vi.fn(async () => head), ...methods }
+  const head = decoded(call('getHead').response.result)
+  const client = { getHead: vi.fn(async () => ({ unverified: head })), ...methods }
   vi.spyOn(gatewayService, 'client').mockResolvedValue(client as never)
   vi.spyOn(GatewayService, 'getInstance').mockReturnValue(gatewayService)
   return client as Record<string, ReturnType<typeof vi.fn>>

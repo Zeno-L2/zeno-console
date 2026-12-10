@@ -16,19 +16,20 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
 import { DomainCard, PauseBanner, TimeChallengeTable } from '@/components'
-import { useSettings, useSettlement } from '@/core'
+import { useNetwork, useSettlement } from '@/core'
 import AdminActionForm from '@/components/AdminActionForm.vue'
 import PausePanel from '@/components/PausePanel.vue'
+import PauseTable from '@/components/PauseTable.vue'
 import { TIMED_ACTIONS } from '@/core/admin-actions'
 import { useAdmin } from '@/core/composables/useAdmin'
 import type { TimedMethod } from '@/core/admin-actions'
 
 const admin = useAdmin()
 const settlement = useSettlement()
-const { settings } = useSettings()
+const network = useNetwork()
 const selected = ref<TimedMethod>('SetPeripheryConfig')
 const action = computed(() => TIMED_ACTIONS.find((a) => a.method === selected.value) ?? TIMED_ACTIONS[0])
 
@@ -50,9 +51,14 @@ function openChallenge(methodName: string) {
       <div>
         <AlertTitle>This area is for the network administrator</AlertTitle>
         <AlertDescription>
-          Connect the administrator's wallet, and set the administrator address in
-          <RouterLink to="/settings" class="underline">settings</RouterLink>. Settlement checks the
-          sender on chain, so other addresses cannot send these changes.
+          <template v-if="admin.administrator.value === null">
+            The console does not know Settlement's administrator on chain {{ network.nodeChainId.value ?? 'unknown' }},
+            so it sends no administrator change.
+          </template>
+          <template v-else>
+            Connect the wallet account <Address :address="admin.administrator.value" wrap />. Settlement accepts
+            administrator changes only from it.
+          </template>
         </AlertDescription>
       </div>
     </Alert>
@@ -63,14 +69,14 @@ function openChallenge(methodName: string) {
         <div>
           <AlertTitle>Check the signer before you approve</AlertTitle>
           <AlertDescription>
-            Approve each send only when the wallet's approval window shows the administrator address:
-            <Address :address="settings.adminAddress.trim()" wrap />.
-            Settlement refuses a send from any other address. The console reports it only after the wallet publishes the send.
+            Approve each send only when the wallet's approval window shows
+            <Address :address="admin.administrator.value ?? ''" wrap />.
+            The console sends nothing while another account is connected, and stops when the wallet reports another signer.
           </AlertDescription>
         </div>
       </Alert>
 
-      <PauseBanner :pause="settlement.pause.value" />
+      <PauseBanner :pause="settlement.pause.value" :frontier-height="settlement.frontierHeight.value" />
 
       <Card>
         <CardHeader><CardTitle>Pending time challenges</CardTitle></CardHeader>
@@ -86,6 +92,19 @@ function openChallenge(methodName: string) {
       <div class="grid gap-6 lg:grid-cols-2">
         <DomainCard v-for="d in settlement.domains.value" :key="d.domainId" :domain="d" />
       </div>
+
+      <Card>
+        <CardHeader><CardTitle>Pause</CardTitle></CardHeader>
+        <CardContent>
+          <PauseTable
+            v-if="settlement.pause.value"
+            :pause="settlement.pause.value"
+            :domain-ids="settlement.domains.value.map((d) => d.domainId)"
+            :frontier-height="settlement.frontierHeight.value"
+            :cooldown="network.rules.value?.pauseCooldown ?? null"
+          />
+        </CardContent>
+      </Card>
 
       <PausePanel />
 

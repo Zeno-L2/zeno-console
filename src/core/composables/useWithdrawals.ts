@@ -2,7 +2,9 @@ import { ref, shallowRef } from 'vue'
 import { GatewayService } from '../gateway-service'
 import { SettlementService } from '../settlement-service'
 import type { Withdrawal } from '../withdrawal-read-service'
+import { useWalletProvider } from './useWalletProvider'
 import { createWithdrawalService } from '../withdrawal-service'
+import { RelayPausedError } from '../withdrawal-service'
 import type { WithdrawalService } from '../withdrawal-service'
 
 // Module-level reactive state, shared across every useWithdrawals() caller
@@ -35,6 +37,7 @@ function withdrawalService(): WithdrawalService {
         isOutboxProcessed: (id) => settlement.isOutboxProcessed(id),
         getReleaseQueue: (domainId, page, size) => settlement.getReleaseQueue(domainId, page, size),
         getPauseState: () => settlement.getPauseState(),
+        getFrontierHeight: () => settlement.getFrontierHeight(),
         getBatch: (domainId, batchId) => settlement.getBatch(domainId, batchId),
       },
     })
@@ -44,6 +47,8 @@ function withdrawalService(): WithdrawalService {
 
 /** The domain's withdrawals, or one recipient's, and the relay and release actions. */
 export function useWithdrawals() {
+  const wallet = useWalletProvider()
+
   async function load(domainId: number, recipient: string | null) {
     const request = ++loadRequest
     error.value = null
@@ -77,10 +82,16 @@ export function useWithdrawals() {
   async function relay(domainId: number, outboxId: string) {
     error.value = null
     lastHash.value = null
+    const signer = wallet.address.value
+    if (signer === null) {
+      error.value = 'Connect a wallet first.'
+      return
+    }
     busyId.value = outboxId
     try {
-      lastHash.value = await withdrawalService().relay(domainId, outboxId)
+      lastHash.value = await withdrawalService().relay(domainId, outboxId, signer)
     } catch (err) {
+      if (err instanceof RelayPausedError && domainId === loadedDomainId) relayPaused.value = true
       error.value = err instanceof Error ? err.message : 'The relay failed.'
     } finally {
       busyId.value = null
@@ -90,9 +101,14 @@ export function useWithdrawals() {
   async function release(domainId: number) {
     error.value = null
     lastHash.value = null
+    const signer = wallet.address.value
+    if (signer === null) {
+      error.value = 'Connect a wallet first.'
+      return
+    }
     isReleasing.value = true
     try {
-      lastHash.value = await withdrawalService().release(domainId)
+      lastHash.value = await withdrawalService().release(domainId, signer)
     } catch (err) {
       error.value = err instanceof Error ? err.message : 'The release failed.'
     } finally {

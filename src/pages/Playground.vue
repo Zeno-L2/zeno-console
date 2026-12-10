@@ -16,7 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
   Textarea,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { SendIcon } from '@lucide/vue'
 import { PLAYGROUND_METHODS, PlaygroundService } from '@/core'
 

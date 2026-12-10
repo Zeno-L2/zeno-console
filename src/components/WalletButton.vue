@@ -8,7 +8,7 @@ import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { LogOutIcon, WalletIcon } from '@lucide/vue'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 

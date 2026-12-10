@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { selectorOf, sha3, zenoSelectorV1 } from 'zeno-client'
 import type { ContractInterface, ReceiptResult } from 'zeno-client'
 import recorded from '../../test/fixtures/gateway-go.json'
+import { decoded } from '../../test/replay-client'
 import { STATUS_INFO, describeEvents, describeReceipt, describeSimulation, describeStatus } from './receipt'
 import type { ReceiptStatusName } from './receipt'
 
 type Call = { name: string; response: { result: unknown } }
-const result = (name: string) => (recorded.calls as unknown as Call[]).find((c) => c.name === name)!.response.result as ReceiptResult
+const result = (name: string) => decoded<ReceiptResult>((recorded.calls as unknown as Call[]).find((c) => c.name === name)!.response.result)
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex')
 
@@ -47,27 +48,36 @@ const iface: ContractInterface = {
 const base = (): ReceiptResult => structuredClone(result('getReceipt success'))
 
 describe('describeReceipt', () => {
-  it('reads the deploy result from a recorded successful finalize', () => {
-    const d = describeReceipt(result('getReceipt success'))
+  it('reads the deployer result from a recorded successful finalize', () => {
+    const recorded = result('getReceipt success')
+    const d = describeReceipt(recorded)
     expect(d.status).toBe('SUCCESS')
     expect(d.tone).toBe('success')
-    expect(d.deployed?.sourceCodeHash).toHaveLength(64)
-    expect(d.deployed?.codeHash).toHaveLength(64)
-    expect(d.deployed?.codeHash).toBe(result('getReceipt success').receipt.codeHash)
+    expect(d.deployer?.first).toBe(recorded.returnData.slice(0, 64))
+    expect(d.deployer?.codeHash).toBe(recorded.receipt.codeHash)
+  })
+
+  it('gives no deployer result for another target or a 32-byte return', () => {
+    const other = base()
+    other.input = { ...other.input!, targetContract: 'cc'.repeat(32) }
+    expect(describeReceipt(other).deployer).toBeUndefined()
+    const short = base()
+    short.returnData = short.returnData.slice(0, 64)
+    expect(describeReceipt(short).deployer).toBeUndefined()
   })
 
   it('marks a recorded unauthorized receipt as a failure with no deploy result', () => {
     const d = describeReceipt(result('getReceipt unauthorized'))
     expect(d.status).toBe('UNAUTHORIZED')
     expect(d.tone).toBe('destructive')
-    expect(d.deployed).toBeUndefined()
+    expect(d.deployer).toBeUndefined()
   })
 
   it('decodes a call: the method, the return value and the events', () => {
     const r = base()
     r.input = { kind: 'CallL2', inputKind: 0, sourceAccountBlockHash: '00'.repeat(32), payload: hex(selectorOf('add')) + '0000000000000005' }
     r.returnData = '0000000000000009'
-    r.events = [{ contractId: '11'.repeat(32), inputIndex: 1, eventIndex: 0, topics: [iface.events[0].topic!], data: '0000000000000005' }]
+    r.events = [{ contractId: '11'.repeat(32), inputIndex: 1n, eventIndex: 0, topics: [iface.events[0].topic!], data: '0000000000000005' }]
     const d = describeReceipt(r, iface)
     expect(d.method).toBe('add')
     expect(d.returnValue).toEqual({ total: 9n })
@@ -98,7 +108,7 @@ describe('describeReceipt', () => {
 
   it('leaves return data and events raw without an interface', () => {
     const r = base()
-    r.events = [{ contractId: '11'.repeat(32), inputIndex: 1, eventIndex: 0, topics: ['aa'.repeat(32)], data: '00' }]
+    r.events = [{ contractId: '11'.repeat(32), inputIndex: 1n, eventIndex: 0, topics: ['aa'.repeat(32)], data: '00' }]
     const d = describeReceipt(r)
     expect(d.events[0].decoded).toBeNull()
     expect(d.events[0].raw.data).toBe('00')
@@ -114,11 +124,16 @@ describe('describeReceipt', () => {
     expect(zenoSelectorV1.encoding).toBe('zeno-selector-v1')
   })
 
+  it('keeps a gas figure of 2^64 - 1 exact', () => {
+    const max = 2n ** 64n - 1n
+    expect(describeReceipt({ ...base(), receipt: { ...base().receipt, gasUsed: max } }).gasUsed).toBe(max)
+  })
+
   describe('describeSimulation', () => {
     const sim = (over: Record<string, unknown> = {}) =>
       ({
-        domainId: 1, batchId: 3, postStateRoot: '', verified: false, simulated: true, inputIndex: 14, momentumHeight: 1, momentumTime: 1,
-        momentumHash: '', status: 'SUCCESS', gasUsed: 321, abortCode: 0, contractId: '11'.repeat(32), codeHash: '22'.repeat(32),
+        domainId: 1, batchId: 3n, postStateRoot: '', verified: false, simulated: true, inputIndex: 14n, momentumHeight: 1n, momentumTime: 1n,
+        momentumHash: '', status: 'SUCCESS', gasUsed: 321n, abortCode: 0, contractId: '11'.repeat(32), codeHash: '22'.repeat(32),
         returnData: '0000000000000009', events: [], outbox: [], stateDiff: [], ...over,
       }) as never
 
@@ -128,7 +143,11 @@ describe('describeReceipt', () => {
       const d = describeSimulation(sim(), iface, payload)
       expect(d.method).toBe('add')
       expect(d.returnValue).toEqual({ total: 9n })
-      expect(d.gasUsed).toBe(321)
+      expect(d.gasUsed).toBe(321n)
+    })
+
+    it('keeps a simulated gas figure of 2^64 - 1 exact', () => {
+      expect(describeSimulation(sim({ gasUsed: 2n ** 64n - 1n }), null, payload).gasUsed).toBe(2n ** 64n - 1n)
     })
 
     it('names a simulated revert and its fields', () => {
@@ -138,7 +157,7 @@ describe('describeReceipt', () => {
     })
 
     it('decodes simulated events', () => {
-      const events = [{ contractId: '11'.repeat(32), inputIndex: 14, eventIndex: 0, topics: [iface.events[0].topic!], data: '0000000000000005' }]
+      const events = [{ contractId: '11'.repeat(32), inputIndex: 14n, eventIndex: 0, topics: [iface.events[0].topic!], data: '0000000000000005' }]
       expect(describeSimulation(sim({ events }), iface, payload).events[0].decoded?.name).toBe('Added')
     })
 
@@ -189,7 +208,7 @@ describe('describeReceipt refund', () => {
   const withdrawal = {
     outboxId: '11'.repeat(32),
     sourceContract: '00'.repeat(32),
-    inputIndex: 11,
+    inputIndex: 11n,
     outboxIndex: 0,
     kind: 'L1_WITHDRAWAL',
     targetContract: null,
@@ -223,7 +242,7 @@ describe('describeReceipt refund', () => {
 describe('describeEvents', () => {
   const event = (data: string, topics = [iface.events[0].topic!]) => ({
     contractId: '11'.repeat(32),
-    inputIndex: 1,
+    inputIndex: 1n,
     eventIndex: 0,
     topics,
     data,

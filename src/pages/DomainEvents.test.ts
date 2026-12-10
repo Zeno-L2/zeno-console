@@ -27,14 +27,20 @@ const iface: ContractInterface = {
 }
 
 const event = (over: Record<string, unknown> = {}) => ({
-  batchId: 3,
+  batchId: 3n,
   verified: true,
   contractId: REGISTERED,
-  inputIndex: 1,
+  inputIndex: 1n,
   eventIndex: 0,
   topics: [TOPIC],
   data: '0000000000000005',
   ...over,
+})
+
+/** A contract answer whose root the console checked. */
+const checkedView = (sourceCodeHash: string) => ({
+  result: { sourceCodeHash },
+  check: { proofs: 1, rootChecked: true, pathsChecked: true },
 })
 
 function registry(contracts: { contractId: string; domainId: number; iface?: ContractInterface }[]) {
@@ -63,7 +69,8 @@ describe('DomainEvents', () => {
 
   it('decodes a row whose contract has a registered interface', async () => {
     const list = registry([{ contractId: REGISTERED, domainId: 1, iface }])
-    const client = useFakeClient({ getEvents: vi.fn(async () => pageOf([event()])) })
+    const contracts = vi.fn(async () => ({ contract: async () => checkedView(iface.code_hash) }))
+    const client = useFakeClient({ getEvents: vi.fn(async () => pageOf([event()])), contracts })
     const { wrapper } = await render()
     expect(client.getEvents).toHaveBeenCalledWith(expect.objectContaining({ domainId: 1, toBatch: 'latest' }))
     expect(list).toHaveBeenCalledWith(1)
@@ -119,7 +126,7 @@ describe('DomainEvents', () => {
 
   it('decodes a row with an interface saved for another contract running the same code', async () => {
     registry([{ contractId: REGISTERED, domainId: 1, iface }])
-    const contract = vi.fn(async () => ({ result: { sourceCodeHash: iface.code_hash } }))
+    const contract = vi.fn(async () => checkedView(iface.code_hash))
     const contracts = vi.fn(async () => ({ contract }))
     useFakeClient({ getEvents: vi.fn(async () => pageOf([event({ contractId: OTHER })])), contracts })
     const { wrapper } = await render()
@@ -148,21 +155,21 @@ describe('DomainEvents', () => {
     wrapper.unmount()
   })
 
-  it('shows Pending for an item with verified: false and Verified for the others', async () => {
+  it('shows Gateway for every row, whatever the gateway says is verified', async () => {
     registry([])
     useFakeClient({
       getEvents: vi.fn(async () => pageOf([event({ verified: false }), event({ eventIndex: 1 })])),
     })
     const { wrapper } = await render()
     const states = wrapper.findAll('[data-slot="event-table"] [data-slot="verification-badge"]').map((b) => b.attributes('data-state'))
-    expect(states).toEqual(['pending', 'verified'])
+    expect(states).toEqual(['gateway', 'gateway'])
     wrapper.unmount()
   })
 
   it('shows Inconsistent on every row when the domain head is INCONSISTENT', async () => {
     registry([])
     const client = useFakeClient({ getEvents: vi.fn(async () => pageOf([event()])) })
-    client.getHead.mockResolvedValue(altered('getHead', (r) => { r.status = 'INCONSISTENT' }).response.result)
+    client.getHead.mockResolvedValue({ unverified: altered('getHead', (r) => { r.status = 'INCONSISTENT' }).response.result })
     const { wrapper } = await render()
     await vi.waitFor(() =>
       expect(wrapper.find('[data-slot="event-table"] [data-slot="verification-badge"]').attributes('data-state')).toBe('inconsistent')
@@ -205,12 +212,12 @@ describe('DomainEvents', () => {
     const { wrapper } = await render()
     await vi.waitFor(() => expect(useDomainHeads().heads.value[1]).toBeDefined())
     let before = getEvents.mock.calls.length
-    advanceHead(9)
+    advanceHead(9n)
     await vi.waitFor(() => expect(getEvents.mock.calls.length).toBe(before + 1))
     await button(wrapper, 'Older').trigger('click')
     await vi.waitFor(() => expect(wrapper.find('[data-slot="page-number"]').text()).toBe('Page 2'))
     before = getEvents.mock.calls.length
-    advanceHead(10)
+    advanceHead(10n)
     await flushPromises()
     expect(getEvents.mock.calls.length).toBe(before)
     wrapper.unmount()

@@ -88,7 +88,7 @@ describe('App', () => {
     vi.spyOn(GatewayService.prototype, 'client').mockImplementation(function (this: GatewayService) {
       urlsAtFirstRead.push(this.getUrl())
       return Promise.resolve({
-        getHead: async () => ({ ...(call('getHead').response.result as object), domainId: 2 }),
+        getHead: async () => ({ unverified: { ...(call('getHead').response.result as object), domainId: 2 } }),
       } as never)
     })
     const { wrapper } = await mountApp('/domains/2', [

@@ -22,12 +22,12 @@ import {
   TabsList,
   TabsTrigger,
   useToast,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { DownloadIcon, TriangleAlertIcon } from '@lucide/vue'
 import { DomainInconsistentError } from 'zeno-client'
 import type { ContractInterface, TagName } from 'zeno-client'
 import { ContractSummary, TagSelector, VerificationBadge } from '@/components'
-import { GatewayService, useContract } from '@/core'
+import { GatewayService, STALE_NOTE, useContract } from '@/core'
 import { CURSOR_PAGE_SIZES, useCursorList, useLiveHead } from '@/core'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 import CallTab from '@/components/CallTab.vue'
@@ -156,7 +156,7 @@ watch(tab, () => valid.value && loadList())
 watch([senderFilter, inputKind], () => valid.value && tab.value === 'activity' && activity.reset())
 
 const active = computed(() => (tab.value === 'activity' ? activity : events))
-const isUnreached = (list: { page: { value: { batchId: number | null } | null }; items: { value: unknown[] } }) =>
+const isUnreached = (list: { page: { value: { batchId: bigint | null } | null }; items: { value: unknown[] } }) =>
   list.page.value?.batchId === null && list.items.value.length === 0
 
 async function download() {
@@ -201,9 +201,8 @@ async function importInterface(file: File | null) {
       </div>
       <div class="flex flex-wrap items-center gap-3">
         <VerificationBadge
-          v-if="c.view.value || c.failedCheck.value"
-          :verified="c.view.value?.verified ?? false"
-          :check="c.view.value?.check"
+          v-if="c.view.value || c.failedCheck.value || c.stale.value"
+          :check="c.stale.value ? { rootChecked: false } : (c.view.value?.check ?? null)"
           :domain-status="domainStatus"
           :failed="c.failedCheck.value"
         />
@@ -232,6 +231,14 @@ async function importInterface(file: File | null) {
         </div>
       </Alert>
       <p v-else-if="c.error.value && !readInconsistent" role="alert" class="text-sm text-destructive" data-slot="contract-error">{{ c.error.value }}</p>
+
+      <Alert v-if="c.stale.value" data-slot="stale-answer">
+        <AlertTitle>Not checked yet</AlertTitle>
+        <AlertDescription>
+          <p>{{ STALE_NOTE }}</p>
+          <Button variant="outline" size="sm" class="mt-2" @click="c.load()">Read again</Button>
+        </AlertDescription>
+      </Alert>
     </template>
 
     <Tabs :model-value="tab" @update:model-value="openTab">
@@ -270,6 +277,13 @@ async function importInterface(file: File | null) {
                 Calls and events decode with the interface known for this contract's code
                 <span class="font-mono text-xs">{{ c.iface.value?.code_hash.slice(0, 10) }}…</span>. Add a file to
                 save one for this contract.
+              </template>
+              <template v-else-if="c.ifaceSource.value === 'stale'">
+                The saved interface belongs to another module ({{ c.registered.value?.iface?.code_hash.slice(0, 10) }}…), not
+                the one this contract runs now. Add the interface file of the current module.
+              </template>
+              <template v-else-if="c.ifaceSource.value === 'unchecked'">
+                The saved interface applies once the console has checked this contract's code against Settlement.
               </template>
               <template v-else>Add the interface file to decode calls and events and read named state.</template>
             </CardDescription>
@@ -367,6 +381,7 @@ async function importInterface(file: File | null) {
           :domain-id="domainId"
           :contract-id="contractId"
           :view="c.view.value?.result ?? null"
+          :check="c.viewCheck.value"
           :features="c.features.value"
         />
       </TabsContent>

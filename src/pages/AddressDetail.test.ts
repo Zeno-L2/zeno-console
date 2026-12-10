@@ -12,19 +12,21 @@ const ADDRESS = 'z16yqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqvrvjf7'
 
 const inputs = result<{ items: unknown[] }>('getInputs by contract')
 const page = (items: unknown[], extra: Record<string, unknown> = {}) => ({
-  domainId: 1,
-  batchId: 3,
-  verified: true,
-  items,
-  nextCursor: null,
-  ...extra,
+  unverified: {
+    domainId: 1,
+    batchId: 3n,
+    verified: true,
+    items,
+    nextCursor: null,
+    ...extra,
+  },
 })
 const outboxItem = (outboxId: string, verified = true) => ({
-  batchId: 3,
+  batchId: 3n,
   verified,
   outboxId,
   sourceContract: 'c0'.padEnd(64, '0'),
-  inputIndex: 1,
+  inputIndex: 1n,
   outboxIndex: 0,
   kind: 'L1_WITHDRAWAL',
   targetContract: null,
@@ -98,14 +100,18 @@ describe('AddressDetail', () => {
   })
 
   it('shows the outbox messages addressed to the address with their withdrawal state', async () => {
-    serve()
+    serve({
+      getOutbox: vi.fn(async () => page([outboxItem('aa'.repeat(32), false), outboxItem('bb'.repeat(32), true)])),
+    })
     const { wrapper } = await render(`/address/${ADDRESS}`)
     const tabs = wrapper.findAll('[role="tab"]')
     await tabs.find((t) => t.text() === 'Outbox')!.trigger('mousedown', { button: 0 })
     await tabs.find((t) => t.text() === 'Outbox')!.trigger('click')
     await vi.waitFor(() => expect(wrapper.find('[data-slot="outbox-table"]').exists()).toBe(true))
     expect(wrapper.find('[data-slot="outbox-table"]').text()).toContain('Waiting for the batch')
-    expect(wrapper.find('[data-slot="outbox-table"] [data-slot="verification-badge"]').attributes('data-state')).toBe('pending')
+    const badges = wrapper.findAll('[data-slot="outbox-table"] [data-slot="verification-badge"]')
+    // No row carries a check, so neither row is Verified.
+    expect(badges.map((b) => b.attributes('data-state'))).toEqual(['gateway', 'gateway'])
     wrapper.unmount()
   })
 

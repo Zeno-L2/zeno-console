@@ -13,6 +13,7 @@ import {
   CardTitle,
   DescriptionItem,
   Field,
+  FieldDescription,
   FieldLabel,
   Input,
   Select,
@@ -21,7 +22,7 @@ import {
   SelectTrigger,
   SelectValue,
   Textarea,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import type { ContractInterface } from 'zeno-client'
 import { EventList } from '@/components'
 import { formatValue, useSettings } from '@/core'
@@ -59,6 +60,20 @@ function onRun() {
       <p v-if="dry.version.value" class="text-ledger text-muted-foreground">
         zeno-exec {{ dry.version.value.version }} ({{ dry.version.value.revision.slice(0, 12) }})
       </p>
+
+      <Field>
+        <FieldLabel for="dry-run-token">Session token</FieldLabel>
+        <Input
+          id="dry-run-token"
+          v-model="dry.token.value"
+          type="password"
+          autocomplete="off"
+          class="font-mono"
+        />
+        <FieldDescription>
+          zeno-exec serve prints it when it starts, as "token". Each start prints a new one.
+        </FieldDescription>
+      </Field>
 
       <div
         v-for="step in dry.steps.value"
@@ -151,6 +166,16 @@ function onRun() {
         {{ dry.error.value }}
       </p>
 
+      <Alert v-if="dry.tokenRefused.value" data-slot="token-refused">
+        <TriangleAlertIcon />
+        <div>
+          <AlertTitle>zeno-exec refused the session token</AlertTitle>
+          <AlertDescription>
+            Paste the token that zeno-exec serve printed when it started.
+          </AlertDescription>
+        </div>
+      </Alert>
+
       <Alert v-if="dry.unreachable.value">
         <TriangleAlertIcon />
         <div class="space-y-2">
@@ -158,6 +183,7 @@ function onRun() {
           <AlertDescription>
             <p>Start it on this computer, then run again:</p>
             <pre class="my-2 rounded-md bg-muted p-2 font-mono text-xs">{{ startCommand }}</pre>
+            <p>Copy the token it prints into Session token.</p>
             <p>
               Configured URL: <span class="font-mono text-xs">{{ settings.localRunnerUrl }}</span>
             </p>

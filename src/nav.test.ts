@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { useDomains, useSettings } from '@/core'
-import { ADDRESS, connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
+import { DEVNET_ADMIN, connectWallet, disconnectWallet, setNodeChain } from '@/core/composables/call-test-helpers'
 import { useNavItems } from './nav'
 
 const OTHER = 'z1qqjnwjjn286nmtnl8jehrndlqjkqlyvrcvrgy9'
@@ -24,6 +24,7 @@ describe('useNavItems', () => {
   afterEach(async () => {
     await useSettings().reset()
     await disconnectWallet()
+    await setNodeChain(null)
   })
 
   it('shows the public items in sidebar order with no wallet', () => {
@@ -70,31 +71,44 @@ describe('useNavItems', () => {
   })
 
   it('adds Withdrawals, not Admin, for a connected wallet that is not the administrator', async () => {
-    await useSettings().update({ adminAddress: OTHER })
+    await setNodeChain(69)
     await connectWallet()
     const list = targets(items())
     expect(list).toContain('/withdrawals')
     expect(list).not.toContain('/admin')
   })
 
-  it('adds Admin once the connected address is the administrator, giving twelve items', async () => {
-    await useSettings().update({ adminAddress: ADDRESS })
-    await connectWallet()
+  it('adds Admin once the connected address is the network administrator, giving twelve items', async () => {
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
     const list = items()
     expect(list.value).toHaveLength(12)
     expect(list.value.at(-1)?.to).toBe('/admin')
   })
 
-  it('hides Admin and Withdrawals when the administrator is set but no wallet is connected', async () => {
-    await useSettings().update({ adminAddress: ADDRESS })
+  it('hides Admin on a chain the console does not know', async () => {
+    await setNodeChain(7)
+    await connectWallet(DEVNET_ADMIN)
+    expect(targets(items())).not.toContain('/admin')
+  })
+
+  it('ignores a stored administrator address in the settings', async () => {
+    await setNodeChain(69)
+    await useSettings().update({ adminAddress: OTHER } as never)
+    await connectWallet(OTHER)
+    expect(targets(items())).not.toContain('/admin')
+  })
+
+  it('hides Admin and Withdrawals when no wallet is connected', async () => {
+    await setNodeChain(69)
     const list = targets(items())
     expect(list).not.toContain('/admin')
     expect(list).not.toContain('/withdrawals')
   })
 
   it('hides Admin again after the wallet disconnects', async () => {
-    await useSettings().update({ adminAddress: ADDRESS })
-    await connectWallet()
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
     const list = items()
     expect(targets(list)).toContain('/admin')
     await disconnectWallet()

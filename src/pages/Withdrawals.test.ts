@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
-import { TooltipProvider } from 'nom-ui'
+import { TooltipProvider } from 'nom-ui-vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { ADDRESS, connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
-import { RelayRefusedError } from '@/core/withdrawal-service'
+import { WithdrawalReadService } from '@/core/withdrawal-read-service'
+import { RelayPausedError, RelayRefusedError } from '@/core/withdrawal-service'
 import { setWithdrawalService } from '@/core/composables/useWithdrawals'
 import type { WithdrawalService } from '@/core/withdrawal-service'
 import type { Withdrawal } from '@/core'
@@ -13,7 +14,7 @@ import Withdrawals from './Withdrawals.vue'
 const ZNN_ASSET = '00'.repeat(22) + '14e66318c6318c6318c6'
 const row = (id: string, state: Withdrawal['state']): Withdrawal => ({
   state,
-  item: { outboxId: id.repeat(32), kind: 'L1_WITHDRAWAL', batchId: 5, verified: true, recipient: 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp', assetId: ZNN_ASSET, amount: '250000000', sourceContract: '', inputIndex: 1, outboxIndex: 0, targetContract: null, payload: '' },
+  item: { outboxId: id.repeat(32), kind: 'L1_WITHDRAWAL', batchId: 5n, verified: true, recipient: 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp', assetId: ZNN_ASSET, amount: '250000000', sourceContract: '', inputIndex: 1n, outboxIndex: 0, targetContract: null, payload: '' },
 })
 
 const domains = {
@@ -22,11 +23,13 @@ const domains = {
   released: [] as number[],
   /** The recipient argument of each list call. */
   recipients: [] as (string | undefined)[],
+  /** The signer argument of each relay and release call. */
+  signers: [] as string[],
 }
 
 function fake(rows: Withdrawal[] | ((domainId: number) => Promise<Withdrawal[]>), opts: { paused?: boolean; relayError?: Error; more?: boolean } = {}) {
   const relays: string[] = []
-  domains.listed.length = domains.relayed.length = domains.released.length = domains.recipients.length = 0
+  domains.listed.length = domains.relayed.length = domains.released.length = domains.recipients.length = domains.signers.length = 0
   const service = {
     list: async (domainId: number, recipient?: string) => {
       domains.listed.push(domainId)
@@ -34,13 +37,15 @@ function fake(rows: Withdrawal[] | ((domainId: number) => Promise<Withdrawal[]>)
       return { withdrawals: typeof rows === 'function' ? await rows(domainId) : rows, more: opts.more ?? false }
     },
     relayPaused: async () => opts.paused ?? false,
-    relay: async (domainId: number, id: string) => {
+    relay: async (domainId: number, id: string, signer: string) => {
       if (opts.relayError) throw opts.relayError
+      domains.signers.push(signer)
       domains.relayed.push(domainId)
       relays.push(id)
       return 'ef'.repeat(32)
     },
-    release: async (domainId: number) => {
+    release: async (domainId: number, signer: string) => {
+      domains.signers.push(signer)
       domains.released.push(domainId)
       return 'cd'.repeat(32)
     },
@@ -87,6 +92,14 @@ describe('Withdrawals page', () => {
     }
   })
 
+  it('shows a gateway badge on every row, whatever the gateway says is verified', async () => {
+    await connectWallet()
+    fake(rows)
+    const w = await render()
+    const states = w.findAll('tbody [data-slot="verification-badge"]').map((b) => b.attributes('data-state'))
+    expect(states).toEqual(['gateway', 'gateway', 'gateway', 'gateway'])
+  })
+
   it('offers Relay only for a withdrawal that is ready', async () => {
     await connectWallet()
     fake(rows)
@@ -97,6 +110,16 @@ describe('Withdrawals page', () => {
     expect(w.find('tr[data-state="queued"] button').exists()).toBe(false)
   })
 
+  it('shows a withdrawal whose batch is not final as waiting for finality, with no Relay, and counts it', async () => {
+    await connectWallet()
+    fake([row('05', 'awaitingFinality'), row('01', 'relayable')])
+    const w = await render()
+    expect(w.find('tr[data-state="awaitingFinality"]').text()).toContain('Waiting for finality')
+    expect(w.find('tr[data-state="awaitingFinality"] button').exists()).toBe(false)
+    expect(w.findAll('tbody button').filter((b) => b.text().includes('Relay'))).toHaveLength(1)
+    expect(w.text()).toContain('1 ready to relay, 1 waiting for finality, 0 queued')
+  })
+
   it('relays the chosen withdrawal and shows the sent hash', async () => {
     await connectWallet()
     const relays = fake(rows)
@@ -104,6 +127,7 @@ describe('Withdrawals page', () => {
     await w.find('tr[data-state="relayable"] button').trigger('click')
     await vi.waitFor(() => expect(w.find('[data-slot="withdrawal-sent"]').exists()).toBe(true))
     expect(relays).toEqual(['01'.repeat(32)])
+    expect(domains.signers).toEqual([ADDRESS])
   })
 
   it('disables Relay and says why when relaying is paused', async () => {
@@ -114,6 +138,36 @@ describe('Withdrawals page', () => {
     expect(w.find('tr[data-state="relayable"] button').attributes('disabled')).toBeDefined()
   })
 
+  it('sends nothing, shows the pause and disables Relay when the pause starts after the list loaded', async () => {
+    await connectWallet()
+    const relays = fake(rows, { relayError: new RelayPausedError('Settlement has relaying paused for this domain, so it would refuse this relay.') })
+    const w = await render()
+    expect(w.find('[data-slot="relay-paused"]').exists()).toBe(false)
+    await w.find('tr[data-state="relayable"] button').trigger('click')
+    await vi.waitFor(() => expect(w.find('[data-slot="relay-paused"]').exists()).toBe(true))
+    expect(relays).toEqual([])
+    expect(w.find('tr[data-state="relayable"] button').attributes('disabled')).toBeDefined()
+  })
+
+  it('leaves Relay enabled when a relay flag is still set after its end height', async () => {
+    await connectWallet()
+    fake(rows)
+    const reads = new WithdrawalReadService({
+      gateway: {} as never,
+      reads: {
+        getPauseState: async () => ({ global: null, domains: [{ domainId: 1, relayPaused: true, relayEndHeight: 90 }] }) as never,
+        getFrontierHeight: async () => 100,
+      } as never,
+    })
+    setWithdrawalService({
+      list: async () => ({ withdrawals: rows, more: false }),
+      relayPaused: (domainId: number) => reads.relayPaused(domainId),
+    } as unknown as WithdrawalService)
+    const w = await render()
+    expect(w.find('[data-slot="relay-paused"]').exists()).toBe(false)
+    expect(w.find('tr[data-state="relayable"] button').attributes('disabled')).toBeUndefined()
+  })
+
   it('shows why a relay was refused before any send', async () => {
     await connectWallet()
     fake(rows, { relayError: new RelayRefusedError('The inclusion proof does not rebuild the outbox root the gateway named.') })
@@ -121,6 +175,8 @@ describe('Withdrawals page', () => {
     await w.find('tr[data-state="relayable"] button').trigger('click')
     await vi.waitFor(() => expect(w.find('[data-slot="withdrawal-error"]').exists()).toBe(true))
     expect(w.find('[data-slot="withdrawal-error"]').text()).toContain('does not rebuild')
+    expect(w.find('[data-slot="relay-paused"]').exists()).toBe(false)
+    expect(w.find('tr[data-state="relayable"] button').attributes('disabled')).toBeUndefined()
   })
 
   it('says there is nothing to show when the address has no withdrawals', async () => {

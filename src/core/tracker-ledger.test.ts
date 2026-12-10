@@ -49,6 +49,7 @@ describe('AdminService on recorded pause sends', () => {
       writer: {} as never,
       wallet: {} as never,
       reads: {} as never,
+      tokens: {} as never,
       ledger: liveLedger(),
       storage: {} as never,
       now: () => 0,

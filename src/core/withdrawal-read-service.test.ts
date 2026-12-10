@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { Hash } from 'znn-typescript-sdk'
+import { GatewayClient, ZenoWriter } from 'zeno-client'
+import { Hash, settlement } from 'znn-typescript-sdk'
+import { BatchRefusedError } from './settlement-service'
 import { OutboxProofError, WithdrawalReadService } from './withdrawal-read-service'
-import { result } from '../../test/replay-client'
+import type { CheckedOutbox } from './withdrawal-read-service'
+import { BURN_ASSET, BURN_SOURCE, burnEntry } from '../../test/burn'
+import { decoded, replayClient, result, settlementOf } from '../../test/replay-client'
 
 const ZNN_ASSET = '00'.repeat(22) + '14e66318c6318c6318c6'
 
@@ -13,14 +17,30 @@ interface Rig {
     filters: Record<string, unknown>[]
     processed: Set<string>
     queue: string[]
-    pause: { global: { relayPaused: boolean } | null; domains: { domainId: number; relayPaused: boolean }[] }
+    pause: {
+      global: { relayPaused: boolean; relayEndHeight: number } | null
+      domains: { domainId: number; relayPaused: boolean; relayEndHeight: number }[]
+    }
+    frontier: number
+    frontierFails: boolean
     proof: Record<string, unknown>
     batchRoot: string | null
+    /** The held batch's finalizeAtHeight. */
+    finalizeAt: number
+    frontierReads: number
     queueReads: number
     processedReads: number
     batchReads: number
   }
 }
+
+/** The recorded proof as the client answers it after a root match. */
+const rootChecked = (proof: Record<string, unknown>) => ({
+  ...proof,
+  finalized: false,
+  processedOutbox: false,
+  check: { rootChecked: true },
+})
 
 function rig(): Rig {
   const state: Rig['state'] = {
@@ -30,8 +50,12 @@ function rig(): Rig {
     processed: new Set(),
     queue: [],
     pause: { global: null, domains: [] },
-    proof: result('outbox getOutboxProof 0'),
+    frontier: 100,
+    frontierFails: false,
+    proof: rootChecked(decoded(result('outbox getOutboxProof 0'))),
     batchRoot: result<{ outboxRoot: string }>('outbox getOutboxProof 0').outboxRoot,
+    finalizeAt: 0,
+    frontierReads: 0,
     queueReads: 0,
     processedReads: 0,
     batchReads: 0,
@@ -46,8 +70,10 @@ function rig(): Rig {
             const page = filter.cursor ? Number(filter.cursor) : 0
             const size = Math.ceil(state.items.length / state.pages) || 1
             return {
-              items: state.items.slice(page * size, (page + 1) * size),
-              nextCursor: page + 1 < state.pages ? String(page + 1) : null,
+              unverified: {
+                items: state.items.slice(page * size, (page + 1) * size),
+                nextCursor: page + 1 < state.pages ? String(page + 1) : null,
+              },
             }
           },
         }) as never,
@@ -62,16 +88,21 @@ function rig(): Rig {
         return { list: state.queue.map((id) => ({ outboxId: Hash.parse(id) })) }
       },
       getPauseState: async () => state.pause as never,
+      getFrontierHeight: async () => {
+        state.frontierReads++
+        if (state.frontierFails) throw new Error('node down')
+        return state.frontier
+      },
       getBatch: async () => {
         state.batchReads++
-        return state.batchRoot ? { outboxRoot: Hash.parse(state.batchRoot) } : null
+        return state.batchRoot ? { outboxRoot: Hash.parse(state.batchRoot), finalizeAtHeight: state.finalizeAt } : null
       },
     },
   })
   return { service, state }
 }
 
-const item = (outboxId: string, kind = 'L1_WITHDRAWAL') => ({ outboxId, kind, batchId: 5, verified: true, recipient: 'z1q', assetId: ZNN_ASSET, amount: '9' })
+const item = (outboxId: string, kind = 'L1_WITHDRAWAL') => ({ outboxId, kind, batchId: 5n, verified: true, recipient: 'z1q', assetId: ZNN_ASSET, amount: '9' })
 
 describe('WithdrawalReadService.list', () => {
   it('keeps only L1 withdrawals and names each one\'s state', async () => {
@@ -171,25 +202,56 @@ describe('WithdrawalReadService.list', () => {
 })
 
 describe('WithdrawalReadService.relayPaused', () => {
-  it('is true for a global pause or this domain\'s pause, and false otherwise', async () => {
+  it('is true while a global or this domain\'s relay pause is in force, and false otherwise', async () => {
     const r = rig()
     expect(await r.service.relayPaused(1)).toBe(false)
-    r.state.pause = { global: { relayPaused: true }, domains: [] }
+    r.state.pause = { global: { relayPaused: true, relayEndHeight: 500 }, domains: [] }
     expect(await r.service.relayPaused(1)).toBe(true)
-    r.state.pause = { global: null, domains: [{ domainId: 2, relayPaused: true }] }
+    r.state.pause = { global: null, domains: [{ domainId: 2, relayPaused: true, relayEndHeight: 500 }] }
     expect(await r.service.relayPaused(1)).toBe(false)
-    r.state.pause = { global: null, domains: [{ domainId: 1, relayPaused: true }] }
+    r.state.pause = { global: null, domains: [{ domainId: 1, relayPaused: true, relayEndHeight: 500 }] }
     expect(await r.service.relayPaused(1)).toBe(true)
+  })
+
+  it('ignores a relay flag that is still set after its end height', async () => {
+    const r = rig()
+    r.state.pause = { global: { relayPaused: true, relayEndHeight: 90 }, domains: [] }
+    expect(await r.service.relayPaused(1)).toBe(false)
+    r.state.pause = { global: null, domains: [{ domainId: 1, relayPaused: true, relayEndHeight: 90 }] }
+    expect(await r.service.relayPaused(1)).toBe(false)
+    r.state.pause = { global: null, domains: [{ domainId: 1, relayPaused: true, relayEndHeight: 101 }] }
+    expect(await r.service.relayPaused(1)).toBe(true)
+  })
+
+  it('lets a failed frontier read fail the call', async () => {
+    const r = rig()
+    r.state.frontierFails = true
+    await expect(r.service.relayPaused(1)).rejects.toThrow('node down')
   })
 })
 
 describe('WithdrawalReadService.statesOf', () => {
-  it('marks an unverified withdrawal pending without reading Settlement', async () => {
+  it('marks a withdrawal pending when Settlement holds no entry for its batch, whatever the gateway flag says', async () => {
     const r = rig()
-    const states = await r.service.statesOf(1, [{ ...item('01'.repeat(32)), verified: false }] as never)
+    r.state.batchRoot = null
+    const states = await r.service.statesOf(1, [item('01'.repeat(32))] as never)
     expect(states.get('01'.repeat(32))).toBe('pending')
     expect(r.state.processedReads).toBe(0)
     expect(r.state.queueReads).toBe(0)
+  })
+
+  it('reads Settlement for a withdrawal whose batch it holds, whatever the gateway flag says', async () => {
+    const r = rig()
+    r.state.processed = new Set(['01'.repeat(32)])
+    const states = await r.service.statesOf(1, [{ ...item('01'.repeat(32)), verified: false }] as never)
+    expect(states.get('01'.repeat(32))).toBe('released')
+    expect(r.state.processedReads).toBe(1)
+  })
+
+  it('reads one batch once for several withdrawals in it', async () => {
+    const r = rig()
+    await r.service.statesOf(1, [item('01'.repeat(32)), item('02'.repeat(32))] as never)
+    expect(r.state.batchReads).toBe(1)
   })
 
   it('gives other kinds no entry', async () => {
@@ -198,11 +260,22 @@ describe('WithdrawalReadService.statesOf', () => {
     expect(states.size).toBe(0)
   })
 
-  it('mixes pending and verified states', async () => {
+  it('mixes pending and settled states across batches', async () => {
     const r = rig()
     r.state.processed = new Set(['02'.repeat(32)])
+    const held = new Set([5n])
+    r.service = new WithdrawalReadService({
+      gateway: { client: async () => ({}) as never },
+      reads: {
+        isOutboxProcessed: async (id) => r.state.processed.has(id.toString()),
+        getReleaseQueue: async () => ({ list: [] }),
+        getPauseState: async () => ({}) as never,
+        getFrontierHeight: async () => 0,
+        getBatch: async (_d, batchId) => (held.has(batchId) ? { outboxRoot: Hash.parse('00'.repeat(32)), finalizeAtHeight: 0 } : null),
+      },
+    })
     const states = await r.service.statesOf(1, [
-      { ...item('01'.repeat(32)), verified: false },
+      { ...item('01'.repeat(32)), batchId: 6n },
       item('02'.repeat(32)),
       item('03'.repeat(32)),
     ] as never)
@@ -210,6 +283,31 @@ describe('WithdrawalReadService.statesOf', () => {
       ['01'.repeat(32), 'pending'],
       ['02'.repeat(32), 'released'],
       ['03'.repeat(32), 'relayable'],
+    ])
+  })
+
+  it('marks a withdrawal whose batch the read refuses and keeps the other states', async () => {
+    const r = rig()
+    r.service = new WithdrawalReadService({
+      gateway: { client: async () => ({}) as never },
+      reads: {
+        isOutboxProcessed: async () => false,
+        getReleaseQueue: async () => ({ list: [] }),
+        getPauseState: async () => ({}) as never,
+        getFrontierHeight: async () => 0,
+        getBatch: async (_d, batchId) => {
+          if (batchId === 6n) throw new BatchRefusedError('refused')
+          return { outboxRoot: Hash.parse('00'.repeat(32)), finalizeAtHeight: 0 }
+        },
+      },
+    })
+    const states = await r.service.statesOf(1, [
+      { ...item('01'.repeat(32)), batchId: 6n },
+      item('02'.repeat(32)),
+    ] as never)
+    expect([...states.entries()].sort()).toEqual([
+      ['01'.repeat(32), 'refused'],
+      ['02'.repeat(32), 'relayable'],
     ])
   })
 
@@ -222,54 +320,248 @@ describe('WithdrawalReadService.statesOf', () => {
     const states = await r.service.statesOf(1, r.state.items as never)
     expect(listed.map((w) => [w.item.outboxId, w.state])).toEqual([...states.entries()])
   })
+
+  it('marks an unregistered withdrawal awaiting finality until the frontier reaches its batch\'s finalizeAtHeight', async () => {
+    const r = rig()
+    r.state.frontier = 100
+    r.state.finalizeAt = 101
+    const items = [item('01'.repeat(32)), item('02'.repeat(32))] as never
+    expect([...(await r.service.statesOf(1, items)).values()]).toEqual(['awaitingFinality', 'awaitingFinality'])
+    expect(r.state.frontierReads).toBe(1)
+    r.state.finalizeAt = 100
+    expect([...(await r.service.statesOf(1, items)).values()]).toEqual(['relayable', 'relayable'])
+  })
+
+  it('reads no frontier when no withdrawal\'s batch is held', async () => {
+    const r = rig()
+    r.state.batchRoot = null
+    await r.service.statesOf(1, [item('01'.repeat(32))] as never)
+    expect(r.state.frontierReads).toBe(0)
+  })
+
+  it('fails the whole read when the frontier read rejects', async () => {
+    const r = rig()
+    r.state.frontierFails = true
+    await expect(r.service.statesOf(1, [item('01'.repeat(32))] as never)).rejects.toThrow('node down')
+  })
+
+  it('fails the whole read when a batch read rejects', async () => {
+    const r = rig()
+    r.service = new WithdrawalReadService({
+      gateway: { client: async () => ({}) as never },
+      reads: {
+        isOutboxProcessed: async () => false,
+        getReleaseQueue: async () => ({ list: [] }),
+        getPauseState: async () => ({}) as never,
+        getFrontierHeight: async () => 0,
+        getBatch: async () => {
+          throw new Error('node down')
+        },
+      },
+    })
+    await expect(r.service.statesOf(1, [item('01'.repeat(32))] as never)).rejects.toThrow('node down')
+  })
+})
+
+describe('WithdrawalReadService.withdrawalState', () => {
+  const checked = (over: Partial<CheckedOutbox> & { kind?: string } = {}): CheckedOutbox => ({
+    domainId: 1,
+    batchId: 5n,
+    outboxId: '01'.repeat(32),
+    outboxRoot: '00'.repeat(32),
+    message: { kind: over.kind ?? 'L1_WITHDRAWAL' } as never,
+    finalized: false,
+    processedOutbox: false,
+    ...over,
+  })
+
+  it('is awaiting finality while the checked batch is not final', async () => {
+    const r = rig()
+    expect(await r.service.withdrawalState(checked({ finalized: false }))).toBe('awaitingFinality')
+    expect(r.state.queueReads).toBe(0)
+  })
+
+  it('is relayable once final until Settlement registered the message, then queued or released', async () => {
+    const r = rig()
+    expect(await r.service.withdrawalState(checked({ finalized: true }))).toBe('relayable')
+    expect(r.state.queueReads).toBe(0)
+    expect(await r.service.withdrawalState(checked({ processedOutbox: true }))).toBe('released')
+    r.state.queue = ['01'.repeat(32)]
+    expect(await r.service.withdrawalState(checked({ processedOutbox: true }))).toBe('queued')
+  })
+
+  it('gives a message that is not an L1 withdrawal no state, a burn included', async () => {
+    const r = rig()
+    expect(await r.service.withdrawalState(checked({ kind: 'L1_BURN' }))).toBeNull()
+    expect(await r.service.withdrawalState(checked({ kind: 'L2_DELIVERY' }))).toBeNull()
+  })
 })
 
 describe('WithdrawalReadService.checkProof', () => {
-  it('returns a verified proof that matches the Settlement entry', async () => {
+  const requested = () => result<{ outboxId: string }>('outbox getOutboxProof 0').outboxId
+
+  it('returns the proven message for a root-checked reply (Settlement entry built from the gateway answer)', async () => {
     const r = rig()
-    const proof = await r.service.checkProof(r.state.proof.outboxId as string)
-    expect(proof.verified).toBe(true)
-    expect(r.state.batchReads).toBe(1)
+    const out = await r.service.checkProof(requested().toUpperCase())
+    expect(out.checked).toBe(true)
+    if (!out.checked) return
+    expect(out.proof.outboxId).toBe(requested())
+    expect(out.proof.message.kind).toBe('L2_DELIVERY')
+    expect(out.proof.batchId).toBe(0n)
   })
 
-  it('skips the Settlement entry for an unverified proof', async () => {
+  it("takes the message from the proven bytes, never from the reply's decoded field", async () => {
     const r = rig()
-    r.state.proof = { ...r.state.proof, verified: false }
-    r.state.batchRoot = null
-    const proof = await r.service.checkProof(r.state.proof.outboxId as string)
-    expect(proof.verified).toBe(false)
-    expect(r.state.batchReads).toBe(0)
+    r.state.proof = {
+      ...r.state.proof,
+      decoded: { ...(r.state.proof.decoded as object), kind: 'L1_WITHDRAWAL', recipient: 'z1qpeet8dcjg0m6x6m3tg437wnc42aa2nez2fzth', amount: '999' },
+    }
+    const out = await r.service.checkProof(requested())
+    if (!out.checked) throw new Error('expected a checked proof')
+    expect(out.proof.message.kind).toBe('L2_DELIVERY')
+    expect(out.proof.message.recipient).toBeNull()
+    expect(out.proof.message.amount).toBeNull()
   })
 
-  it('still rebuilds the root for an unverified proof', async () => {
+  it('refuses a proven message whose recomputed id is not the requested one', async () => {
     const r = rig()
-    r.state.proof = { ...r.state.proof, verified: false, outboxRoot: '00'.repeat(32) }
-    await expect(r.service.checkProof('x')).rejects.toThrow(/does not rebuild the outbox root/)
+    const other = 'ab'.repeat(32)
+    const error = await r.service.checkProof(other).catch((e) => e)
+    expect(error).toBeInstanceOf(OutboxProofError)
+    expect(error.message).toContain(other)
+    expect(error.message).toContain(requested())
   })
 
-  it('throws when the proof does not rebuild the named root', async () => {
+  it('refuses a proven message that does not decode', async () => {
     const r = rig()
-    r.state.proof = { ...r.state.proof, outboxRoot: '00'.repeat(32) }
-    await expect(r.service.checkProof('x')).rejects.toThrow(OutboxProofError)
-    expect(r.state.batchReads).toBe(0)
+    r.state.proof = { ...r.state.proof, message: '00' }
+    await expect(r.service.checkProof(requested())).rejects.toThrow(OutboxProofError)
+    await expect(r.service.checkProof(requested())).rejects.toThrow(/does not decode/)
   })
 
-  it('throws before reading Settlement when the proof is malformed', async () => {
+  it('returns the gateway answer unchecked when the root was not checked, with no decode', async () => {
     const r = rig()
-    r.state.proof = { ...r.state.proof, inclusionProof: (r.state.proof.inclusionProof as string) + '00' }
-    await expect(r.service.checkProof('x')).rejects.toThrow(/malformed/)
-    expect(r.state.batchReads).toBe(0)
+    r.state.proof = { outboxId: requested(), unverified: { ...(r.state.proof as object), message: '00' }, check: { rootChecked: false } }
+    const out = await r.service.checkProof(requested())
+    expect(out.checked).toBe(false)
+    expect(out.checked ? null : out.outboxId).toBe(requested())
   })
 
-  it('throws when Settlement holds a different root', async () => {
+  it('builds the console message for a burn and gives it no recipient', async () => {
     const r = rig()
-    r.state.batchRoot = '11'.repeat(32)
-    await expect(r.service.checkProof('x')).rejects.toThrow(/does not match the one Settlement recorded/)
+    const burn = Buffer.concat([
+      Buffer.alloc(32, 0x33),
+      Buffer.from('000000000000048c', 'hex'),
+      Buffer.from('00000000', 'hex'),
+      Buffer.from('02', 'hex'),
+      Buffer.from('000000000000000000000000000000000000000000000102030405060708090a', 'hex'),
+      Buffer.from('000000000000000000000000000000000000000000000000000000000000012c', 'hex'),
+      Buffer.from('00000000', 'hex'),
+    ])
+    const id = settlement.outboxId(1, 2n, 1164n, 0).toString()
+    r.state.proof = {
+      domainId: 1,
+      batchId: 2n,
+      outboxId: id,
+      outboxRoot: '00'.repeat(32),
+      message: burn.toString('hex'),
+      inclusionProof: '00000000',
+      decoded: {},
+      finalized: false,
+      processedOutbox: false,
+      check: { rootChecked: true },
+    }
+    const out = await r.service.checkProof(id)
+    if (!out.checked) throw new Error('expected a checked proof')
+    expect(out.proof.message).toMatchObject({
+      kind: 'L1_BURN',
+      recipient: null,
+      targetContract: null,
+      amount: '300',
+      assetId: '000000000000000000000000000000000000000000000102030405060708090a',
+    })
+  })
+  it('shows a proven message whose input index exceeds a safe integer, exactly', async () => {
+    const r = rig()
+    const index = 2n ** 60n
+    const burn = Buffer.concat([
+      Buffer.alloc(32, 0x33),
+      Buffer.from(index.toString(16).padStart(16, '0'), 'hex'),
+      Buffer.from('00000000', 'hex'),
+      Buffer.from('02', 'hex'),
+      Buffer.from('000000000000000000000000000000000000000000000102030405060708090a', 'hex'),
+      Buffer.from('000000000000000000000000000000000000000000000000000000000000012c', 'hex'),
+      Buffer.from('00000000', 'hex'),
+    ])
+    const id = settlement.outboxId(1, 2n, index, 0).toString()
+    r.state.proof = {
+      domainId: 1,
+      batchId: 2n,
+      outboxId: id,
+      outboxRoot: '00'.repeat(32),
+      message: burn.toString('hex'),
+      inclusionProof: '00000000',
+      decoded: {},
+      finalized: false,
+      processedOutbox: false,
+      check: { rootChecked: true },
+    }
+    const out = await r.service.checkProof(id)
+    if (!out.checked) throw new Error('expected a checked proof')
+    expect(out.proof.message.inputIndex).toBe(index)
   })
 
-  it('throws when Settlement has no entry for a verified proof', async () => {
-    const r = rig()
-    r.state.batchRoot = null
-    await expect(r.service.checkProof('x')).rejects.toThrow(/Settlement has no batch 0/)
+  it('checks a proof whose batch id and input index are 2^64 - 1 without narrowing them', async () => {
+    const MAX = 2n ** 64n - 1n
+    const message = Buffer.from(
+      new ZenoWriter()
+        .bytes32(new Uint8Array(32).fill(0x33))
+        .u64(MAX)
+        .u32(0)
+        .u8(2)
+        .bytes32(Buffer.from(BURN_ASSET, 'hex'))
+        .u256(300n)
+        .bytes(new Uint8Array())
+        .finish()
+    )
+    const root = settlement.outboxProofRoot(message, Buffer.from('00000000', 'hex')).toString()
+    const id = settlement.outboxId(1, MAX, MAX, 0).toString()
+    const reply = {
+      domainId: 1,
+      batchId: MAX.toString(),
+      outboxId: id,
+      outboxRoot: root,
+      message: message.toString('hex'),
+      inclusionProof: '00000000',
+      decoded: {
+        outboxId: id,
+        sourceContract: BURN_SOURCE,
+        inputIndex: MAX.toString(),
+        outboxIndex: 0,
+        kind: 'L1_BURN',
+        targetContract: null,
+        recipient: null,
+        assetId: BURN_ASSET,
+        amount: '300',
+        payload: '',
+      },
+      processedOutbox: false,
+    }
+    const { client } = replayClient([
+      { name: 'max burn proof', method: 'zeno_getOutboxProof', params: [id], response: { result: reply } },
+    ])
+    const source = {
+      ...settlementOf({}),
+      batch: async () => burnEntry({ outboxRoot: Hash.parse(root) }),
+      nextBatchId: async () => 2n ** 64n,
+    }
+    const gateway = new GatewayClient(client, { settlement: source })
+    const service = new WithdrawalReadService({ gateway: { client: async () => gateway }, reads: {} as never })
+    const out = await service.checkProof(id)
+    expect(out.checked).toBe(true)
+    if (!out.checked) return
+    expect(out.proof.batchId).toBe(MAX)
+    expect(out.proof.message.inputIndex).toBe(MAX)
+    expect(out.proof.message.kind).toBe('L1_BURN')
   })
 })

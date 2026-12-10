@@ -4,7 +4,7 @@ import { defineComponent, h } from 'vue'
 import { DomainInconsistentError } from 'zeno-client'
 import { SettlementService, useSettings } from '@/core'
 import { useDomainHeads, useDomains } from '@/core'
-import { altered, call } from '../../test/replay-client'
+import { altered, call, decoded } from '../../test/replay-client'
 import type { RecordedCall } from '../../test/replay-client'
 import { mountAt, useFakeClient, useRecordedGateway } from '../../test/helpers'
 import DomainInputs from './DomainInputs.vue'
@@ -28,7 +28,7 @@ function listDomains(ids: number[], getDomains = vi.fn(async () => ({ count: ids
   return getDomains
 }
 
-const headWith = (status: string, inconsistentAt: number | null = null): RecordedCall => ({
+const headWith = (status: string, inconsistentAt: string | null = null): RecordedCall => ({
   ...call('getHead'),
   response: { result: { ...(call('getHead').response.result as object), status, inconsistentAt } },
 })
@@ -105,7 +105,7 @@ describe('DomainLayout', () => {
   })
 
   it('shows the inconsistent banner and a destructive status for an INCONSISTENT head', async () => {
-    useRecordedGateway([headWith('INCONSISTENT', 2)])
+    useRecordedGateway([headWith('INCONSISTENT', '2')])
     listDomains([1])
     await useDomains().load()
     const { wrapper } = await mountAt('/domains/1', routes)
@@ -121,7 +121,7 @@ describe('DomainLayout', () => {
         throw new DomainInconsistentError('domain inconsistent', -32010)
       }),
     })
-    client.getHead.mockResolvedValue(altered('getHead', (r) => { r.status = 'INCONSISTENT'; r.inconsistentAt = 2 }).response.result)
+    client.getHead.mockResolvedValue({ unverified: decoded(altered('getHead', (r) => { r.status = 'INCONSISTENT'; r.inconsistentAt = '2' }).response.result) })
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     listDomains([1])
     await useDomains().load()

@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { Alert, AlertDescription, AlertTitle } from 'nom-ui'
+import { Alert, AlertDescription, AlertTitle } from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
 
 defineProps<{
   domainId: number
   /** The batch the domain turned inconsistent at, when the gateway named one. */
-  inconsistentAt: number | null
+  inconsistentAt: bigint | null
   detail?: string
 }>()
 </script>

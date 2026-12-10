@@ -36,18 +36,18 @@ describe('DomainInputs', () => {
     wrapper.unmount()
   })
 
-  it('shows a verified and a pending badge per row', async () => {
+  it('shows a gateway badge per row, whatever the gateway says is verified', async () => {
     const mixed = [items[0], { ...items[1], verified: false }]
     useFakeClient({ getInputs: vi.fn(async () => pageOf(mixed)) })
     const { wrapper } = await render()
     const states = wrapper.findAll('[data-slot="input-table"] [data-slot="verification-badge"]').map((b) => b.attributes('data-state'))
-    expect(states).toEqual(['verified', 'pending'])
+    expect(states).toEqual(['gateway', 'gateway'])
     wrapper.unmount()
   })
 
   it('shows an inconsistent badge on every row when the domain head is INCONSISTENT', async () => {
     const client = useFakeClient({ getInputs: vi.fn(async () => pageOf(items)) })
-    client.getHead.mockResolvedValue(altered('getHead', (r) => { r.status = 'INCONSISTENT'; r.inconsistentAt = 2 }).response.result)
+    client.getHead.mockResolvedValue({ unverified: altered('getHead', (r) => { r.status = 'INCONSISTENT'; r.inconsistentAt = 2 }).response.result })
     const { wrapper } = await render()
     await vi.waitFor(() => expect(useDomainHeads().heads.value[1]?.status).toBe('INCONSISTENT'))
     await flushPromises()
@@ -113,7 +113,7 @@ describe('DomainInputs', () => {
     const { wrapper } = await render()
     await vi.waitFor(() => expect(useDomainHeads().heads.value[1]).toBeDefined())
     const before = client.getInputs.mock.calls.length
-    advanceHead(9)
+    advanceHead(9n)
     await vi.waitFor(() => expect(client.getInputs.mock.calls.length).toBe(before + 1))
     wrapper.unmount()
   })
@@ -140,7 +140,7 @@ describe('DomainInputs', () => {
     await vi.waitFor(() => expect(wrapper.find('[data-slot="page-number"]').text()).toBe('Page 2'))
     await vi.waitFor(() => expect(useDomainHeads().heads.value[1]).toBeDefined())
     const before = getInputs.mock.calls.length
-    advanceHead(9)
+    advanceHead(9n)
     await flushPromises()
     expect(getInputs.mock.calls.length).toBe(before)
     wrapper.unmount()

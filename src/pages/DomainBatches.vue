@@ -11,7 +11,7 @@ import {
   PaginationNext,
   PaginationPrevious,
   Skeleton,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { SettlementService, usePagedList } from '@/core'
 import { useMomentumTick } from '@/core'
 import BatchTable from '@/components/BatchTable.vue'

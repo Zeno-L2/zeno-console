@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ToggleGroup, ToggleGroupItem } from 'nom-ui'
+import { ToggleGroup, ToggleGroupItem } from 'nom-ui-vue'
 import type { TagName } from 'zeno-client'
 
 defineProps<{ modelValue: TagName }>()

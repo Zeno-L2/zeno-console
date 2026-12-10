@@ -85,6 +85,18 @@ describe('useSearch', () => {
     expect(probes.contract).toHaveBeenCalledWith(HASH)
   })
 
+  it('routes a contract answer whose root was not checked, read from unverified', async () => {
+    serve({
+      contract: async () => ({
+        unverified: { result: { codeHash: 'cd'.repeat(32) } },
+        check: { proofs: 1, rootChecked: false, pathsChecked: true },
+      }),
+    })
+    const { router, push } = fakeRouter()
+    expect(await useSearch().navigate(router, HASH)).toBe('found')
+    expect(push).toHaveBeenCalledWith(`/contracts/${defaultDomainId.value}/${HASH}`)
+  })
+
   it('does not route a contract answer with a null code hash', async () => {
     serve({ contract: async () => ({ result: { codeHash: null } }) })
     const { router, push } = fakeRouter()

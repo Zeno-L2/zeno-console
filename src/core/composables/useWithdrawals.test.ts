@@ -1,0 +1,114 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { ADDRESS, connectWallet, disconnectWallet } from './call-test-helpers'
+import { vi } from 'vitest'
+import { GatewayService } from '../gateway-service'
+import { SettlementService } from '../settlement-service'
+import { setWithdrawalService, useWithdrawals } from './useWithdrawals'
+import type { WithdrawalService } from '../withdrawal-service'
+
+const RELEASED = 'cd'.repeat(32)
+
+function fake(over: Partial<Record<'relay' | 'release', (...args: never[]) => Promise<string>>> = {}) {
+  const calls: { method: string; args: unknown[] }[] = []
+  setWithdrawalService({
+    relay: async (...args: unknown[]) => {
+      calls.push({ method: 'relay', args })
+      return over.relay ? (over.relay as (...a: unknown[]) => Promise<string>)(...args) : 'ef'.repeat(32)
+    },
+    release: async (...args: unknown[]) => {
+      calls.push({ method: 'release', args })
+      return over.release ? (over.release as (...a: unknown[]) => Promise<string>)(...args) : RELEASED
+    },
+  } as unknown as WithdrawalService)
+  return calls
+}
+
+describe('useWithdrawals sends', () => {
+  beforeEach(() => {
+    const w = useWithdrawals()
+    w.error.value = null
+    w.lastHash.value = null
+  })
+
+  afterEach(async () => {
+    await disconnectWallet()
+    setWithdrawalService(null)
+  })
+
+  it('relays and releases as the connected address', async () => {
+    await connectWallet()
+    const calls = fake()
+    const w = useWithdrawals()
+    await w.relay(2, '0a'.repeat(32))
+    await w.release(2)
+    expect(calls).toEqual([
+      { method: 'relay', args: [2, '0a'.repeat(32), ADDRESS] },
+      { method: 'release', args: [2, ADDRESS] },
+    ])
+    expect(w.error.value).toBeNull()
+  })
+
+  it('sets an error and sends nothing on a relay with no connected wallet', async () => {
+    const calls = fake()
+    const w = useWithdrawals()
+    await w.relay(2, '0a'.repeat(32))
+    expect(w.error.value).toBe('Connect a wallet first.')
+    expect(w.lastHash.value).toBeNull()
+    expect(calls).toEqual([])
+  })
+
+  it('sets an error and sends nothing on a release with no connected wallet', async () => {
+    const calls = fake()
+    const w = useWithdrawals()
+    await w.release(2)
+    expect(w.error.value).toBe('Connect a wallet first.')
+    expect(w.lastHash.value).toBeNull()
+    expect(calls).toEqual([])
+  })
+
+  it('shows the service error and keeps no hash when the relay fails', async () => {
+    await connectWallet()
+    fake({
+      relay: async () => {
+        throw new Error('The wallet published this send from z1other.')
+      },
+    })
+    const w = useWithdrawals()
+    await w.relay(2, '0a'.repeat(32))
+    expect(w.error.value).toContain('z1other')
+    expect(w.lastHash.value).toBeNull()
+  })
+})
+
+describe('useWithdrawals relay pause', () => {
+  afterEach(() => {
+    setWithdrawalService(null)
+    vi.restoreAllMocks()
+  })
+
+  function node(relayEndHeight: number, frontier: number) {
+    vi.spyOn(GatewayService, 'getInstance').mockReturnValue({
+      client: async () => ({ getOutbox: async () => ({ unverified: { items: [], nextCursor: null } }) }),
+    } as never)
+    vi.spyOn(SettlementService, 'getInstance').mockReturnValue({
+      getPauseState: async () => ({ global: null, domains: [{ domainId: 1, relayPaused: true, relayEndHeight }] }),
+      getFrontierHeight: async () => frontier,
+    } as never)
+  }
+
+  it('reads the live frontier, so a relay flag past its end does not pause', async () => {
+    node(90, 100)
+    const w = useWithdrawals()
+    await w.load(1, null)
+    expect(w.error.value).toBeNull()
+    expect(w.relayPaused.value).toBe(false)
+  })
+
+  it('pauses while the relay flag is in force at the live frontier', async () => {
+    node(500, 100)
+    const w = useWithdrawals()
+    await w.load(1, null)
+    expect(w.error.value).toBeNull()
+    expect(w.relayPaused.value).toBe(true)
+  })
+})

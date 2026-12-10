@@ -22,9 +22,9 @@ function follow(domainId: number) {
 
 /** Stands in for the connected client. It tags each head with the URL the service held at call time. */
 function useClient(impl?: (domainId: number, url: string) => Promise<unknown>) {
-  getHead = vi.fn(async (domainId: number) =>
-    impl ? impl(domainId, service.getUrl()) : head({ url: service.getUrl() })
-  )
+  getHead = vi.fn(async (domainId: number) => ({
+    unverified: await (impl ? impl(domainId, service.getUrl()) : head({ url: service.getUrl() })),
+  }))
   vi.spyOn(service, 'client').mockResolvedValue({ getHead } as never)
 }
 

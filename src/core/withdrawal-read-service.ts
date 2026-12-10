@@ -1,20 +1,30 @@
 import { Hash, settlement } from 'znn-typescript-sdk'
 import type { SettlementPauseInfo } from 'znn-typescript-sdk'
-import type { GatewayClient, OutboxItem, OutboxProofResult } from 'zeno-client'
+import { OutboxKind, decodeOutboxMessage } from 'zeno-client'
+import type { GatewayClient, OutboxItem, OutboxJson, OutboxMessage, OutboxProofReply } from 'zeno-client'
 import { GatewayService } from './gateway-service'
-import { SettlementService } from './settlement-service'
+import { BatchRefusedError, SettlementService } from './settlement-service'
+import { inForce } from './pause'
 
 const fromHex = (hex: string): Uint8Array => Uint8Array.from(Buffer.from(hex, 'hex'))
+
+const toHex = (bytes: Uint8Array): string => Buffer.from(bytes).toString('hex')
 
 /**
  * Where one withdrawal stands:
  *
- * - `pending`: its batch is not accepted on L1 yet.
- * - `relayable`: the batch is accepted and Settlement has not registered the message.
+ * - `pending`: Settlement on the node does not hold its batch yet.
+ * - `awaitingFinality`: the batch is accepted but not final, and
+ *   Settlement refuses a relay until it is.
+ * - `relayable`: the batch is final and Settlement has not registered
+ *   the message.
  * - `queued`: Settlement registered it and holds it in the release queue.
  * - `released`: registered and no longer queued.
+ * - `refused`: the console refused the node's record of its batch (an
+ *   id out of range, an unsafe field, or another batch or domain), so
+ *   no state is shown.
  */
-export type WithdrawalState = 'pending' | 'relayable' | 'queued' | 'released'
+export type WithdrawalState = 'pending' | 'awaitingFinality' | 'relayable' | 'queued' | 'released' | 'refused'
 
 export interface Withdrawal {
   item: OutboxItem
@@ -36,9 +46,33 @@ export interface WithdrawalReads {
   isOutboxProcessed(outboxId: Hash): Promise<boolean>
   getReleaseQueue(domainId: number, pageIndex: number, pageSize: number): Promise<{ list: { outboxId: Hash }[] }>
   getPauseState(): Promise<SettlementPauseInfo>
-  /** The batch entry Settlement holds, for the outbox root. */
-  getBatch(domainId: number, batchId: number): Promise<{ outboxRoot: Hash } | null>
+  getFrontierHeight(): Promise<number>
+  /**
+   * The batch entry Settlement holds, for the outbox root and the
+   * height at which the batch is final.
+   */
+  getBatch(domainId: number, batchId: bigint): Promise<{ outboxRoot: Hash; finalizeAtHeight: number } | null>
 }
+
+/** An outbox message the console decoded from the proven bytes. */
+export interface CheckedOutbox {
+  domainId: number
+  batchId: bigint
+  outboxId: string
+  outboxRoot: string
+  message: OutboxJson
+  finalized: boolean
+  processedOutbox: boolean
+}
+
+/**
+ * The console's read of an outbox proof. `checked` is false when
+ * Settlement on the node does not hold the batch, so the answer is the
+ * gateway's word.
+ */
+export type OutboxCheck =
+  | { checked: true; proof: CheckedOutbox; raw: Exclude<OutboxProofReply, { unverified: unknown }> }
+  | { checked: false; outboxId: string; raw: OutboxProofReply }
 
 /** Raised when an outbox inclusion proof fails a check. */
 export class OutboxProofError extends Error {
@@ -53,9 +87,7 @@ export class OutboxProofError extends Error {
  * proof, and compares it with the root the gateway named. Returns the
  * rebuilt root. Throws OutboxProofError.
  */
-export function rebuildOutboxRoot(
-  proof: Pick<OutboxProofResult, 'message' | 'inclusionProof' | 'outboxRoot'>
-): string {
+export function rebuildOutboxRoot(proof: { message: string; inclusionProof: string; outboxRoot: string }): string {
   let rebuilt: string
   try {
     rebuilt = settlement.outboxProofRoot(fromHex(proof.message), fromHex(proof.inclusionProof)).toString()
@@ -72,7 +104,7 @@ export function rebuildOutboxRoot(
  * Compares a rebuilt root with Settlement's entry for the batch. Throws
  * OutboxProofError when the entry is null or its root differs.
  */
-export function matchSettlementRoot(batchId: number, rebuilt: string, entry: { outboxRoot: Hash } | null): void {
+export function matchSettlementRoot(batchId: bigint, rebuilt: string, entry: { outboxRoot: Hash } | null): void {
   if (!entry) throw new OutboxProofError(`Settlement has no batch ${batchId}.`)
   if (entry.outboxRoot.toString() !== rebuilt) {
     throw new OutboxProofError('The outbox root does not match the one Settlement recorded for the batch.')
@@ -101,6 +133,7 @@ export class WithdrawalReadService {
           isOutboxProcessed: (id) => settlementService.isOutboxProcessed(id),
           getReleaseQueue: (domainId, page, size) => settlementService.getReleaseQueue(domainId, page, size),
           getPauseState: () => settlementService.getPauseState(),
+          getFrontierHeight: () => settlementService.getFrontierHeight(),
           getBatch: (domainId, batchId) => settlementService.getBatch(domainId, batchId),
         },
       })
@@ -115,7 +148,8 @@ export class WithdrawalReadService {
     let cursor: string | null | undefined
     let pages = 0
     do {
-      const page = await client.getOutbox({ domainId, ...(recipient ? { recipient } : {}), toBatch: 'latest', cursor })
+      const page = (await client.getOutbox({ domainId, ...(recipient ? { recipient } : {}), toBatch: 'latest', cursor }))
+        .unverified
       items.push(...page.items.filter((i) => i.kind === 'L1_WITHDRAWAL'))
       cursor = page.nextCursor
       pages++
@@ -128,24 +162,54 @@ export class WithdrawalReadService {
     return { withdrawals: kept.map((item) => ({ item, state: states.get(item.outboxId) as WithdrawalState })), more }
   }
 
-  /** State of each L1_WITHDRAWAL item, keyed by outboxId. Other kinds have no entry. */
+  /**
+   * State of each L1_WITHDRAWAL item, keyed by outboxId. Other kinds
+   * have no entry. A withdrawal is pending until Settlement holds its
+   * batch; the gateway's `verified` flag is not read. An unregistered
+   * withdrawal is `awaitingFinality` until the node's frontier reaches
+   * its batch's `finalizeAtHeight`. A withdrawal whose batch the batch
+   * read refuses is `refused`, and the others keep their states.
+   */
   async statesOf(domainId: number, items: OutboxItem[]): Promise<Map<string, WithdrawalState>> {
     const withdrawals = items.filter((i) => i.kind === 'L1_WITHDRAWAL')
     const states = new Map<string, WithdrawalState>()
-    const verified = withdrawals.filter((i) => i.verified)
-    for (const item of withdrawals) {
-      if (!item.verified) states.set(item.outboxId, 'pending')
-    }
-    if (verified.length === 0) return states
-
-    const queued = await this.queuedIds(domainId)
+    // The finalizeAtHeight of each batch Settlement holds.
+    const held = new Map<bigint, number>()
+    const refused = new Set<bigint>()
     await Promise.all(
-      verified.map(async (item) => {
+      [...new Set(withdrawals.map((i) => i.batchId))].map(async (batchId) => {
+        try {
+          const entry = await this.deps.reads.getBatch(domainId, batchId)
+          if (entry !== null) held.set(batchId, entry.finalizeAtHeight)
+        } catch (error) {
+          if (!(error instanceof BatchRefusedError)) throw error
+          refused.add(batchId)
+        }
+      })
+    )
+    const open = withdrawals.filter((i) => held.has(i.batchId))
+    for (const item of withdrawals) {
+      if (refused.has(item.batchId)) states.set(item.outboxId, 'refused')
+      else if (!held.has(item.batchId)) states.set(item.outboxId, 'pending')
+    }
+    if (open.length === 0) return states
+
+    const [queued, frontier] = await Promise.all([this.queuedIds(domainId), this.deps.reads.getFrontierHeight()])
+    await Promise.all(
+      open.map(async (item) => {
         const processed = await this.deps.reads.isOutboxProcessed(Hash.parse(item.outboxId))
-        states.set(item.outboxId, !processed ? 'relayable' : queued.has(item.outboxId) ? 'queued' : 'released')
+        if (processed) states.set(item.outboxId, queued.has(item.outboxId) ? 'queued' : 'released')
+        else states.set(item.outboxId, frontier >= (held.get(item.batchId) as number) ? 'relayable' : 'awaitingFinality')
       })
     )
     return states
+  }
+
+  /** The state of a checked message; null unless it is a withdrawal. */
+  async withdrawalState(proof: CheckedOutbox): Promise<WithdrawalState | null> {
+    if (proof.message.kind !== 'L1_WITHDRAWAL') return null
+    if (!proof.processedOutbox) return proof.finalized ? 'relayable' : 'awaitingFinality'
+    return (await this.queuedIds(proof.domainId)).has(proof.outboxId) ? 'queued' : 'released'
   }
 
   private async queuedIds(domainId: number): Promise<Set<string>> {
@@ -157,28 +221,79 @@ export class WithdrawalReadService {
     }
   }
 
-  /** True when relay sends are paused for the domain, globally or for it alone. */
+  /** True when a relay pause is in force globally or for the domain. */
   async relayPaused(domainId: number): Promise<boolean> {
-    const pause = await this.deps.reads.getPauseState()
-    return (
-      pause.global?.relayPaused === true || pause.domains.some((d) => d.domainId === domainId && d.relayPaused)
+    const [pause, frontier] = await Promise.all([
+      this.deps.reads.getPauseState(),
+      this.deps.reads.getFrontierHeight(),
+    ])
+    const global = pause.global
+    if (global && inForce(global.relayPaused, global.relayEndHeight, frontier)) return true
+    return pause.domains.some(
+      (d) => d.domainId === domainId && inForce(d.relayPaused, d.relayEndHeight, frontier)
     )
   }
 
   /**
-   * Fetches the proof and runs rebuildOutboxRoot. When proof.verified is
-   * true it then reads Settlement's batch entry and runs
-   * matchSettlementRoot. When it is false, Settlement has no entry yet, so
-   * the Settlement comparison is skipped and the caller shows Pending.
-   * Throws OutboxProofError.
+   * Reads the proof through the client, which checks it against the
+   * root Settlement records. When the root was checked, decodes the
+   * proven message, recomputes its outbox id and compares it with the
+   * requested id. Throws OutboxProofError when the proven bytes are not
+   * the requested message.
    */
-  async checkProof(outboxId: string): Promise<OutboxProofResult> {
+  async checkProof(outboxId: string): Promise<OutboxCheck> {
+    const id = outboxId.toLowerCase()
     const client = await this.deps.gateway.client()
-    const proof = await client.getOutboxProof(outboxId)
-    const rebuilt = rebuildOutboxRoot(proof)
-    if (proof.verified) {
-      matchSettlementRoot(proof.batchId, rebuilt, await this.deps.reads.getBatch(proof.domainId, proof.batchId))
+    const reply = await client.getOutboxProof(id)
+    if ('unverified' in reply || !reply.check.rootChecked) {
+      return { checked: false, outboxId: reply.outboxId, raw: reply }
     }
-    return proof
+    let msg: OutboxMessage
+    try {
+      msg = decodeOutboxMessage(fromHex(reply.message))
+    } catch (error) {
+      throw new OutboxProofError(`The proven message does not decode: ${(error as Error).message}`)
+    }
+    const got = settlement.outboxId(reply.domainId, reply.batchId, msg.inputIndex, msg.outboxIndex).toString()
+    if (got !== id) throw new OutboxProofError(`The proven message is outbox message ${got}, not ${id}.`)
+    return {
+      checked: true,
+      proof: {
+        domainId: reply.domainId,
+        batchId: reply.batchId,
+        outboxId: id,
+        outboxRoot: reply.outboxRoot,
+        message: outboxJsonOf(id, msg),
+        finalized: reply.finalized,
+        processedOutbox: reply.processedOutbox,
+      },
+      raw: reply,
+    }
+  }
+}
+
+/** The proven message as gateway JSON, built from the decoded bytes. */
+function outboxJsonOf(outboxId: string, msg: OutboxMessage): OutboxJson {
+  const base = {
+    outboxId,
+    sourceContract: toHex(msg.sourceContract.getBytes()),
+    inputIndex: msg.inputIndex,
+    outboxIndex: msg.outboxIndex,
+    payload: toHex(msg.payload),
+  }
+  switch (msg.kind) {
+    case OutboxKind.L2_DELIVERY:
+      return { ...base, kind: 'L2_DELIVERY', targetContract: toHex(msg.targetContract.getBytes()), recipient: null, assetId: null, amount: null }
+    case OutboxKind.L1_WITHDRAWAL:
+      return {
+        ...base,
+        kind: 'L1_WITHDRAWAL',
+        targetContract: null,
+        recipient: msg.recipient.toString(),
+        assetId: toHex(msg.assetId.getBytes()),
+        amount: msg.amount.toString(),
+      }
+    case OutboxKind.L1_BURN:
+      return { ...base, kind: 'L1_BURN', targetContract: null, recipient: null, assetId: toHex(msg.assetId.getBytes()), amount: msg.amount.toString() }
   }
 }

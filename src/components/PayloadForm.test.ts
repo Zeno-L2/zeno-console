@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { h } from 'vue'
-import { Address, TooltipProvider } from 'nom-ui'
+import { Address, TooltipProvider } from 'nom-ui-vue'
 import PayloadForm from './PayloadForm.vue'
 
 const ADDRESS = 'z1qpeet8dcjg0m6x6m3tg437wnc42aa2nez2fzth'
@@ -14,9 +14,9 @@ const params = [
   { name: 'tag', type: 'bytes16' },
 ]
 
-function render(modelValue: string[]) {
+function render(modelValue: string[], fields: { name: string; type: string }[] = params) {
   return mount({
-    render: () => h(TooltipProvider, null, () => h(PayloadForm, { params, modelValue } as never)),
+    render: () => h(TooltipProvider, null, () => h(PayloadForm, { params: fields, modelValue } as never)),
   })
 }
 
@@ -55,5 +55,60 @@ describe('PayloadForm 32-byte fields', () => {
     expect(form.emitted('update:modelValue')?.[0]).toEqual([['', ZNN, '', '']])
     await buttons[1].trigger('click')
     expect(form.emitted('update:modelValue')?.[1]).toEqual([['', 'zts1qsrxxxxxxxxxxxxxmrhjll', '', '']])
+  })
+})
+
+describe('PayloadForm assetId fields', () => {
+  const assetParams = [
+    { name: 'token', type: 'assetId' },
+    { name: 'note', type: 'bytes32' },
+  ]
+
+  it('offers ZNN and QSR on every assetId field, whatever its name', async () => {
+    const w = render(['', ''], assetParams)
+    const shortcuts = w.findAll('[data-slot="asset-shortcuts"]')
+    expect(shortcuts).toHaveLength(1)
+    const buttons = shortcuts[0].findAll('button')
+    expect(buttons.map((b) => b.text())).toEqual(['ZNN', 'QSR'])
+    await buttons[0].trigger('click')
+    expect(w.findComponent(PayloadForm).emitted('update:modelValue')?.[0]).toEqual([[ZNN, '']])
+  })
+
+  it('hints at hex or a zts1 token standard under an empty assetId field', () => {
+    const w = render(['', ''], assetParams)
+    const hints = w.findAll('[data-slot="key-hint"]')
+    expect(hints).toHaveLength(2)
+    expect(hints[0].text()).toBe('An asset id as hex, or a zts1 token standard.')
+    expect(hints[1].text()).toContain('z1 address')
+  })
+
+  const ZNN_ASSET = '0000000000000000000000000000000000000000000014e66318c6318c6318c6'
+
+  it('shows the full token standard and the full asset id a zts1 entry signs', () => {
+    const line = render([ZNN, ''], assetParams).find('[data-slot="resolved"]')
+    expect(line.text()).toContain(ZNN)
+    expect(line.text()).toContain(ZNN_ASSET)
+  })
+
+  it('shows the token standard behind a canonical hex asset id, in full', () => {
+    const line = render([`0x${ZNN_ASSET}`, ''], assetParams).find('[data-slot="resolved"]')
+    expect(line.exists()).toBe(true)
+    expect(line.text()).toContain(ZNN)
+    expect(line.text()).toContain(ZNN_ASSET)
+  })
+
+  it('shows no resolved token for a non-canonical hex asset id', () => {
+    const w = render(['11'.repeat(32), ''], assetParams)
+    expect(w.findAll('[data-slot="resolved"]')).toHaveLength(0)
+  })
+
+  it('shows the asset id a token standard resolved to, and never a caller', () => {
+    const asset = render([ZNN, ''], assetParams)
+    const lines = asset.findAll('[data-slot="resolved"]')
+    expect(lines).toHaveLength(1)
+    expect(lines[0].text()).toContain('Resolved: asset id of')
+    const address = render([ADDRESS, ''], assetParams)
+    expect(address.findAll('[data-slot="resolved"]')).toHaveLength(0)
+    expect(address.text()).not.toContain('caller')
   })
 })

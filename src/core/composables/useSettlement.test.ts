@@ -16,7 +16,7 @@ describe('useSettlement', () => {
     expect(s.pause.value?.global?.submitPaused).toBe(true)
     expect(s.periphery.value?.znnPerByteOfState).toBe(200n)
     expect(s.executors.value).toHaveLength(1)
-    expect(s.challenges.value[0].dueHeight).toBe(1801)
+    expect(s.challenges.value[0].dueHeight).toBe(1800)
     expect(s.frontierHeight.value).toBe(1000)
     expect(s.isLoading.value).toBe(false)
   })

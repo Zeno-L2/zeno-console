@@ -6,6 +6,7 @@ import {
   Alert,
   AlertDescription,
   AlertTitle,
+  Amount,
   Badge,
   Card,
   CardContent,
@@ -20,17 +21,17 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
 import { VerificationBadge } from '@/components'
-import { daModeLabel } from '@/core'
+import { daModeLabel, formatZnn } from '@/core'
 import { useBatch, useDomainHeads } from '@/core'
 import InconsistentBanner from '@/components/InconsistentBanner.vue'
 import RpcJson from '@/components/RpcJson.vue'
 
 const route = useRoute()
 const domainId = computed(() => Number(route.params.domainId))
-const batchId = computed(() => Number(route.params.batchId))
+const batchId = computed(() => BigInt(String(route.params.batchId)))
 
 const batch = useBatch(domainId, batchId)
 const { heads, follow } = useDomainHeads()
@@ -59,8 +60,12 @@ const isPending = computed(
 const isMissing = computed(
   () => l1.value === null && batch.l2Missing.value && batch.error.value === null
 )
-const check = computed(() =>
-  l2.value ? { proofs: 0, rootChecked: l2.value.check.rootChecked, pathsChecked: false } : null
+/** The gateway's input range differs from Settlement's record. */
+const rangeMismatch = computed(
+  () =>
+    l1.value !== null &&
+    l2.value !== null &&
+    (BigInt(l1.value.firstInputSeq) !== l2.value.firstInputSeq || BigInt(l1.value.lastInputSeq) !== l2.value.lastInputSeq)
 )
 
 const roots = computed(() => {
@@ -69,9 +74,7 @@ const roots = computed(() => {
   return [
     { label: 'Pre-state root', value: b.preStateRoot },
     { label: 'Post-state root', value: b.postStateRoot },
-    { label: 'Input root', value: b.inputRoot },
     { label: 'Receipt root', value: b.receiptRoot },
-    { label: 'Event root', value: b.eventRoot },
     { label: 'Outbox root', value: b.outboxRoot },
     { label: 'DA hash', value: b.daHash },
   ]
@@ -88,8 +91,7 @@ const roots = computed(() => {
         </RouterLink>
         <VerificationBadge
           v-if="l2 || batch.failedCheck.value"
-          :verified="l2?.verified ?? false"
-          :check="check"
+          :check="l2?.check ?? null"
           :domain-status="head?.status"
           :failed="batch.failedCheck.value"
         />
@@ -139,6 +141,9 @@ const roots = computed(() => {
           <DescriptionItem label="Inputs">
             <span class="font-mono tabular-nums">{{ l1.firstInputSeq }} to {{ l1.lastInputSeq }}</span>
           </DescriptionItem>
+          <DescriptionItem label="Fee total">
+            <Amount :value="formatZnn(l1.feeTotal)" symbol="ZNN" />
+          </DescriptionItem>
           <DescriptionItem label="DA mode">{{ daModeLabel(l1.daMode) }}</DescriptionItem>
           <DescriptionItem label="Protocol version">
             <span class="font-mono tabular-nums">{{ l1.protocolVersion }}</span>
@@ -161,17 +166,28 @@ const roots = computed(() => {
             <DescriptionItem v-for="root in roots" :key="root.label" :label="root.label">
               <Address :address="root.value" :start="10" :end="8" />
             </DescriptionItem>
-            <DescriptionItem label="Inputs">
-              <span class="font-mono tabular-nums">{{ l2.firstInputSeq }} to {{ l2.lastInputSeq }}</span>
-            </DescriptionItem>
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader>
+          <CardHeader class="flex-row items-center justify-between gap-2">
             <CardTitle>Inputs</CardTitle>
+            <div class="flex flex-wrap items-center gap-3">
+              <span class="font-mono text-sm tabular-nums">{{ l2.firstInputSeq }} to {{ l2.lastInputSeq }}</span>
+              <VerificationBadge :check="null" :failed="rangeMismatch" :domain-status="head?.status" />
+            </div>
           </CardHeader>
-          <CardContent>
+          <CardContent class="space-y-4">
+            <Alert v-if="rangeMismatch && l1" variant="destructive" data-slot="inputs-mismatch">
+              <TriangleAlertIcon />
+              <div>
+                <AlertTitle>The input range differs from Settlement</AlertTitle>
+                <AlertDescription>
+                  The gateway lists inputs {{ l2.firstInputSeq }} to {{ l2.lastInputSeq }}. Settlement records
+                  {{ l1.firstInputSeq }} to {{ l1.lastInputSeq }}.
+                </AlertDescription>
+              </div>
+            </Alert>
             <EmptyState v-if="l2.inputs.length === 0">This batch holds no input.</EmptyState>
             <Table v-else density="compact">
               <TableHeader>
@@ -182,7 +198,7 @@ const roots = computed(() => {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                <TableRow v-for="input in l2.inputs" :key="input.globalInputIndex">
+                <TableRow v-for="input in l2.inputs" :key="input.globalInputIndex.toString()">
                   <TableCell class="font-mono tabular-nums">{{ input.globalInputIndex }}</TableCell>
                   <TableCell>
                     <Address :address="input.sendHash" :link-as="RouterLink" :to="`/tx/${input.sendHash}`" :start="10" :end="8" />
@@ -194,7 +210,7 @@ const roots = computed(() => {
           </CardContent>
         </Card>
 
-        <RpcJson :data="l2" :rpc="{ method: 'zeno_getBatch', params: [domainId, batchId] }" />
+        <RpcJson :data="l2" :rpc="{ method: 'zeno_getBatch', params: [domainId, batchId.toString()] }" />
       </template>
     </template>
   </div>

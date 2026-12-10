@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { Address, Alert, AlertDescription, AlertTitle, Amount, Badge, Card, CardContent, CardHeader, CardTitle, DescriptionItem, Skeleton } from 'nom-ui'
+import { Address, Alert, AlertDescription, AlertTitle, Amount, Badge, Card, CardContent, CardHeader, CardTitle, DescriptionItem, Skeleton } from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
 import { DomainInconsistentError, NotFoundError, UnknownDomainError } from 'zeno-client'
-import type { OutboxItem, OutboxProofResult } from 'zeno-client'
-import { OutboxProofError, WITHDRAWAL_STATE_LABEL, WithdrawalReadService, describeAsset } from '@/core'
+import { OutboxProofError, WITHDRAWAL_STATE_LABEL, WithdrawalReadService, describeAsset, isFailedCheck } from '@/core'
+import type { OutboxCheck } from '@/core'
 import { VerificationBadge } from '@/components'
 import type { WithdrawalState } from '@/core'
 import { useLiveHead } from '@/core'
@@ -16,7 +16,7 @@ const route = useRoute()
 const outboxId = computed(() => String(route.params.outboxId ?? '').toLowerCase())
 const valid = computed(() => /^[0-9a-f]{64}$/.test(outboxId.value))
 
-const proof = ref<OutboxProofResult | null>(null)
+const result = ref<OutboxCheck | null>(null)
 const state = ref<WithdrawalState | null>(null)
 const isLoading = ref(false)
 /** The text of an OutboxProofError: a check on the proof failed. */
@@ -32,7 +32,7 @@ async function load() {
   const id = ++requestId
   const target = outboxId.value
   if (target !== loaded) {
-    proof.value = null
+    result.value = null
     state.value = null
     loaded = target
   }
@@ -42,16 +42,17 @@ async function load() {
   error.value = null
   try {
     const service = WithdrawalReadService.getInstance()
-    const result = await service.checkProof(target)
+    const checked = await service.checkProof(target)
     if (id !== requestId) return
-    proof.value = result
-    const item: OutboxItem = { ...result.decoded, batchId: result.batchId, verified: result.verified }
-    state.value = (await service.statesOf(result.domainId, [item])).get(item.outboxId) ?? null
+    result.value = checked
+    const next = checked.checked ? await service.withdrawalState(checked.proof) : null
+    if (id !== requestId) return
+    state.value = next
   } catch (err) {
     if (id !== requestId) return
-    if (err instanceof OutboxProofError) {
+    if (err instanceof OutboxProofError || isFailedCheck(err)) {
       proofError.value = err.message
-      proof.value = null
+      result.value = null
       state.value = null
     } else if (err instanceof DomainInconsistentError) inconsistent.value = err.message
     else if (err instanceof NotFoundError) error.value = 'No outbox message has this id'
@@ -65,14 +66,20 @@ async function load() {
 onMounted(load)
 watch(outboxId, load)
 
-// A pending message turns verified when its batch reaches Settlement.
-const head = useLiveHead(
-  computed(() => proof.value?.domainId ?? null),
-  load
-)
+/** The checked message; null while the answer is the gateway's word. */
+const proof = computed(() => (result.value?.checked ? result.value.proof : null))
 
-const isPending = computed(() => proof.value !== null && !proof.value.verified)
-const check = computed(() => (proof.value?.verified ? { proofs: 1, rootChecked: true, pathsChecked: true } : null))
+// The domain whose head is followed: its status, and a new batch
+// reloads the page.
+const headDomain = computed(() => {
+  const r = result.value
+  if (!r) return null
+  if (r.checked) return r.proof.domainId
+  return 'unverified' in r.raw ? r.raw.unverified.domainId : null
+})
+
+// An unchecked message turns checked once the node holds its batch.
+const head = useLiveHead(headDomain, load)
 </script>
 
 <template>
@@ -91,17 +98,16 @@ const check = computed(() => (proof.value?.verified ? { proofs: 1, rootChecked: 
         <Address :address="outboxId" :start="12" :end="8" />
       </div>
       <VerificationBadge
-        v-if="proof || proofError"
-        :verified="proof?.verified ?? false"
-        :check="check"
+        v-if="result || proofError"
+        :check="result ? { rootChecked: result.checked } : null"
         :domain-status="head?.status"
         :failed="proofError !== null"
       />
     </div>
 
     <InconsistentBanner
-      v-if="proof && (head?.status === 'INCONSISTENT' || inconsistent)"
-      :domain-id="proof.domainId"
+      v-if="headDomain !== null && (head?.status === 'INCONSISTENT' || inconsistent)"
+      :domain-id="headDomain ?? 0"
       :inconsistent-at="head?.inconsistentAt ?? null"
       :detail="inconsistent ?? undefined"
     />
@@ -116,17 +122,22 @@ const check = computed(() => (proof.value?.verified ? { proofs: 1, rootChecked: 
     </Alert>
     <p v-else-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
 
-    <Skeleton v-if="isLoading && !proof && !proofError" class="h-48 w-full" />
+    <Skeleton v-if="isLoading && !result && !proofError" class="h-48 w-full" />
 
-    <template v-else-if="proof">
-      <Alert v-if="isPending" data-slot="proof-pending">
-        <AlertDescription>Settlement has not accepted batch {{ proof.batchId }} yet</AlertDescription>
+    <template v-else-if="result">
+      <Alert v-if="!result.checked" data-slot="proof-pending">
+        <AlertDescription>
+          Settlement on your node does not hold this message's batch yet, so the console has not checked it.
+        </AlertDescription>
       </Alert>
       <Alert v-else data-slot="proof-match">
-        <AlertDescription>The inclusion proof matches the outbox root Settlement recorded for batch {{ proof.batchId }}.</AlertDescription>
+        <AlertDescription>
+          The inclusion proof matches the outbox root Settlement recorded for batch {{ result.proof.batchId }}, and the
+          message is the requested outbox message.
+        </AlertDescription>
       </Alert>
 
-      <Card>
+      <Card v-if="proof">
         <CardHeader class="flex-row items-center justify-between gap-2">
           <CardTitle>Message</CardTitle>
           <Badge v-if="state" :variant="WITHDRAWAL_STATE_LABEL[state].variant" data-slot="withdrawal-state">{{ WITHDRAWAL_STATE_LABEL[state].label }}</Badge>
@@ -145,29 +156,29 @@ const check = computed(() => (proof.value?.verified ? { proofs: 1, rootChecked: 
               {{ proof.batchId }}
             </RouterLink>
           </DescriptionItem>
-          <DescriptionItem label="Kind">{{ proof.decoded.kind }}</DescriptionItem>
+          <DescriptionItem label="Kind">{{ proof.message.kind }}</DescriptionItem>
           <DescriptionItem label="Source contract">
-            <Address :address="proof.decoded.sourceContract" :link-as="RouterLink" :to="`/contracts/${proof.domainId}/${proof.decoded.sourceContract}`" :start="10" :end="8" />
+            <Address :address="proof.message.sourceContract" :link-as="RouterLink" :to="`/contracts/${proof.domainId}/${proof.message.sourceContract}`" :start="10" :end="8" />
           </DescriptionItem>
-          <DescriptionItem v-if="proof.decoded.recipient" label="Recipient">
-            <Address :address="proof.decoded.recipient" :link-as="RouterLink" :to="`/address/${proof.decoded.recipient}?domain=${proof.domainId}`" />
+          <DescriptionItem v-if="proof.message.recipient" label="Recipient">
+            <Address :address="proof.message.recipient" :link-as="RouterLink" :to="`/address/${proof.message.recipient}?domain=${proof.domainId}`" />
           </DescriptionItem>
-          <DescriptionItem v-if="proof.decoded.amount" label="Amount">
+          <DescriptionItem v-if="proof.message.amount" label="Amount">
             <Amount
-              :value="describeAsset(proof.decoded.assetId ?? '', proof.decoded.amount).value"
-              :symbol="describeAsset(proof.decoded.assetId ?? '', proof.decoded.amount).symbol"
+              :value="describeAsset(proof.message.assetId ?? '', proof.message.amount).value"
+              :symbol="describeAsset(proof.message.assetId ?? '', proof.message.amount).symbol"
             />
           </DescriptionItem>
           <DescriptionItem label="Outbox root">
             <Address :address="proof.outboxRoot" :start="10" :end="8" />
           </DescriptionItem>
           <DescriptionItem label="Input index">
-            <span class="font-mono tabular-nums">{{ proof.decoded.inputIndex }}</span>
+            <span class="font-mono tabular-nums">{{ proof.message.inputIndex }}</span>
           </DescriptionItem>
         </CardContent>
       </Card>
 
-      <RpcJson :data="proof" :rpc="{ method: 'zeno_getOutboxProof', params: [outboxId] }" />
+      <RpcJson :data="result.raw" :rpc="{ method: 'zeno_getOutboxProof', params: [outboxId] }" />
     </template>
   </div>
 </template>

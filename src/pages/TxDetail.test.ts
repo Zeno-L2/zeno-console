@@ -1,20 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import { Address } from 'znn-typescript-sdk'
-import { NotFoundError } from 'zeno-client'
+import { Address, BlockTypeEnum, Hash, SETTLEMENT_ADDRESS, SettlementContract, ZNN_ZTS } from 'znn-typescript-sdk'
+import { NotFoundError, ZenoWriter, merkleRoot } from 'zeno-client'
 import type { ReceiptResult } from 'zeno-client'
 import { InterfaceResolver, TxTrackerService, setTrackerFactory } from '@/core'
 import { useDomainHeads } from '@/core'
-import { altered, finalizeSend, result } from '../../test/replay-client'
+import { altered, call, finalizeSend, result, settlementOf } from '../../test/replay-client'
 import type { RecordedCall } from '../../test/replay-client'
 import { MissingSendError, NODE_BEHIND_LIMIT_MS } from '@/core/tx-tracker-service'
+import { BURN_OUTBOX_ROOT, burnEntry, burnJson } from '../../test/burn'
 import { gatewayService, mountAt, useRecordedGateway } from '../../test/helpers'
 import TxDetail from './TxDetail.vue'
 
 const routes = [{ path: '/tx/:sendHash', component: TxDetail }]
-const SEND = '04ee000000000000000000000000000000000000000000000000000000000000'
 const receipt = result<ReceiptResult>('getReceipt success')
-const BUNDLE = '0d7757801dd818f86159d336c7111e0329e734fa51a4b37b7c23d50345ae6cb6'
+const SEND = receipt.sendHash
+const BUNDLE = call('getReceiptSidecar').params[0] as string
 
 const noInterface = () =>
   vi.spyOn(InterfaceResolver, 'getInstance').mockReturnValue({ forContract: vi.fn(async () => null), eventNames: async () => new Map() } as never)
@@ -52,12 +53,13 @@ describe('TxDetail', () => {
     useDomainHeads().heads.value = {}
   })
 
-  it('shows the five stages and the recorded receipt with a verified badge', async () => {
+  it('passes the recorded ChunkedInputFinalize receipt through the replayed client and reaches Submitted (Settlement built from the gateway answers)', async () => {
     useRecordedGateway()
     noInterface()
     tracker(gatewayService)
     const w = await render()
     for (const title of ['Published', 'Received', 'Executed', 'Submitted', 'Finalized']) expect(w.text()).toContain(title)
+    expect(w.text()).toContain('SubmittedDone')
     expect(w.text()).toContain('SUCCESS')
     expect(w.find('[data-slot="receipt-view"] [data-slot="verification-badge"]').attributes('data-state')).toBe('verified')
     expect(w.text()).toContain('Batch 0')
@@ -69,12 +71,12 @@ describe('TxDetail', () => {
     w.unmount()
   })
 
-  it('shows a pending badge for a receipt the gateway has not verified', async () => {
+  it('shows a pending badge for a pending receipt whose batch Settlement does not hold', async () => {
     const unverified: RecordedCall = altered('getReceipt success', (r) => {
       r.verified = false
       r.tag = 'pending'
     })
-    useRecordedGateway([unverified])
+    useRecordedGateway([unverified], settlementOf({}))
     noInterface()
     tracker(gatewayService)
     const w = await render()
@@ -106,7 +108,7 @@ describe('TxDetail', () => {
     const get = vi.fn(async () => null)
     vi.spyOn(InterfaceResolver, 'getInstance').mockReturnValue({ forContract: get, eventNames: async () => new Map() } as never)
     tracker({
-      client: async () => ({ getReceipt: async () => other, verifyReceipt: async () => true, subscribe: async () => { throw new Error('http') } }),
+      client: async () => ({ getReceipt: async () => ({ unverified: other }), verifyReceipt: async () => true, subscribe: async () => { throw new Error('http') } }),
     } as never)
     const w = await render()
     expect(get).toHaveBeenCalledWith(7, receipt.receipt.contractId)
@@ -157,6 +159,92 @@ describe('TxDetail', () => {
     w.unmount()
   })
 
+  it('verifies a receipt whose outbox holds an L1 burn and reaches Submitted (built from CV-CUSTODY-7)', async () => {
+    // The recorded gateway holds no burn. This receipt is built from
+    // the executor's CV-CUSTODY-7 vector: the send, the input and the
+    // receipt leaf.
+    const sendHash = '670534b4d745f02e7c132279513428e383eddb32b31cf65c5868daf324825c36'
+    const leaf = Buffer.from(
+      '0001000000000000048c6f8520541a72b284219d3b1848273d7a334a67cb29e134e0a95b8e2f234e6d430000000000000002' +
+        '333333333333333333333333333333333333333333333333333333333333333342fc3dad66dfe7bf1c8ac57030f6e4e10c749d9621a96cf615f37f5e8fef2dc7' +
+        '00000000000000a78900000000531115dc32f8aa769848c4f3041e5867f15962262196b418ca2354cf29ddaca7' +
+        '0000000000000000000000000000000000000000000000000000000000000000' +
+        '0000000000000000000000000000000000000000000000000000000000000000' +
+        '00000000' +
+        BURN_OUTBOX_ROOT +
+        '00000001',
+      'hex'
+    )
+    const daHash = 'dd'.repeat(32)
+    const sidecar = Buffer.from(new ZenoWriter().list([leaf], (w, l) => w.bytes(l)).finish()).toString('hex')
+    const target = '33'.repeat(32)
+    const receiptResult = {
+      domainId: 1,
+      batchId: '2',
+      verified: true,
+      tag: 'latest',
+      globalInputIndex: '1164',
+      sendHash,
+      sender: receipt.sender,
+      receipt: {
+        inputIndex: '1164',
+        inputHash: '6f8520541a72b284219d3b1848273d7a334a67cb29e134e0a95b8e2f234e6d43',
+        batchId: '2',
+        contractId: target,
+        codeHash: '42fc3dad66dfe7bf1c8ac57030f6e4e10c749d9621a96cf615f37f5e8fef2dc7',
+        status: 'SUCCESS',
+        gasUsed: '42889',
+        abortCode: 0,
+        stateDiffHash: '531115dc32f8aa769848c4f3041e5867f15962262196b418ca2354cf29ddaca7',
+        returnHash: '00'.repeat(32),
+        eventRoot: '00'.repeat(32),
+        eventCount: 0,
+        outboxRoot: BURN_OUTBOX_ROOT,
+        outboxCount: 1,
+      },
+      returnData: '',
+      events: [],
+      outbox: [burnJson],
+      input: {
+        kind: 'CallL2',
+        inputKind: 0,
+        sourceAccountBlockHash: sendHash,
+        targetContract: target,
+        plasmaLimit: '10000000',
+        depositAsset: '00'.repeat(32),
+        depositAmount: '0',
+        payload: '',
+      },
+    }
+    const recordings: RecordedCall[] = [
+      { name: 'burn receipt', method: 'zeno_getReceipt', params: [sendHash], response: { result: receiptResult } },
+      {
+        name: 'burn sidecar',
+        method: 'zeno_getReceiptSidecar',
+        params: [daHash],
+        response: { result: { domainId: 1, batchId: '2', verified: true, daHash, sidecar } },
+      },
+    ]
+    const send = {
+      blockType: BlockTypeEnum.UserSend,
+      address: Address.parse(receipt.sender),
+      toAddress: SETTLEMENT_ADDRESS,
+      tokenStandard: ZNN_ZTS,
+      amount: 0n,
+      data: Uint8Array.from(Buffer.from(SettlementContract.encodeCall('CallL2', [1, '0x' + target, 10000000, '0x']).replace(/^0x/, ''), 'hex')),
+    }
+    const entry = burnEntry({ receiptRoot: merkleRoot([leaf]), daHash: Hash.parse(daHash) })
+    useRecordedGateway(recordings, settlementOf({ 2: entry }, { nextBatchId: 3 }), async () => send)
+    noInterface()
+    tracker(gatewayService)
+    const w = await render(`/tx/${sendHash}`)
+    expect(w.text()).toContain('SubmittedDone')
+    expect(w.find('[data-slot="receipt-view"] [data-slot="verification-badge"]').attributes('data-state')).toBe('verified')
+    expect(w.text()).toContain('This input emitted 1 outbox message')
+    expect(w.text()).not.toContain('(unchecked)')
+    w.unmount()
+  })
+
   describe('receipt check', () => {
     const step = (w: Awaited<ReturnType<typeof render>>) => w.find('li[aria-current="step"]').text()
     const badge = (w: Awaited<ReturnType<typeof render>>) =>
@@ -176,7 +264,7 @@ describe('TxDetail', () => {
     }
 
     it('fails a tampered receipt and stays at the node stage', async () => {
-      const w = await run([altered('getReceipt success', (r) => { r.receipt.gasUsed = 1 })])
+      const w = await run([altered('getReceipt success', (r) => { r.receipt.gasUsed = '1' })])
       expect(badge(w)).toBe('inconsistent')
       expect(alertOf(w, 'receipt-check-failed').text()).toContain('gasUsed')
       expect(step(w)).toContain('Executed')
@@ -187,8 +275,9 @@ describe('TxDetail', () => {
     it('fails a receipt the gateway returns for another send', async () => {
       const other = '05ee' + '0'.repeat(60)
       const swapped = { ...altered('getReceipt success', (r) => { r.sendHash = other }), params: [other] }
-      const w = await run([swapped], undefined, async () => finalizeSend(1), `/tx/${other}`)
-      expect(alertOf(w, 'receipt-check-failed').text()).toContain("does not hash to the leaf's inputHash")
+      const proof = { ...call('getReceiptProof'), params: [other] }
+      const w = await run([swapped, proof], undefined, async () => finalizeSend(1), `/tx/${other}`)
+      expect(alertOf(w, 'receipt-check-failed').text()).toContain('is not the ChunkedInputFinalize of this send and payload')
       w.unmount()
     })
 
@@ -244,7 +333,7 @@ describe('TxDetail', () => {
     })
 
     it('waits when Settlement lacks the batch', async () => {
-      const w = await run([], async () => null)
+      const w = await run([], settlementOf({}))
       expect(badge(w)).toBe('pending')
       expect(alertOf(w, 'receipt-check-waiting').text()).toContain('no batch 0 for domain 1')
       expect(step(w)).toContain('Executed')

@@ -10,8 +10,8 @@ import {
   FieldGroup,
   FieldLabel,
   Input,
-} from 'nom-ui'
-import { isKey32, parseArgs, resolveKeyText } from '@/core'
+} from 'nom-ui-vue'
+import { isKey32, parseArgs, resolveAssetIdText, resolveKeyText } from '@/core'
 import type { ResolvedKey } from '@/core'
 
 const props = defineProps<{
@@ -36,7 +36,8 @@ const resolved = computed<(ResolvedKey | null)[]>(() =>
   props.params.map((param, i) => {
     if (!isKey32(param.type)) return null
     try {
-      return resolveKeyText(props.modelValue[i] ?? '')
+      const text = props.modelValue[i] ?? ''
+      return param.type === 'assetId' ? resolveAssetIdText(text) : resolveKeyText(text)
     } catch {
       return null
     }
@@ -44,7 +45,8 @@ const resolved = computed<(ResolvedKey | null)[]>(() =>
 )
 
 const hasAssetShortcuts = (param: Param) =>
-  param.type.startsWith('bytes') && isKey32(param.type) && param.name.toLowerCase().includes('asset')
+  param.type === 'assetId' ||
+  (param.type.startsWith('bytes') && isKey32(param.type) && param.name.toLowerCase().includes('asset'))
 
 function set(index: number, text: string) {
   const next = [...props.modelValue]
@@ -72,16 +74,22 @@ function set(index: number, text: string) {
         <Button type="button" variant="outline" size="sm" @click="set(i, QSR_ZTS)">QSR</Button>
       </div>
       <FieldError v-if="showErrors && errors[i]">{{ errors[i] }}</FieldError>
+      <FieldDescription v-else-if="resolved[i] && param.type === 'assetId'" data-slot="resolved">
+        Resolved: asset id of
+        <span class="font-mono break-all">{{ resolved[i]!.source }}</span>:
+        <span class="font-mono break-all">{{ resolved[i]!.hex }}</span>
+      </FieldDescription>
       <FieldDescription v-else-if="resolved[i]" data-slot="resolved">
         Resolved: {{ resolved[i]!.kind === 'caller' ? 'caller' : 'asset id' }} of
         <Address :address="resolved[i]!.source" :start="8" :end="6" />:
         <Address :address="resolved[i]!.hex" :start="10" :end="8" />
       </FieldDescription>
       <FieldDescription v-else-if="isKey32(param.type) && !(modelValue[i] ?? '').trim()" data-slot="key-hint">
-        32 bytes as hex, a z1 address, or a zts1 token standard.
-      </FieldDescription>
-      <FieldDescription v-else-if="param.type.startsWith('list') || param.type.startsWith('(')">
-        Enter a JSON array.
+        {{
+          param.type === 'assetId'
+            ? 'An asset id as hex, or a zts1 token standard.'
+            : '32 bytes as hex, a z1 address, or a zts1 token standard.'
+        }}
       </FieldDescription>
     </Field>
   </FieldGroup>

@@ -25,7 +25,7 @@ import {
   SelectValue,
   Switch,
   Textarea,
-} from 'nom-ui'
+} from 'nom-ui-vue'
 import { settlement } from 'znn-typescript-sdk'
 import type { ContractFeatures, ContractInterface, TagName } from 'zeno-client'
 import { EventList, ReceiptView, VerificationBadge } from '@/components'
@@ -175,7 +175,7 @@ const receipt = computed(() => tracker.state.value?.receipt)
         <CardTitle>{{ call.isReadMethod.value ? 'Result' : 'Preview' }}</CardTitle>
         <div class="flex items-center gap-2">
           <Badge :variant="sim.tone">{{ sim.status }}</Badge>
-          <VerificationBadge :verified="false" />
+          <VerificationBadge :check="null" />
         </div>
       </CardHeader>
       <CardContent class="space-y-4">
