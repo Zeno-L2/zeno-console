@@ -17,6 +17,10 @@ interface Rig {
     filters: Record<string, unknown>[]
     processed: Set<string>
     queue: string[]
+    /** Position of the queue's first entry. */
+    queueHead: number
+    /** Runs before each queue read, given how many came before it. */
+    beforeQueueRead: (reads: number) => void
     pause: {
       global: { relayPaused: boolean; relayEndHeight: number } | null
       domains: { domainId: number; relayPaused: boolean; relayEndHeight: number }[]
@@ -49,6 +53,8 @@ function rig(): Rig {
     filters: [],
     processed: new Set(),
     queue: [],
+    queueHead: 0,
+    beforeQueueRead: () => {},
     pause: { global: null, domains: [] },
     frontier: 100,
     frontierFails: false,
@@ -83,9 +89,15 @@ function rig(): Rig {
         state.processedReads++
         return state.processed.has(id.toString())
       },
-      getReleaseQueue: async () => {
-        state.queueReads++
-        return { list: state.queue.map((id) => ({ outboxId: Hash.parse(id) })) }
+      getReleaseQueue: async (_domainId, page, size) => {
+        state.beforeQueueRead(state.queueReads++)
+        return {
+          head: state.queueHead,
+          tail: state.queueHead + state.queue.length,
+          list: state.queue
+            .slice(page * size, (page + 1) * size)
+            .map((id) => ({ outboxId: Hash.parse(id) })),
+        }
       },
       getPauseState: async () => state.pause as never,
       getFrontierHeight: async () => {
@@ -268,7 +280,7 @@ describe('WithdrawalReadService.statesOf', () => {
       gateway: { client: async () => ({}) as never },
       reads: {
         isOutboxProcessed: async (id) => r.state.processed.has(id.toString()),
-        getReleaseQueue: async () => ({ list: [] }),
+        getReleaseQueue: async () => ({ head: 0, tail: 0, list: [] }),
         getPauseState: async () => ({}) as never,
         getFrontierHeight: async () => 0,
         getBatch: async (_d, batchId) => (held.has(batchId) ? { outboxRoot: Hash.parse('00'.repeat(32)), finalizeAtHeight: 0 } : null),
@@ -292,7 +304,7 @@ describe('WithdrawalReadService.statesOf', () => {
       gateway: { client: async () => ({}) as never },
       reads: {
         isOutboxProcessed: async () => false,
-        getReleaseQueue: async () => ({ list: [] }),
+        getReleaseQueue: async () => ({ head: 0, tail: 0, list: [] }),
         getPauseState: async () => ({}) as never,
         getFrontierHeight: async () => 0,
         getBatch: async (_d, batchId) => {
@@ -332,6 +344,40 @@ describe('WithdrawalReadService.statesOf', () => {
     expect([...(await r.service.statesOf(1, items)).values()]).toEqual(['relayable', 'relayable'])
   })
 
+  it('keeps a withdrawal queued when releases move the queue between two page reads', async () => {
+    const r = rig()
+    r.state.queue = Array.from({ length: 150 }, (_, i) => i.toString(16).padStart(64, '0'))
+    const waiting = r.state.queue[102]
+    r.state.processed = new Set([waiting])
+    r.state.beforeQueueRead = (reads) => {
+      if (reads !== 1) return
+      r.state.queue = r.state.queue.slice(5)
+      r.state.queueHead = 5
+    }
+    expect((await r.service.statesOf(1, [item(waiting)] as never)).get(waiting)).toBe('queued')
+  })
+
+  it('does not call a withdrawal released when it is relayed during the read', async () => {
+    const r = rig()
+    const [relayed, other] = ['01'.repeat(32), '02'.repeat(32)]
+    r.state.processed = new Set([other])
+    // The relay lands once the queue read has its answer.
+    r.state.beforeQueueRead = () =>
+      queueMicrotask(() => {
+        r.state.processed.add(relayed)
+        r.state.queue = [relayed]
+      })
+    const states = await r.service.statesOf(1, [item(relayed), item(other)] as never)
+    expect(states.get(relayed)).toBe('relayable')
+    expect(states.get(other)).toBe('released')
+  })
+
+  it('reads no release queue when Settlement registered none of the withdrawals', async () => {
+    const r = rig()
+    await r.service.statesOf(1, [item('01'.repeat(32))] as never)
+    expect(r.state.queueReads).toBe(0)
+  })
+
   it('reads no frontier when no withdrawal\'s batch is held', async () => {
     const r = rig()
     r.state.batchRoot = null
@@ -351,7 +397,7 @@ describe('WithdrawalReadService.statesOf', () => {
       gateway: { client: async () => ({}) as never },
       reads: {
         isOutboxProcessed: async () => false,
-        getReleaseQueue: async () => ({ list: [] }),
+        getReleaseQueue: async () => ({ head: 0, tail: 0, list: [] }),
         getPauseState: async () => ({}) as never,
         getFrontierHeight: async () => 0,
         getBatch: async () => {

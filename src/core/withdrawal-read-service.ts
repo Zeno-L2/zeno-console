@@ -5,6 +5,8 @@ import type { GatewayClient, OutboxItem, OutboxJson, OutboxMessage, OutboxProofR
 import { GatewayService } from './gateway-service'
 import { BatchRefusedError, SettlementService } from './settlement-service'
 import { inForce } from './pause'
+import { readReleaseQueue } from './release-queue'
+import type { ReleaseQueuePage } from './release-queue'
 
 const fromHex = (hex: string): Uint8Array => Uint8Array.from(Buffer.from(hex, 'hex'))
 
@@ -44,7 +46,11 @@ export interface WithdrawalList {
 
 export interface WithdrawalReads {
   isOutboxProcessed(outboxId: Hash): Promise<boolean>
-  getReleaseQueue(domainId: number, pageIndex: number, pageSize: number): Promise<{ list: { outboxId: Hash }[] }>
+  getReleaseQueue(
+    domainId: number,
+    pageIndex: number,
+    pageSize: number
+  ): Promise<ReleaseQueuePage<{ outboxId: Hash }>>
   getPauseState(): Promise<SettlementPauseInfo>
   getFrontierHeight(): Promise<number>
   /**
@@ -115,8 +121,6 @@ export interface WithdrawalReadDeps {
   gateway: { client(): Promise<Pick<GatewayClient, 'getOutbox' | 'getOutboxProof'>> }
   reads: WithdrawalReads
 }
-
-const QUEUE_PAGE_SIZE = 100
 
 /** The read-only half of the withdrawal flow: states, pause and proof checks. */
 export class WithdrawalReadService {
@@ -194,14 +198,21 @@ export class WithdrawalReadService {
     }
     if (open.length === 0) return states
 
-    const [queued, frontier] = await Promise.all([this.queuedIds(domainId), this.deps.reads.getFrontierHeight()])
-    await Promise.all(
-      open.map(async (item) => {
-        const processed = await this.deps.reads.isOutboxProcessed(Hash.parse(item.outboxId))
-        if (processed) states.set(item.outboxId, queued.has(item.outboxId) ? 'queued' : 'released')
-        else states.set(item.outboxId, frontier >= (held.get(item.batchId) as number) ? 'relayable' : 'awaitingFinality')
-      })
-    )
+    const processed = new Set<string>()
+    const [frontier] = await Promise.all([
+      this.deps.reads.getFrontierHeight(),
+      ...open.map(async ({ outboxId }) => {
+        if (await this.deps.reads.isOutboxProcessed(Hash.parse(outboxId))) processed.add(outboxId)
+      }),
+    ])
+    // Read after the registrations, so that one made in between is not taken for a release.
+    const queued = processed.size > 0 ? await this.queuedIds(domainId) : new Set<string>()
+    for (const { outboxId, batchId } of open) {
+      if (queued.has(outboxId)) states.set(outboxId, 'queued')
+      else if (processed.has(outboxId)) states.set(outboxId, 'released')
+      else if (frontier >= (held.get(batchId) as number)) states.set(outboxId, 'relayable')
+      else states.set(outboxId, 'awaitingFinality')
+    }
     return states
   }
 
@@ -213,12 +224,10 @@ export class WithdrawalReadService {
   }
 
   private async queuedIds(domainId: number): Promise<Set<string>> {
-    const ids = new Set<string>()
-    for (let page = 0; ; page++) {
-      const queue = await this.deps.reads.getReleaseQueue(domainId, page, QUEUE_PAGE_SIZE)
-      for (const entry of queue.list) ids.add(entry.outboxId.toString())
-      if (queue.list.length < QUEUE_PAGE_SIZE) return ids
-    }
+    const queue = await readReleaseQueue((page, size) =>
+      this.deps.reads.getReleaseQueue(domainId, page, size)
+    )
+    return new Set(queue.map((entry) => entry.outboxId.toString()))
   }
 
   /** True when a relay pause is in force globally or for the domain. */

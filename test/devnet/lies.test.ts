@@ -35,7 +35,7 @@ const clientOver = (method: string, lied: boolean, settlement: SettlementSource 
 
 const reads: WithdrawalReads = {
   isOutboxProcessed: async () => false,
-  getReleaseQueue: async () => ({ list: [] }),
+  getReleaseQueue: async () => ({ head: 0, tail: 0, list: [] }),
   getPauseState: async () => ({ global: null, domains: [] }) as never,
   getFrontierHeight: async () => 0,
   getBatch: async () => null,
