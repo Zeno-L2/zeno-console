@@ -114,7 +114,11 @@ function rig(): Rig {
     },
     reads: {
       isOutboxProcessed: async (id) => state.processed.has(id.toString()),
-      getReleaseQueue: async () => ({ list: state.queue.map((id) => ({ outboxId: Hash.parse(id) })) }),
+      getReleaseQueue: async () => ({
+        head: 0,
+        tail: state.queue.length,
+        list: state.queue.map((id) => ({ outboxId: Hash.parse(id) })),
+      }),
       getPauseState: async () => state.pause as never,
       getFrontierHeight: async () => state.frontier,
       getBatch: async () => (state.batchReads++, state.batchMissing || !state.settlementRoot ? null : { outboxRoot: state.settlementRoot, finalizeAtHeight: state.finalizeAt }),

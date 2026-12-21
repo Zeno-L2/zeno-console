@@ -215,7 +215,7 @@ describe('the lies through the console\'s composables', () => {
         gateway: { client: async () => gateway },
         reads: {
           isOutboxProcessed: async () => false,
-          getReleaseQueue: async () => ({ list: [] }),
+          getReleaseQueue: async () => ({ head: 0, tail: 0, list: [] }),
           getPauseState: async () => ({ global: null, domains: [] }) as never,
           getFrontierHeight: async () => 0,
           getBatch: async () => ({ outboxRoot: entry.outboxRoot, finalizeAtHeight: 0 }) as never,

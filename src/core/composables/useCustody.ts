@@ -1,9 +1,8 @@
 import { ref } from 'vue'
 import { settlement, QSR_ZTS, ZNN_ZTS } from 'znn-typescript-sdk'
 import type { Hash, SettlementAssetInfo } from 'znn-typescript-sdk'
+import { readReleaseQueue } from '../release-queue'
 import { SettlementService } from '../settlement-service'
-
-const QUEUE_PAGE_SIZE = 100
 
 export interface CustodyRow {
   domainId: number
@@ -14,19 +13,19 @@ export interface CustodyRow {
   queueDepth: number
 }
 
-/** Counts the domain's release queue entries per asset, a page of 100 at a time. */
+/** Counts the domain's release queue entries per asset. */
 async function queueCounts(service: SettlementService, domainId: number) {
   const assets = new Map<string, { id: Hash; count: number }>()
-  for (let page = 0; ; page++) {
-    const queue = await service.getReleaseQueue(domainId, page, QUEUE_PAGE_SIZE)
-    for (const entry of queue.list) {
-      const key = entry.assetId.toString()
-      const seen = assets.get(key)
-      if (seen) seen.count++
-      else assets.set(key, { id: entry.assetId, count: 1 })
-    }
-    if (queue.list.length < QUEUE_PAGE_SIZE) return assets
+  const queue = await readReleaseQueue((page, size) =>
+    service.getReleaseQueue(domainId, page, size)
+  )
+  for (const { assetId } of queue) {
+    const key = assetId.toString()
+    const seen = assets.get(key)
+    if (seen) seen.count++
+    else assets.set(key, { id: assetId, count: 1 })
   }
+  return assets
 }
 
 async function domainRows(service: SettlementService, domainId: number): Promise<CustodyRow[]> {

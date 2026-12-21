@@ -10,10 +10,16 @@ const otherId = Hash.parse('00'.repeat(22) + '01'.repeat(10))
 const entries = (assetId: Hash, count: number) => Array.from({ length: count }, () => ({ assetId }))
 const info = (domainId: number, assetId: Hash) => ({ domainId, assetId, totalDeposited: 5n }) as never
 
-function serve(queue: Hash[], knownAssets: Hash[]) {
-  const getReleaseQueue = vi.fn(async (_domain: number, page: number, size: number) => ({
-    list: queue.slice(page * size, (page + 1) * size).map((assetId) => ({ assetId })),
-  }))
+/** Serves `queue`; `released` entries leave its front after the first queue read. */
+function serve(queue: Hash[], knownAssets: Hash[], released = 0) {
+  let head = 0
+  const getReleaseQueue = vi.fn(async (_domain: number, page: number, size: number) => {
+    const start = head + page * size
+    const list = queue.slice(start, start + size).map((assetId) => ({ assetId }))
+    const reply = { head, tail: queue.length, list }
+    head = released
+    return reply
+  })
   const getAssetInfo = vi.fn(async (domainId: number, assetId: Hash) =>
     knownAssets.some((a) => a.toString() === assetId.toString()) ? info(domainId, assetId) : null
   )
@@ -39,6 +45,15 @@ describe('useCustody', () => {
     expect(depth[qsrId.toString()]).toBe(0)
     expect(custody.rows.value.find((r) => r.assetId === znnId.toString())?.zts).toBe(ZNN_ZTS.toString())
     expect(custody.error.value).toBeNull()
+  })
+
+  it('counts an entry that releases shift to an earlier page', async () => {
+    const queue = [...entries(znnId, 101), ...entries(otherId, 2), ...entries(znnId, 40)]
+    const ids = queue.map((e) => e.assetId)
+    serve(ids, [znnId, qsrId, otherId], 4)
+    const custody = useCustody()
+    await custody.load([3])
+    expect(custody.rows.value.find((r) => r.assetId === otherId.toString())?.queueDepth).toBe(2)
   })
 
   it('drops a row whose asset info is null', async () => {
