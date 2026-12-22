@@ -2,8 +2,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { Address, Hash, SettlementContract, Zenon, settlement } from 'znn-typescript-sdk'
 import type { AccountBlockTemplate, SettlementChunkedInputRecord } from 'znn-typescript-sdk'
 import { WASM_DEPLOYER, encodeDeployCall, encodeUpgradeCall, sha3 } from 'zeno-client'
+import type { ContractView } from 'zeno-client'
 import { DeployService, STORAGE_KEY_DEPLOY_JOURNALS, createDeployService, journalId } from './deploy-service'
-import type { DeployDeps, DeployJournal, ReviewedPlan } from './deploy-service'
+import type { DeployContracts, DeployDeps, DeployJournal, ReviewedPlan } from './deploy-service'
+import { GatewayService } from './gateway-service'
 import { SettlementWriteService } from './settlement-write-service'
 import { StubProvider } from './stub-provider'
 import { SignerMismatchError, WalletError } from './wallet-provider'
@@ -70,7 +72,16 @@ interface Rig {
     pause: { global: { submitPaused: boolean; submitEndHeight: number } | null; domains: { domainId: number; submitPaused: boolean; submitEndHeight: number }[] }
     frontier: number
     sleeps: number
+    contract: Awaited<ReturnType<DeployContracts['getContract']>>
+    /** The arguments of each contract read. */
+    contractReads: unknown[][]
   }
+}
+
+/** A contract the deployer owns and can upgrade, running another module. */
+const owned: ContractView = {
+  codeHash: '44'.repeat(32), sourceCodeHash: '55'.repeat(32), upgradePolicy: 'OWNER_UPGRADEABLE', owner: DEPLOYER,
+  ownerCaller: null, quota: null, nativeAddress: null,
 }
 
 const planOf = (writer: SettlementWriteService, upgrade = false, module = MODULE) =>
@@ -98,6 +109,8 @@ function rig(): Rig {
     pause: { global: null, domains: [] },
     frontier: 100,
     sleeps: 0,
+    contract: { view: owned, checked: true },
+    contractReads: [],
   }
   const deps: DeployDeps = {
     reads: {
@@ -112,6 +125,7 @@ function rig(): Rig {
       },
     },
     accounts: { getBalance: async () => state.balance },
+    contracts: { getContract: async (...args) => (state.contractReads.push(args), state.contract) },
     writer,
     wallet: {
       send: async (template, signer) => {
@@ -188,6 +202,65 @@ describe('DeployService', () => {
       r.state.domain = null
       const unknown = await r.service.preflight({ domainId: 9, deployer: DEPLOYER, fee: 1n })
       expect(unknown.map((p) => p.kind)).toContain('unknownDomain')
+    })
+
+    describe('of an upgrade', () => {
+      const TARGET = '11'.repeat(32)
+      const input = { domainId: 1, deployer: DEPLOYER, fee: 1n, upgrade: { contractId: TARGET, codeHash: MODULE_HASH } }
+      const kinds = (problems: { kind: string }[]) => problems.map((p) => p.kind)
+
+      it('passes for the owner of an upgradeable contract that runs another module', async () => {
+        const r = rig()
+        expect(await r.service.preflight(input)).toEqual([])
+        expect(r.state.contractReads).toEqual([[1, TARGET]])
+      })
+
+      it.each<[string, Partial<ContractView>, string[]]>([
+        ['a contract that does not exist', { codeHash: null, sourceCodeHash: null, upgradePolicy: null, owner: null }, ['noContract']],
+        ['an immutable contract', { upgradePolicy: 'IMMUTABLE', owner: null }, ['immutable']],
+        ["another account's contract", { owner: ZERO_OWNER }, ['notOwner']],
+        ['the module the contract runs', { sourceCodeHash: MODULE_HASH.toUpperCase() }, ['sameModule']],
+        ["the module another account's contract runs", { owner: ZERO_OWNER, sourceCodeHash: MODULE_HASH }, ['notOwner', 'sameModule']],
+      ])('blocks %s, which would be rejected after the fee is paid', async (_name, over, expected) => {
+        const r = rig()
+        r.state.contract = { view: { ...owned, ...over }, checked: true }
+        const problems = await r.service.preflight(input)
+        expect(kinds(problems)).toEqual(expected)
+        for (const p of problems) expect(p.message).toContain('The upgrade would be rejected and its fee kept.')
+        if (expected.includes('notOwner')) expect(problems[0].message).toContain(ZERO_OWNER)
+      })
+
+      it('blocks while the contract is not checked, whatever the answer says', async () => {
+        const r = rig()
+        r.state.contract = { view: owned, checked: false }
+        expect(kinds(await r.service.preflight(input))).toEqual(['contractUnchecked'])
+        r.state.contract = { view: null, checked: true }
+        expect(kinds(await r.service.preflight(input))).toEqual(['noContract'])
+      })
+
+      it('reads no contract for a deploy or in an unknown domain', async () => {
+        const r = rig()
+        await r.service.preflight({ ...input, upgrade: undefined })
+        r.state.domain = null
+        expect(kinds(await r.service.preflight(input))).toEqual(['unknownDomain'])
+        expect(r.state.contractReads).toEqual([])
+      })
+
+      it('reads the contract at the latest tag and its check from the live gateway', async () => {
+        const check = { proofs: 3, rootChecked: true, pathsChecked: true }
+        const contract = vi.fn(async () => ({ result: owned, check }))
+        const contracts = vi.fn(async () => ({ contract }))
+        vi.spyOn(GatewayService, 'getInstance').mockReturnValue({ client: async () => ({ contracts }) } as never)
+        const live = createDeployService({
+          reads: { getDomain: async () => ({ status: 0, runtimeConfig: DOMAIN_CONFIG }), getPeripheryConfig: async () => ({ znnPerByteOfPayload: 1n }) } as never,
+          accounts: { getBalance: async () => 10n },
+        })
+        expect(await live.preflight(input)).toEqual([])
+        expect(contracts).toHaveBeenCalledWith(1)
+        expect(contract).toHaveBeenCalledWith(TARGET, 'latest')
+        check.rootChecked = false
+        expect(kinds(await live.preflight(input))).toEqual(['contractUnchecked'])
+      })
     })
   })
 

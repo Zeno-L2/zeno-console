@@ -375,6 +375,22 @@ describe('Deploy page domain', () => {
     w.unmount()
   })
 
+  it('says why an upgrade would be rejected and offers no send', async () => {
+    const problem = { kind: 'sameModule', message: 'The contract already runs this module.' }
+    setDeployService({ journals: async () => [], preflight: async () => [problem] } as unknown as DeployService)
+    const w = await render(`/deploy?upgrade=${CONTRACT}&domain=1`)
+    await useDeploy().loadModule(WASM)
+    await flushPromises()
+    await button(w, 'Continue')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().step.value).toBe(3))
+    await flushPromises()
+    expect(w.text()).toContain('Cannot upgrade')
+    expect(w.text()).not.toContain('Cannot deploy yet')
+    expect(w.text()).toContain(problem.message)
+    expect(button(w, 'Send')!.attributes('disabled')).toBeDefined()
+    w.unmount()
+  })
+
   it('discards the plan of an upgrade and returns to the first step when the domain changes', async () => {
     const w = await render(`/deploy?upgrade=${CONTRACT}&domain=2`)
     await useDeploy().loadModule(WASM)

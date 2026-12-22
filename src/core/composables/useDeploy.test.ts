@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Address, Hash, Zenon, settlement } from 'znn-typescript-sdk'
 import { WASM_DEPLOYER, encodeDeployCall, encodeUpgradeCall, sha3 } from 'zeno-client'
 import { AccountService } from '../account-service'
+import { GatewayService } from '../gateway-service'
 import { SettlementService } from '../settlement-service'
 import { DeployService, createDeployService } from '../deploy-service'
 import { StubProvider } from '../stub-provider'
@@ -30,6 +31,12 @@ const configWith = (maxChunkedPayload: number) =>
     maxChunkedPayload,
   }))
 
+/** A checked contract that the test wallet owns and can upgrade. */
+const OWNED = {
+  result: { codeHash: '44'.repeat(32), sourceCodeHash: '55'.repeat(32), upgradePolicy: 'OWNER_UPGRADEABLE', owner: ADDRESS },
+  check: { proofs: 3, rootChecked: true, pathsChecked: true },
+}
+
 function mockReads(opts: {
   periphery?: { znnPerByteOfPayload: bigint } | null
   balance?: bigint
@@ -55,6 +62,9 @@ function mockReads(opts: {
       getBalance: async () => opts.balance ?? 10n ** 12n,
     })
   )
+  vi.spyOn(GatewayService, 'getInstance').mockReturnValue({
+    client: async () => ({ contracts: async () => ({ contract: async () => OWNED }) }),
+  } as never)
 }
 
 describe('useDeploy', () => {
@@ -188,6 +198,24 @@ describe('useDeploy', () => {
     expect(d.mode.value).toBe('upgrade')
     expect(d.plan.value?.totalSize).toBe(40_041n)
     expect(d.plan.value?.payloadHash.toString()).toBe(hashOf(encodeUpgradeCall(Hash.parse('11'.repeat(32)), MODULE)))
+    expect(d.blocked.value).toBe(false)
+  })
+
+  it('has the contract and the module of an upgrade checked, and neither for a deploy', async () => {
+    mockReads()
+    const preflight = vi.fn(async () => [{ kind: 'sameModule' as const, message: 'x' }])
+    setDeployService({ preflight } as unknown as DeployService)
+    const d = useDeploy()
+    d.configureUpgrade('11'.repeat(32))
+    await d.loadModule(file(MODULE))
+    await d.buildPlan(1)
+    const codeHash = d.moduleHash.value
+    expect(preflight).toHaveBeenLastCalledWith(expect.objectContaining({ upgrade: { contractId: '11'.repeat(32), codeHash } }))
+    expect(d.blocked.value).toBe(true)
+    d.configureUpgrade(null)
+    await d.loadModule(file(MODULE))
+    await d.buildPlan(1)
+    expect(preflight).toHaveBeenLastCalledWith(expect.objectContaining({ upgrade: undefined }))
   })
 
   it("checks the payload against the domain's max_chunked_payload", async () => {

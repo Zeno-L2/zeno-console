@@ -4,10 +4,13 @@ import { storageService } from './storage/storage-service'
 import type { StorageAdapter } from '../types/index'
 import { SettlementWriteService } from './settlement-write-service'
 import { inForce } from './pause'
+import { GatewayService } from './gateway-service'
+import { answerOf, verificationState } from './verification'
 import { WalletError } from './wallet-provider'
 import type { WalletProviderService } from './wallet-provider-service'
 import { lazyWallet } from './wallet-loader'
 import type { AccountBlockTemplate } from 'znn-typescript-sdk'
+import type { ContractView } from 'zeno-client'
 
 export const STORAGE_KEY_DEPLOY_JOURNALS = 'zeno-chunked-input-journals'
 
@@ -74,7 +77,16 @@ export interface ReviewedPlan {
   plan: settlement.ChunkedInputPlan
 }
 
-export type PreflightProblemKind = 'peripheryUnset' | 'domainPaused' | 'insufficientZnn' | 'unknownDomain'
+export type PreflightProblemKind =
+  | 'peripheryUnset'
+  | 'domainPaused'
+  | 'insufficientZnn'
+  | 'unknownDomain'
+  | 'contractUnchecked'
+  | 'noContract'
+  | 'immutable'
+  | 'notOwner'
+  | 'sameModule'
 
 export interface PreflightProblem {
   kind: PreflightProblemKind
@@ -99,9 +111,15 @@ export interface DeployAccounts {
   getBalance(address: string): Promise<bigint>
 }
 
+export interface DeployContracts {
+  /** The contract at the latest tag, and whether the answer passed the console's check. */
+  getContract(domainId: number, contractId: string): Promise<{ view: ContractView | null; checked: boolean }>
+}
+
 export interface DeployDeps {
   reads: DeployReads
   accounts: DeployAccounts
+  contracts: DeployContracts
   writer: Pick<SettlementWriteService, 'start' | 'chunk' | 'finalize'>
   wallet: Pick<WalletProviderService, 'send'>
   storage: StorageAdapter
@@ -137,8 +155,14 @@ export class DeployService {
 
   // --- Preflight ---
 
-  /** What blocks a deploy before any send. An empty list means go. */
-  async preflight(input: { domainId: number; deployer: string; fee: bigint }): Promise<PreflightProblem[]> {
+  /** What blocks a deploy or an upgrade before any send. An empty list means go. */
+  async preflight(input: {
+    domainId: number
+    deployer: string
+    fee: bigint
+    /** The contract an upgrade replaces, and the SHA3-256 of its new module. */
+    upgrade?: { contractId: string; codeHash: string }
+  }): Promise<PreflightProblem[]> {
     const problems: PreflightProblem[] = []
     const [domain, periphery, balance] = await Promise.all([
       this.deps.reads.getDomain(input.domainId),
@@ -161,6 +185,40 @@ export class DeployService {
         kind: 'insufficientZnn',
         message: 'The account does not hold enough ZNN for the payload fee.',
       })
+    }
+    if (domain && input.upgrade) {
+      problems.push(...(await this.upgradeProblems(input.domainId, input.deployer, input.upgrade)))
+    }
+    return problems
+  }
+
+  /** Why the runtime would reject an upgrade. The fee is paid on L1 before it does, and is not returned. */
+  private async upgradeProblems(
+    domainId: number,
+    deployer: string,
+    upgrade: { contractId: string; codeHash: string }
+  ): Promise<PreflightProblem[]> {
+    const { view, checked } = await this.deps.contracts.getContract(domainId, upgrade.contractId)
+    if (!checked) {
+      return [
+        {
+          kind: 'contractUnchecked',
+          message:
+            "The console has not checked this contract against Settlement yet, so it cannot tell whether the upgrade would be accepted. Try again once the contract's batch is checked.",
+        },
+      ]
+    }
+    const lost = 'The upgrade would be rejected and its fee kept.'
+    if (!view?.codeHash) return [{ kind: 'noContract', message: `Domain ${domainId} has no such contract. ${lost}` }]
+    if (view.upgradePolicy !== 'OWNER_UPGRADEABLE') {
+      return [{ kind: 'immutable', message: `The contract is immutable. ${lost}` }]
+    }
+    const problems: PreflightProblem[] = []
+    if (view.owner !== deployer) {
+      problems.push({ kind: 'notOwner', message: `The contract's owner is ${view.owner}, not the connected address. ${lost}` })
+    }
+    if (view.sourceCodeHash?.toLowerCase() === upgrade.codeHash.toLowerCase()) {
+      problems.push({ kind: 'sameModule', message: `The contract already runs this module. ${lost}` })
     }
     return problems
   }
@@ -446,6 +504,14 @@ function hashOf(published: unknown): string {
   return typeof hash === 'string' ? hash : ''
 }
 
+const liveContracts: DeployContracts = {
+  async getContract(domainId, contractId) {
+    const contracts = await (await GatewayService.getInstance().client()).contracts(domainId)
+    const answer = answerOf(await contracts.contract(contractId, 'latest'))
+    return { view: answer.result, checked: verificationState({ check: answer.check ?? null }) === 'verified' }
+  },
+}
+
 /** The service wired to the live singletons. */
 export function createDeployService(deps: {
   reads: DeployReads
@@ -454,6 +520,7 @@ export function createDeployService(deps: {
   return new DeployService({
     reads: deps.reads,
     accounts: deps.accounts,
+    contracts: liveContracts,
     writer: SettlementWriteService.getInstance(),
     wallet: lazyWallet,
     storage: storageService,

@@ -248,6 +248,7 @@ export function useDeploy() {
         domainId,
         deployer: address,
         fee: built.fee,
+        upgrade: input.mode === 'upgrade' ? { contractId: input.target as string, codeHash: input.codeHash } : undefined,
       })
       if (request !== planRequest) return
       reviewed.value = {

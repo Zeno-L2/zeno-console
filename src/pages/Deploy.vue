@@ -351,7 +351,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
         <Alert v-for="p in deploy.problems.value" :key="p.kind" variant="destructive">
           <TriangleAlertIcon />
           <div>
-            <AlertTitle>Cannot deploy yet</AlertTitle>
+            <AlertTitle>{{ isUpgrade ? 'Cannot upgrade' : 'Cannot deploy yet' }}</AlertTitle>
             <AlertDescription>{{ p.message }}</AlertDescription>
           </div>
         </Alert>
@@ -361,8 +361,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
             <AlertTitle>The protocol does not check state layout</AlertTitle>
             <AlertDescription>
               An upgrade keeps the contract's storage as it is. Make sure the new module reads it the
-              way the old one wrote it. Upgrading to the module the contract already runs is rejected
-              and the fee is kept.
+              way the old one wrote it.
             </AlertDescription>
           </div>
         </Alert>
