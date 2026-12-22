@@ -367,6 +367,17 @@ describe('Deploy page domain', () => {
     w.unmount()
   })
 
+  it.each([
+    [500_000, true],
+    [21_000_000, false],
+  ])('with %i plasma, says whether to fuse QSR before the chunks', async (currentPlasma, fuse) => {
+    vi.mocked(AccountService.getInstance).mockReturnValue({ getPlasma: async () => ({ currentPlasma }) } as unknown as AccountService)
+    const w = await render('/deploy')
+    await toReview(w)
+    expect(w.find('[data-slot="fuse-first"]').exists()).toBe(fuse)
+    w.unmount()
+  })
+
   it('falls back to the default domain without ?domain=', async () => {
     const w = await render('/deploy')
     await toReview(w)

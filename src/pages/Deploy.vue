@@ -420,7 +420,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
             about {{ expiryMinutes }} minutes ({{ settlement.ChunkedInputExpiryWindow }} momentums)
           </DescriptionItem>
         </div>
-        <Alert v-if="planRows.needsFusedPlasma">
+        <Alert v-if="planRows.needsFusedPlasma && planRows.chunksInFlight < planRows.chunkCount" data-slot="fuse-first">
           <TriangleAlertIcon />
           <div>
             <AlertTitle>Fuse QSR for plasma first</AlertTitle>
