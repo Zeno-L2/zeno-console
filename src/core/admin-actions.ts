@@ -406,6 +406,22 @@ export function hashOf(action: AdminAction, params: unknown): Hashed {
   }
 }
 
+/**
+ * The key a proposal of `action` is pending under, or null while the typed domain or asset does not
+ * parse. No other field is part of a key.
+ */
+export function challengeKeyOf(action: AdminAction, texts: Record<string, string>): string | null {
+  const has = (key: string) => action.fields.some((f) => f.key === key)
+  try {
+    return settlement.settlementChallengeKey(action.method, {
+      ...(has('domainId') && { domainId: u32('The domain id', texts.domainId) }),
+      ...(has('assetId') && { assetId: canonicalAssetId('The asset id', texts.assetId) }),
+    } as never)
+  } catch {
+    return null
+  }
+}
+
 // --- Matching a proposal to the pending challenge ---
 
 export type ProposalState =

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import {
   Alert,
   AlertDescription,
@@ -18,9 +18,10 @@ import {
   Input,
 } from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
-import { canExecute, delayText } from '@/core/admin-actions'
+import { canExecute, challengeKeyOf, delayText } from '@/core/admin-actions'
 import { useAdmin } from '@/core/composables/useAdmin'
 import type { AdminAction } from '@/core/admin-actions'
+import type { SavedProposal } from '@/core/admin-service'
 
 const props = defineProps<{ action: AdminAction }>()
 const emit = defineEmits<{ sent: [hash: string] }>()
@@ -54,12 +55,20 @@ watch(
   { immediate: true }
 )
 
-/** Loads the values last sent for the same key, since the chain keeps only their hash. */
-async function loadSaved() {
-  const key = evaluation.value.key
-  if (!key) return
-  const saved = await admin.saved(key)
-  if (saved) Object.assign(texts, saved.texts)
+/** What this browser last sent for the same key, since the chain keeps only the values' hash. */
+const saved = shallowRef<SavedProposal | null>(null)
+const key = computed(() => challengeKeyOf(props.action, texts))
+watch(
+  [key, admin.lastHash],
+  async ([of]) => {
+    const found = of === null ? null : await admin.saved(of)
+    if (of === key.value) saved.value = found
+  },
+  { immediate: true }
+)
+
+function loadSaved() {
+  if (saved.value) Object.assign(texts, saved.value.texts)
 }
 
 /** True while this form's own send runs. `admin.isSending` is shared with the pause panel. */
@@ -145,7 +154,7 @@ const label = computed(() => (state.value?.kind === 'ready' ? 'Execute' : differ
       <p v-if="admin.error.value" role="alert" class="text-sm text-destructive">{{ admin.error.value }}</p>
     </CardContent>
     <CardFooter class="justify-between">
-      <Button variant="outline" :disabled="!evaluation.key" @click="loadSaved">Load saved values</Button>
+      <Button variant="outline" :disabled="!saved" @click="loadSaved">Load saved values</Button>
       <Button :disabled="evaluation.problem !== null || waiting || (state?.kind === 'ready' && !executable) || admin.isSending.value" @click="submit">
         {{ submitting ? 'Waiting for wallet and Settlement' : label }}
       </Button>

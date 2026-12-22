@@ -25,6 +25,9 @@ const admins: string[] = []
 /** The hashes the form emitted with `sent`. */
 const emitted: string[] = []
 
+/** The service of the last fakeService() call. */
+let fakeAdminService: AdminService
+
 function fakeService(saved: Record<string, string> | null = null, refusal: Error | null = null) {
   const sends: Record<string, string>[] = []
   admins.length = 0
@@ -41,6 +44,7 @@ function fakeService(saved: Record<string, string> | null = null, refusal: Error
     },
     saved: async () => (saved ? { method: action.method, texts: saved, hash: '', sendHash: '', sentAt: 1 } : null),
   } as unknown as AdminService
+  fakeAdminService = service
   setAdminService(service)
   return sends
 }
@@ -198,6 +202,75 @@ describe('AdminActionForm', () => {
     await flushPromises()
     expect((w.find('#a-znnPerByteOfPayload').element as HTMLInputElement).value).toBe('100')
     expect((w.find('#a-znnPerByteOfState').element as HTMLInputElement).value).toBe('200')
+  })
+
+  const loadButton = (w: ReturnType<typeof mount>) => w.findAll('button').find((b) => b.text() === 'Load saved values')!
+
+  it('loads the saved values into an empty form', async () => {
+    fakeService(texts)
+    const w = await render()
+    await loadButton(w).trigger('click')
+    await flushPromises()
+    for (const [key, value] of Object.entries(texts)) expect((w.find(`#a-${key}`).element as HTMLInputElement).value).toBe(value)
+  })
+
+  it('offers saved values once the domain names a proposal this browser sent', async () => {
+    const delays = actionFor('SetDomainConfig')
+    fakeService()
+    const asked = vi.fn(async (key: string) =>
+      key === 'SetDomainConfig/3'
+        ? { method: 'SetDomainConfig', texts: { domainId: '3', withdrawalDelay: '40', runtimeUpgradeDelay: '70' }, hash: '', sendHash: '', sentAt: 1 }
+        : null
+    )
+    setAdminService({ ...fakeAdminService, saved: asked } as unknown as AdminService)
+    const w = await render(delays)
+    expect(asked).not.toHaveBeenCalled()
+    expect(loadButton(w).attributes('disabled')).toBeDefined()
+    await fill(w, { domainId: '2' })
+    expect(loadButton(w).attributes('disabled')).toBeDefined()
+    await fill(w, { domainId: '3' })
+    expect(loadButton(w).attributes('disabled')).toBeUndefined()
+    await loadButton(w).trigger('click')
+    await flushPromises()
+    expect((w.find('#a-withdrawalDelay').element as HTMLInputElement).value).toBe('40')
+  })
+
+  it('drops a lookup that answers after the domain changed', async () => {
+    fakeService()
+    let answer: () => void = () => undefined
+    setAdminService({
+      ...fakeAdminService,
+      saved: (key: string) =>
+        key === 'SetDomainConfig/1'
+          ? new Promise((resolve) => (answer = () => resolve({ method: 'SetDomainConfig', texts: {}, hash: '', sendHash: '', sentAt: 1 })))
+          : Promise.resolve(null),
+    } as unknown as AdminService)
+    const w = await render(actionFor('SetDomainConfig'))
+    await fill(w, { domainId: '1' })
+    await fill(w, { domainId: '2' })
+    answer()
+    await flushPromises()
+    expect(loadButton(w).attributes('disabled')).toBeDefined()
+  })
+
+  it('offers the values of a proposal as soon as it is sent', async () => {
+    const kept: { texts?: Record<string, string> } = {}
+    const sends = fakeService()
+    setAdminService({
+      ...fakeAdminService,
+      send: async (_a: unknown, t: Record<string, string>) => {
+        kept.texts = { ...t }
+        return 'cd'.repeat(32)
+      },
+      saved: async () => (kept.texts ? { method: action.method, texts: kept.texts, hash: '', sendHash: '', sentAt: 1 } : null),
+    } as unknown as AdminService)
+    const w = await render()
+    expect(loadButton(w).attributes('disabled')).toBeDefined()
+    await fill(w, texts)
+    await submit(w).trigger('click')
+    await flushPromises()
+    expect(sends).toEqual([])
+    expect(loadButton(w).attributes('disabled')).toBeUndefined()
   })
 
   it('refuses to send for an address that is not the administrator', async () => {
