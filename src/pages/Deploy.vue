@@ -39,6 +39,7 @@ import { TriangleAlertIcon } from '@lucide/vue'
 import DomainSelect from '@/components/DomainSelect.vue'
 import DryRunPanel from '@/components/DryRunPanel.vue'
 import { MAX_MODULE_BYTES, useDeploy } from '@/core/composables/useDeploy'
+import { TRACK_STAGES } from '@/core/tx-tracker-service'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
@@ -74,6 +75,18 @@ watch(
     if (refused) void deploy.finalizeRefused()
   }
 )
+
+// Step 5 opens when the wallet has published the finalize. Settlement receives it later, and can
+// still refuse it then.
+const accepted = computed(() => {
+  const state = tracker.state.value
+  return (
+    state !== null &&
+    state.sendHash === lastStepHash.value &&
+    !state.refused &&
+    TRACK_STAGES.indexOf(state.stage) >= TRACK_STAGES.indexOf('received')
+  )
+})
 
 const check = computed(() => tracker.state.value?.proof)
 const outcome = computed(() => {
@@ -461,9 +474,10 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
     <Card v-if="deploy.step.value === 5">
       <CardHeader>
         <CardTitle>5. Submitted</CardTitle>
-        <CardDescription>
-          Settlement accepted the finalize on L1. The contract id appears in the finalize's receipt,
-          which the gateway serves once the batch is accepted.
+        <CardDescription data-slot="deploy-submitted">
+          <template v-if="accepted">Settlement accepted the finalize on L1.</template>
+          <template v-else>The finalize is published. Settlement has yet to receive it and can still refuse it.</template>
+          The contract id appears in the finalize's receipt, which the gateway serves once the batch is accepted.
         </CardDescription>
       </CardHeader>
       <CardContent v-if="deploy.journal.value" class="space-y-4">

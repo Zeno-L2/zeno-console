@@ -12,7 +12,7 @@ import { DOMAIN_RUNTIME_CONFIG, connectWallet, disconnectWallet } from '@/core/c
 import { useNetwork } from '@/core/composables/useNetwork'
 import { setTrackerFactory } from '@/core/composables/useTxTracker'
 import { setDeployService, useDeploy } from '@/core/composables/useDeploy'
-import type { TxTrackerService } from '@/core/tx-tracker-service'
+import type { TrackStage, TxTrackerService } from '@/core/tx-tracker-service'
 import type { DeployService } from '@/core/deploy-service'
 import { anyRoute, useFakeNode } from '../../test/helpers'
 import Deploy from './Deploy.vue'
@@ -118,11 +118,15 @@ describe('Deploy page domain', () => {
   let codeHash = 'aa'.repeat(32)
   let holdResume = false
   let refused = false
+  let stage: TrackStage = 'finalized'
+  let holdReason = false
   const reason = 'Settlement refused the finalize. Domain 1 is paused.'
 
   beforeEach(async () => {
     follow.mockClear()
     refused = false
+    stage = 'finalized'
+    holdReason = false
     sendHash = TX
     codeHash = 'aa'.repeat(32)
     holdResume = false
@@ -142,14 +146,18 @@ describe('Deploy page domain', () => {
             onUpdate({
               sendHash,
               refused,
-              stage: 'finalized',
-              proof,
-              receipt: {
-                receipt: { status: 'SUCCESS', contractId: DEPLOYED, gasUsed: 1n, abortCode: 0 },
-                events: [],
-                outbox: [],
-                returnData: '',
-              },
+              stage,
+              ...(stage === 'published' || stage === 'received'
+                ? {}
+                : {
+                    proof,
+                    receipt: {
+                      receipt: { status: 'SUCCESS', contractId: DEPLOYED, gasUsed: 1n, abortCode: 0 },
+                      events: [],
+                      outbox: [],
+                      returnData: '',
+                    },
+                  }),
             })
             return () => undefined
           },
@@ -178,7 +186,7 @@ describe('Deploy page domain', () => {
       resume: async () => (holdResume ? new Promise<never>(() => undefined) : 'submitted'),
       matches: () => true,
       save: async () => undefined,
-      refusalReason: async () => reason,
+      refusalReason: async () => (holdReason ? new Promise<never>(() => undefined) : reason),
     } as unknown as DeployService)
     useDeploy().reset()
     useDeploy().configureUpgrade(null)
@@ -312,6 +320,39 @@ describe('Deploy page domain', () => {
       sourceCodeHash: codeHash,
       iface: sameModule ? iface : undefined,
     })
+    w.unmount()
+  })
+
+  it.each<[TrackStage, string, boolean]>([
+    ['published', TX, false],
+    ['received', TX, true],
+    ['executed', TX, true],
+    ['received', 'ff'.repeat(32), false],
+  ])('at %s of send %s, says whether Settlement accepted the finalize', async (at, hash, accepted) => {
+    stage = at
+    sendHash = hash
+    proof = { state: 'bound' }
+    const w = await render('/deploy?domain=2')
+    await toReview(w)
+    await button(w, 'Send')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().step.value).toBe(5))
+    await flushPromises()
+    const text = w.find('[data-slot="deploy-submitted"]').text()
+    expect(text.includes('Settlement accepted the finalize')).toBe(accepted)
+    expect(text.includes('can still refuse it')).toBe(!accepted)
+    w.unmount()
+  })
+
+  it('does not call a refused finalize accepted while it reads the cause', async () => {
+    refused = true
+    stage = 'received'
+    holdReason = true
+    const w = await render('/deploy?domain=2')
+    await toReview(w)
+    await button(w, 'Send')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().step.value).toBe(5))
+    await flushPromises()
+    expect(w.find('[data-slot="deploy-submitted"]').text()).not.toContain('Settlement accepted the finalize')
     w.unmount()
   })
 
