@@ -6,6 +6,8 @@ import type { OutboxCheck, WithdrawalList, WithdrawalReads } from './withdrawal-
 import { SettlementWriteService } from './settlement-write-service'
 import type { WalletProviderService } from './wallet-provider-service'
 import { lazyWallet } from './wallet-loader'
+import { liveLedger } from './tracker-ledger'
+import type { TrackerLedger } from './tx-tracker-service'
 
 const fromHex = (hex: string): Uint8Array => Uint8Array.from(Buffer.from(hex, 'hex'))
 
@@ -14,6 +16,7 @@ export interface WithdrawalDeps {
   reads: WithdrawalReads
   writer: Pick<SettlementWriteService, 'relayMessage' | 'releaseWithdrawals'>
   wallet: Pick<WalletProviderService, 'send'>
+  ledger: TrackerLedger
 }
 
 /** Raised when a relay is refused before any send. */
@@ -122,6 +125,11 @@ export class WithdrawalService {
     return hashOf(await this.deps.wallet.send(template, signer))
   }
 
+  /** True once Settlement has received the send at `hash`, whether it accepted or refused it. */
+  async received(hash: string): Promise<boolean> {
+    return (await this.deps.ledger.getSend(hash))?.received === true
+  }
+
   /** The permissionless crank that pays out the withdrawals whose delay has passed. */
   async release(domainId: number, signer: string): Promise<string> {
     return hashOf(await this.deps.wallet.send(this.deps.writer.releaseWithdrawals(domainId), signer))
@@ -138,5 +146,6 @@ export function createWithdrawalService(deps: Pick<WithdrawalDeps, 'gateway' | '
     ...deps,
     writer: SettlementWriteService.getInstance(),
     wallet: lazyWallet,
+    ledger: liveLedger(),
   })
 }

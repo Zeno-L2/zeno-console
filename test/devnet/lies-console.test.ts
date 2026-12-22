@@ -221,6 +221,7 @@ describe('the lies through the console\'s composables', () => {
           getBatch: async () => ({ outboxRoot: entry.outboxRoot, finalizeAtHeight: 0 }) as never,
         },
         writer: new SettlementWriteService({ getZenon: () => Zenon.getInstance(), ensureInitialized: async () => undefined }),
+        ledger: { getSend: async () => null },
         wallet: { send: async (template) => (sent.push(template), { hash: 'cd'.repeat(32) }) },
       })
       return { service, sent }

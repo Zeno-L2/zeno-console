@@ -61,6 +61,8 @@ interface Rig {
     batchMissing: boolean
     batchReads: number
     proofReads: number
+    /** What the node holds of each send. */
+    sends: Record<string, { received: boolean; refused?: boolean; createsInput: boolean }>
   }
 }
 
@@ -95,9 +97,11 @@ function rig(): Rig {
     batchMissing: false,
     batchReads: 0,
     proofReads: 0,
+    sends: {},
   }
   const writer = new SettlementWriteService({ getZenon: () => Zenon.getInstance(), ensureInitialized: async () => undefined })
   const deps: WithdrawalDeps = {
+    ledger: { getSend: async (hash) => state.sends[hash] ?? null },
     gateway: {
       client: async () =>
         ({
@@ -337,5 +341,14 @@ describe('WithdrawalService.release', () => {
     await r.service.release(1, SIGNER)
     expect(Buffer.from(r.sent[0].data).toString('hex').startsWith(sighash('ReleaseWithdrawals'))).toBe(true)
     expect(r.signers).toEqual([SIGNER])
+  })
+
+  it('says whether Settlement received a send, accepted or refused', async () => {
+    const r = rig()
+    r.state.sends = { ab: { received: false, createsInput: false }, cd: { received: true, refused: true, createsInput: false }, ef: { received: true, refused: false, createsInput: false } }
+    expect(await r.service.received('missing')).toBe(false)
+    expect(await r.service.received('ab')).toBe(false)
+    expect(await r.service.received('cd')).toBe(true)
+    expect(await r.service.received('ef')).toBe(true)
   })
 })

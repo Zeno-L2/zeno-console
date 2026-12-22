@@ -114,7 +114,10 @@ const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'que
       <TriangleAlertIcon />
       <div>
         <AlertTitle>Relaying is paused</AlertTitle>
-        <AlertDescription>Settlement rejects relays for this domain until the administrator lifts the pause.</AlertDescription>
+        <AlertDescription>
+          Settlement rejects relays for this domain while the pause lasts. The
+          <RouterLink to="/network" class="underline">Network page</RouterLink> shows when it ends at the latest.
+        </AlertDescription>
       </div>
     </Alert>
 
@@ -167,10 +170,10 @@ const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'que
                 <Button
                   v-if="x.state === 'relayable'"
                   size="sm"
-                  :disabled="w.relayPaused.value || w.busyId.value !== null || !wallet.isConnected.value"
+                  :disabled="w.relayPaused.value || w.busyId.value !== null || w.relaysSent.value.has(x.item.outboxId) || !wallet.isConnected.value"
                   @click="relay(x.item.outboxId)"
                 >
-                  {{ w.busyId.value === x.item.outboxId ? 'Waiting for wallet' : 'Relay' }}
+                  {{ w.busyId.value === x.item.outboxId ? 'Waiting for wallet' : w.relaysSent.value.has(x.item.outboxId) ? 'Relay sent' : 'Relay' }}
                 </Button>
               </TableCell>
             </TableRow>

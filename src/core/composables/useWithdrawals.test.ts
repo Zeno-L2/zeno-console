@@ -108,6 +108,27 @@ describe('useWithdrawals refresh', () => {
     expect(listed).toEqual([1, 1])
   })
 
+  it('keeps a relay that is sent while the list is read', async () => {
+    let answer: (received: boolean) => void = () => undefined
+    let sends = 0
+    setWithdrawalService({
+      list: async () => ({ withdrawals: [], more: false }),
+      relayPaused: async () => false,
+      received: () => new Promise((resolve) => (answer = resolve)),
+      relay: async () => `send ${++sends}`,
+    } as unknown as WithdrawalService)
+    await connectWallet()
+    const w = useWithdrawals()
+    await w.load(1, null)
+    await w.relay(1, 'a')
+    const refreshing = w.refresh(1, null)
+    await w.relay(1, 'b')
+    answer(true)
+    await refreshing
+    expect([...w.relaysSent.value]).toEqual([['b', 'send 2']])
+    await disconnectWallet()
+  })
+
   it('leaves the list of a load that started after it', async () => {
     const answers: ((more: boolean) => void)[] = []
     setWithdrawalService({

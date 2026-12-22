@@ -16,6 +16,8 @@ const busyId = ref<string | null>(null)
 const isReleasing = ref(false)
 const error = ref<string | null>(null)
 const lastHash = ref<string | null>(null)
+/** The relays Settlement has not received yet: the send of each, by outbox id. A second one would be refused. */
+const relaysSent = shallowRef<ReadonlyMap<string, string>>(new Map())
 
 let service: WithdrawalService | null = null
 // Only the latest load() call may write the list and the pause flag.
@@ -26,6 +28,7 @@ let loadedDomainId: number | null = null
 /** Replaces the live service. Tests use it. */
 export function setWithdrawalService(next: WithdrawalService | null) {
   service = next
+  relaysSent.value = new Map()
 }
 
 function withdrawalService(): WithdrawalService {
@@ -88,11 +91,15 @@ export function useWithdrawals() {
     const request = ++loadRequest
     try {
       const svc = withdrawalService()
+      // Read before the list, whose rows then show what a received relay did.
+      const received = new Set<string>()
+      for (const [id, hash] of relaysSent.value) if (await svc.received(hash)) received.add(id)
       const [list, paused] = await Promise.all([svc.list(domainId, recipient ?? undefined), svc.relayPaused(domainId)])
       if (request !== loadRequest) return
       withdrawals.value = list.withdrawals
       more.value = list.more
       relayPaused.value = paused
+      relaysSent.value = new Map([...relaysSent.value].filter(([id]) => !received.has(id)))
     } catch (err) {
       console.error('Failed to refresh the withdrawals:', err)
     }
@@ -108,7 +115,9 @@ export function useWithdrawals() {
     }
     busyId.value = outboxId
     try {
-      lastHash.value = await withdrawalService().relay(domainId, outboxId, signer)
+      const hash = await withdrawalService().relay(domainId, outboxId, signer)
+      lastHash.value = hash
+      if (hash) relaysSent.value = new Map(relaysSent.value).set(outboxId, hash)
     } catch (err) {
       if (err instanceof RelayPausedError && domainId === loadedDomainId) relayPaused.value = true
       error.value = err instanceof Error ? err.message : 'The relay failed.'
@@ -135,5 +144,5 @@ export function useWithdrawals() {
     }
   }
 
-  return { withdrawals, more, relayPaused, isLoading, busyId, isReleasing, error, lastHash, load, refresh, relay, release }
+  return { withdrawals, more, relayPaused, isLoading, busyId, isReleasing, error, lastHash, relaysSent, load, refresh, relay, release }
 }

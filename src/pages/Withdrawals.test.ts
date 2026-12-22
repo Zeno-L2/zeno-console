@@ -30,7 +30,7 @@ const domains = {
   signers: [] as string[],
 }
 
-function fake(rows: Withdrawal[] | ((domainId: number) => Promise<Withdrawal[]>), opts: { paused?: boolean; relayError?: Error; more?: boolean } = {}) {
+function fake(rows: Withdrawal[] | ((domainId: number) => Promise<Withdrawal[]>), opts: { paused?: boolean; relayError?: Error; more?: boolean; received?: (hash: string) => boolean } = {}) {
   const relays: string[] = []
   domains.listed.length = domains.relayed.length = domains.released.length = domains.recipients.length = domains.signers.length = 0
   const service = {
@@ -40,6 +40,7 @@ function fake(rows: Withdrawal[] | ((domainId: number) => Promise<Withdrawal[]>)
       return { withdrawals: typeof rows === 'function' ? await rows(domainId) : rows, more: opts.more ?? false }
     },
     relayPaused: async () => opts.paused ?? false,
+    received: async (hash: string) => opts.received?.(hash) ?? false,
     relay: async (domainId: number, id: string, signer: string) => {
       if (opts.relayError) throw opts.relayError
       domains.signers.push(signer)
@@ -140,7 +141,8 @@ describe('Withdrawals page', () => {
     await connectWallet()
     fake(rows, { paused: true })
     const w = await render()
-    expect(w.find('[data-slot="relay-paused"]').exists()).toBe(true)
+    expect(w.find('[data-slot="relay-paused"]').text()).toContain('while the pause lasts')
+    expect(w.find('[data-slot="relay-paused"] a').attributes('href')).toBe('/network')
     expect(w.find('tr[data-state="relayable"] button').attributes('disabled')).toBeDefined()
   })
 
@@ -417,6 +419,37 @@ describe('Withdrawals page', () => {
       const reads = domains.listed.length
       await momentum()
       expect(domains.listed).toHaveLength(reads)
+    })
+
+    it('keeps Relay off until Settlement has received the relay, however long that takes', async () => {
+      await connectWallet()
+      const state: Record<string, Withdrawal['state']> = { '01': 'relayable', '02': 'relayable' }
+      const received = new Set<string>()
+      fake(async () => Object.entries(state).map(([id, now]) => row(id, now)), { received: (hash) => received.has(hash) })
+      const w = await render()
+      const buttons = () => w.findAll('tbody tr').map((r) => r.find('button').exists() && [r.find('button').text(), r.find('button').attributes('disabled') !== undefined])
+      await w.find('tbody button').trigger('click')
+      await flushPromises()
+      for (let i = 0; i < 6; i++) {
+        expect(buttons()).toEqual([['Relay sent', true], ['Relay', false]])
+        await momentum()
+      }
+      state['01'] = 'queued'
+      received.add('ef'.repeat(32))
+      await momentum()
+      expect(buttons()).toEqual([false, ['Relay', false]])
+    })
+
+    it('offers Relay again after Settlement refused it', async () => {
+      await connectWallet()
+      fake([row('01', 'relayable')], { received: () => true })
+      const w = await render()
+      await w.find('tbody button').trigger('click')
+      await flushPromises()
+      expect(w.find('tbody button').text()).toBe('Relay sent')
+      await momentum()
+      expect(w.find('tbody button').text()).toBe('Relay')
+      expect(w.find('tbody button').attributes('disabled')).toBeUndefined()
     })
 
     it('keeps the rows and the sent hash when a read fails', async () => {
