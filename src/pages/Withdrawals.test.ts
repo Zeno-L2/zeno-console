@@ -1,14 +1,17 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
 import { TooltipProvider } from 'nom-ui-vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { BLOCK_TIME_SECONDS } from '@/config'
+import { useDomainHeads } from '@/core'
 import { ADDRESS, connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
 import { WithdrawalReadService } from '@/core/withdrawal-read-service'
 import { RelayPausedError, RelayRefusedError } from '@/core/withdrawal-service'
 import { setWithdrawalService } from '@/core/composables/useWithdrawals'
 import type { WithdrawalService } from '@/core/withdrawal-service'
 import type { Withdrawal } from '@/core'
+import { useFakeClient, useFakeNode } from '../../test/helpers'
 import Withdrawals from './Withdrawals.vue'
 
 const ZNN_ASSET = '00'.repeat(22) + '14e66318c6318c6318c6'
@@ -57,8 +60,11 @@ function fake(rows: Withdrawal[] | ((domainId: number) => Promise<Withdrawal[]>)
 const mounted: { unmount(): void }[] = []
 
 let router: ReturnType<typeof createRouter>
+let height = 1000
 
 async function render(path = '/withdrawals') {
+  useFakeNode(height)
+  useFakeClient({})
   router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { render: () => null } }] })
   await router.push(path)
   await router.isReady()
@@ -381,5 +387,78 @@ describe('Withdrawals page', () => {
   it('says the domain has no withdrawals when there is no wallet and the list is complete', async () => {
     fake([])
     expect((await render()).text()).toContain('No withdrawals in this domain.')
+  })
+
+  describe('as the chain moves', () => {
+    async function momentum() {
+      useFakeNode(++height)
+      await vi.advanceTimersByTimeAsync(BLOCK_TIME_SECONDS * 1000)
+      await flushPromises()
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+      useDomainHeads().heads.value = {}
+    })
+
+    it('follows a withdrawal to its release, then stops reading', async () => {
+      await connectWallet()
+      let state: Withdrawal['state'] = 'pending'
+      fake(async () => [row('01', state)])
+      const w = await render()
+      for (state of ['awaitingFinality', 'relayable', 'queued', 'released'] as const) {
+        await momentum()
+        expect(w.find('tbody tr').attributes('data-state')).toBe(state)
+        expect(w.find('tbody button').exists()).toBe(state === 'relayable')
+      }
+      const reads = domains.listed.length
+      await momentum()
+      expect(domains.listed).toHaveLength(reads)
+    })
+
+    it('keeps the rows and the sent hash when a read fails', async () => {
+      await connectWallet()
+      let down = false
+      fake(async () => {
+        if (down) throw new Error('boom')
+        return [row('01', 'relayable')]
+      })
+      const w = await render()
+      await w.find('tbody button').trigger('click')
+      await vi.waitFor(() => expect(w.find('[data-slot="withdrawal-sent"]').exists()).toBe(true))
+      await flushPromises()
+      down = true
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      await momentum()
+      expect(logged).toHaveBeenCalled()
+      expect(w.findAll('tbody tr')).toHaveLength(1)
+      expect(w.find('[data-slot="withdrawal-sent"]').exists()).toBe(true)
+      expect(w.find('[data-slot="withdrawal-error"]').exists()).toBe(false)
+    })
+
+    it('keeps the refusal message of a relay while it follows the list', async () => {
+      await connectWallet()
+      fake(rows, { relayError: new RelayRefusedError('Refused for the test.') })
+      const w = await render()
+      await w.find('tr[data-state="relayable"] button').trigger('click')
+      await vi.waitFor(() => expect(w.find('[data-slot="withdrawal-error"]').exists()).toBe(true))
+      const reads = domains.listed.length
+      await momentum()
+      expect(domains.listed).toHaveLength(reads + 1)
+      expect(w.find('[data-slot="withdrawal-error"]').text()).toContain('Refused for the test.')
+    })
+
+    it('reads the list again when the domain has a new batch', async () => {
+      fake([row('03', 'released')])
+      await render()
+      const head = useDomainHeads().heads.value[1]
+      const reads = domains.listed.length
+      useDomainHeads().heads.value = { 1: { ...head, latest: { ...head.latest!, batchId: head.latest!.batchId + 1n } } }
+      await flushPromises()
+      expect(domains.listed).toHaveLength(reads + 1)
+    })
   })
 })

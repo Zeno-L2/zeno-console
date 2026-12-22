@@ -25,7 +25,7 @@ import {
   TableRow,
 } from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
-import { WITHDRAWAL_STATE_LABEL, describeAsset, useDomains } from '@/core'
+import { WITHDRAWAL_STATE_LABEL, describeAsset, useDomains, useLiveHead, useMomentumTick } from '@/core'
 import { VerificationBadge } from '@/components'
 import DomainSelect from '@/components/DomainSelect.vue'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
@@ -59,6 +59,16 @@ watch(
     else if (!previous) mine.value = true
   }
 )
+
+// Every state but these two can change with the next momentum: a batch becomes final, or
+// Settlement receives a relay or a release.
+const moving = computed(() => w.withdrawals.value.some((x) => x.state !== 'released' && x.state !== 'refused'))
+const refresh = () => w.refresh(domainId.value, recipient.value)
+useMomentumTick(() => {
+  if (moving.value) refresh()
+})
+// A new batch can bring new withdrawals.
+useLiveHead(domainId, refresh)
 
 // The send carries the domain of the click. The reload uses the page's current domain.
 async function relay(outboxId: string) {

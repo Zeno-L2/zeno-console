@@ -79,6 +79,25 @@ export function useWithdrawals() {
     }
   }
 
+  /**
+   * Reads the rows on screen again. It leaves the last send's hash and error, and a read that fails
+   * keeps the rows: the caller refreshes again.
+   */
+  async function refresh(domainId: number, recipient: string | null) {
+    if (isLoading.value || loadedDomainId !== domainId) return
+    const request = ++loadRequest
+    try {
+      const svc = withdrawalService()
+      const [list, paused] = await Promise.all([svc.list(domainId, recipient ?? undefined), svc.relayPaused(domainId)])
+      if (request !== loadRequest) return
+      withdrawals.value = list.withdrawals
+      more.value = list.more
+      relayPaused.value = paused
+    } catch (err) {
+      console.error('Failed to refresh the withdrawals:', err)
+    }
+  }
+
   async function relay(domainId: number, outboxId: string) {
     error.value = null
     lastHash.value = null
@@ -116,5 +135,5 @@ export function useWithdrawals() {
     }
   }
 
-  return { withdrawals, more, relayPaused, isLoading, busyId, isReleasing, error, lastHash, load, relay, release }
+  return { withdrawals, more, relayPaused, isLoading, busyId, isReleasing, error, lastHash, load, refresh, relay, release }
 }

@@ -80,6 +80,54 @@ describe('useWithdrawals sends', () => {
   })
 })
 
+describe('useWithdrawals refresh', () => {
+  afterEach(() => setWithdrawalService(null))
+
+  it('reads nothing while the list loads, or for a domain that is not on screen', async () => {
+    const listed: number[] = []
+    let finish: () => void = () => undefined
+    setWithdrawalService({
+      list: (domainId: number) => {
+        listed.push(domainId)
+        return new Promise((resolve) => (finish = () => resolve({ withdrawals: [], more: false })))
+      },
+      relayPaused: async () => false,
+    } as unknown as WithdrawalService)
+    const w = useWithdrawals()
+    const loading = w.load(1, null)
+    await w.refresh(1, null)
+    expect(listed).toEqual([1])
+    finish()
+    await loading
+    await w.refresh(2, null)
+    expect(listed).toEqual([1])
+    const refreshing = w.refresh(1, null)
+    expect(w.isLoading.value).toBe(false)
+    finish()
+    await refreshing
+    expect(listed).toEqual([1, 1])
+  })
+
+  it('leaves the list of a load that started after it', async () => {
+    const answers: ((more: boolean) => void)[] = []
+    setWithdrawalService({
+      list: () => new Promise((resolve) => answers.push((more) => resolve({ withdrawals: [], more }))),
+      relayPaused: async () => false,
+    } as unknown as WithdrawalService)
+    const w = useWithdrawals()
+    const first = w.load(1, null)
+    answers[0](false)
+    await first
+    const refreshing = w.refresh(1, null)
+    const loading = w.load(1, null)
+    answers[2](true)
+    await loading
+    answers[1](false)
+    await refreshing
+    expect(w.more.value).toBe(true)
+  })
+})
+
 describe('useWithdrawals relay pause', () => {
   afterEach(() => {
     setWithdrawalService(null)
