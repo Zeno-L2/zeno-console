@@ -139,6 +139,17 @@ describe('useContractManage', () => {
   })
 
   describe('actions', () => {
+    it.each([
+      ['1.123456789', 'The token has 8 decimals: enter no more than that.'],
+      ['', 'Enter an amount.'],
+    ])('sends nothing for the amount %j', async (amount, message) => {
+      const stub = await connectWallet()
+      const m = make()
+      await m.deposit(m.ZNN, amount, 1000n)
+      expect(m.error.value).toBe(message)
+      expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
+    })
+
     it('deposits a typed amount in base units', async () => {
       const stub = await connectWallet()
       const m = make()
@@ -166,7 +177,7 @@ describe('useContractManage', () => {
       await m.deposit(m.ZNN, '0', 1000n)
       expect(m.error.value).toBe('Enter an amount above zero.')
       vi.spyOn(AccountService, 'getInstance').mockReturnValue({ getTokenDecimals: async () => null } as never)
-      await m.deposit('zts1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq', '1', 1000n)
+      await m.deposit(m.ZNN, '1', 1000n)
       expect(m.error.value).toBe('The token does not exist.')
     })
 

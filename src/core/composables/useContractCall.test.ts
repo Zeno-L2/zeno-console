@@ -398,6 +398,37 @@ describe('useContractCall', () => {
       expect(block.amount).toBe('150000000')
     })
 
+    it.each([
+      ['', 'Enter an amount.'],
+      ['1.123456789', 'The token has 8 decimals: enter no more than that.'],
+    ])('previews and sends nothing while the attached deposit is %j', async (amount, message) => {
+      const rig = useSimulateGateway()
+      const stub = await connectWallet()
+      const c = make()
+      c.selectMethod('add')
+      c.argTexts.value = ['5']
+      c.depositEnabled.value = true
+      c.depositAmount.value = amount
+      await c.simulate()
+      expect(c.error.value).toBe(message)
+      await c.send()
+      expect(c.error.value).toBe(message)
+      expect(rig.requests).toHaveLength(0)
+      expect(stub.calls.some((x) => x.method === 'sendAccountBlock')).toBe(false)
+    })
+
+    it('ignores the amount of a deposit that is switched off', async () => {
+      const stub = await connectWallet()
+      const c = make()
+      c.selectMethod('add')
+      c.argTexts.value = ['5']
+      c.depositAmount.value = '1.5'
+      await c.send()
+      expect(c.error.value).toBeNull()
+      const block = stub.calls.find((x) => x.method === 'sendAccountBlock')?.args[0] as { amount: string }
+      expect(block.amount).toBe('0')
+    })
+
     it('signs no value when the method the form shows is not payable', async () => {
       const stub = await connectWallet()
       const c = make({ iface: withReset })

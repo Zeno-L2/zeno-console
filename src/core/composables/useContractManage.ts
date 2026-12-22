@@ -1,10 +1,10 @@
 import { computed, ref } from 'vue'
 import type { Ref } from 'vue'
-import { Address, Hash, TokenStandard, ZNN_ZTS, extractNumberDecimals, settlement } from 'znn-typescript-sdk'
+import { Address, Hash, ZNN_ZTS, settlement } from 'znn-typescript-sdk'
 import type { ContractFeatures, ContractView } from 'zeno-client'
 import { verificationState } from '../verification'
 import type { Check } from '../verification'
-import { AccountService } from '../account-service'
+import { readDeposit } from '../deposit'
 import { SettlementService } from '../settlement-service'
 import { SettlementWriteService } from '../settlement-write-service'
 import { loadWallet } from '../wallet-loader'
@@ -78,11 +78,8 @@ export function useContractManage(ctx: ManageContext) {
       if (plasmaLimit > settlement.MaxInputGas) {
         throw new Error(`The plasma limit is above MaxInputGas ${settlement.MaxInputGas}.`)
       }
-      const decimals = await AccountService.getInstance().getTokenDecimals(token)
-      if (decimals === null) throw new Error('The token does not exist.')
-      const base = extractNumberDecimals(amount.trim(), decimals)
-      if (base <= 0n) throw new Error('Enter an amount above zero.')
-      return writer.deposit(domainId, Hash.parse(contractId), plasmaLimit, TokenStandard.parse(token), base)
+      const typed = await readDeposit(token, amount)
+      return writer.deposit(domainId, Hash.parse(contractId), plasmaLimit, typed.token, typed.amount)
     })
   }
 

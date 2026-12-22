@@ -1,9 +1,9 @@
 import { computed, ref, shallowRef } from 'vue'
 import type { Ref } from 'vue'
-import { Hash, TokenStandard, ZNN_ZTS, extractNumberDecimals, settlement } from 'znn-typescript-sdk'
+import { Hash, ZNN_ZTS, settlement } from 'znn-typescript-sdk'
 import { prepareCall } from 'zeno-client'
 import type { ContractFeatures, ContractInterface, SimulateResult, TagName } from 'zeno-client'
-import { AccountService } from '../account-service'
+import { readDeposit } from '../deposit'
 import { GatewayService } from '../gateway-service'
 import { InterfaceResolver } from '../interface-resolver'
 import { describeSimulation } from '../receipt'
@@ -114,15 +114,9 @@ export function useContractCall(ctx: CallContext) {
     return { value, problem: null }
   })
 
-  /** The deposit as base units, or null when the form showed none. */
-  async function deposit(inputs: CallInputs): Promise<{ token: TokenStandard; amount: bigint } | null> {
-    if (!inputs.canDeposit || !inputs.depositEnabled || inputs.depositAmount.trim() === '') return null
-    const decimals = await AccountService.getInstance().getTokenDecimals(inputs.depositToken)
-    if (decimals === null) throw new Error('The deposit token does not exist.')
-    const amount = extractNumberDecimals(inputs.depositAmount.trim(), decimals)
-    if (amount <= 0n) throw new Error('Enter a deposit above zero.')
-    return { token: TokenStandard.parse(inputs.depositToken), amount }
-  }
+  /** The deposit in base units, or null when the form showed none. */
+  const deposit = async (inputs: CallInputs) =>
+    inputs.canDeposit && inputs.depositEnabled ? readDeposit(inputs.depositToken, inputs.depositAmount) : null
 
   /** The form's values now, kept by the send or simulation. */
   function capture(bytes: Uint8Array, plasmaLimit: bigint): CallInputs {
