@@ -44,6 +44,8 @@ describe('CallTab', () => {
     expect(buttons(w)).toContain('Preview')
     expect(buttons(w)).toContain('Send')
     expect(w.text()).toContain('amount')
+    await w.find('#arg-amount').setValue('5')
+    expect(w.text()).toContain('L1 plasma')
   })
 
   it('simulates in the domain it is given while the settings domain differs', async () => {
@@ -130,6 +132,7 @@ describe('CallTab', () => {
     const w = await render({ iface: { ...iface, methods: [iface.methods[1]] } })
     expect(buttons(w)).toContain('Read')
     expect(buttons(w)).not.toContain('Send')
+    expect(w.text()).not.toContain('L1 plasma')
     await w.findAll('button').find((b) => b.text() === 'Read')?.trigger('click')
     await vi.waitFor(() => expect(w.find('[data-slot="simulation"]').exists()).toBe(true))
     expect(w.find('[data-slot="simulation"]').text()).toContain('Result')
