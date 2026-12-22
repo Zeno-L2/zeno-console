@@ -342,6 +342,23 @@ describe('useContractCall', () => {
       expect(input.targetContract).toBe(CONTRACT_ID)
     })
 
+    it.each([
+      ['ZNN', ZNN_STANDARD, '0000000000000000000000000000000000000000000014e66318c6318c6318c6'],
+      ['QSR', 'zts1qsrxxxxxxxxxxxxxmrhjll', '0000000000000000000000000000000000000000000004066318c6318c6318c6'],
+    ])('names a %s deposit by its asset id, as zeno_simulate reads it', async (_name, token, asset) => {
+      const rig = useSimulateGateway()
+      const c = make()
+      c.selectMethod('add')
+      c.argTexts.value = ['5']
+      c.depositEnabled.value = true
+      c.depositToken.value = token
+      c.depositAmount.value = '1.5'
+      await c.simulate()
+      const input = rig.requests[0].params[1] as { deposit: unknown }
+      expect(input.deposit).toEqual({ asset, amount: '150000000' })
+      expect(c.error.value).toBeNull()
+    })
+
     it('simulates the payload, plasma limit and deposit of the click when the form changes while a read is pending', async () => {
       const rig = useSimulateGateway()
       let release: (decimals: number) => void = () => undefined

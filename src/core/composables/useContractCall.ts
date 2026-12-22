@@ -183,7 +183,7 @@ export function useContractCall(ctx: CallContext) {
             sender: wallet.address.value ?? ANONYMOUS_SENDER,
             targetContract: inputs.contractId,
             payload: Buffer.from(inputs.payload).toString('hex'),
-            deposit: dep ? { asset: dep.token.toString(), amount: dep.amount.toString() } : undefined,
+            deposit: dep ? { asset: settlement.assetIdFromZts(dep.token).toString(), amount: dep.amount.toString() } : undefined,
             plasmaLimit: inputs.plasmaLimit,
           },
           t
