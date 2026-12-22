@@ -14,11 +14,36 @@ const params = [
   { name: 'tag', type: 'bytes16' },
 ]
 
-function render(modelValue: string[], fields: { name: string; type: string }[] = params) {
+function render(modelValue: string[], fields: { name: string; type: string }[] = params, showErrors = false) {
   return mount({
-    render: () => h(TooltipProvider, null, () => h(PayloadForm, { params: fields, modelValue } as never)),
+    render: () => h(TooltipProvider, null, () => h(PayloadForm, { params: fields, modelValue, showErrors } as never)),
   })
 }
+
+describe('PayloadForm problems', () => {
+  const params = [
+    { name: 'tag', type: 'bytes4' },
+    { name: 'open', type: 'bool' },
+    { name: 'title', type: 'string' },
+  ]
+  /** The problem under each field, null where none shows. */
+  const problems = (w: ReturnType<typeof render>) =>
+    w.findAll('[data-slot="field"]').map((f) => {
+      const shown = f.find('[data-slot="field-error"]')
+      expect(f.find('input').attributes('aria-invalid')).toBe(shown.exists() ? 'true' : undefined)
+      return shown.exists() ? shown.text() : null
+    })
+
+  it('names the problem of a field that holds text, and of no empty one', () => {
+    expect(problems(render(['food', '', ''], params))).toEqual(['Enter bytes as hex.', null, null])
+    expect(problems(render(['666f6f', 'yes', 'x'], params))).toEqual(['Enter 4 bytes (8 hex digits).', 'Enter true or false.', null])
+    expect(problems(render(['666f6f64', 'true', ''], params))).toEqual([null, null, null])
+  })
+
+  it('names the problem of every field when the form asks to validate', () => {
+    expect(problems(render(['', ' ', ''], params, true))).toEqual(['Enter 4 bytes (8 hex digits).', 'Enter true or false.', null])
+  })
+})
 
 describe('PayloadForm 32-byte fields', () => {
   it('shows a hint under an empty 32-byte field only', () => {
