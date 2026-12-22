@@ -31,6 +31,10 @@ export default defineConfig({
       },
     },
     exclude: ['znn-typescript-sdk', 'zeno-client', 'nom-ui-vue'],
+    // An excluded package's own CommonJS dependencies are still
+    // pre-bundled, since a browser cannot import them as they are.
+    // rpc-websockets brings eventemitter3.
+    include: ['znn-typescript-sdk > bech32', 'znn-typescript-sdk > rpc-websockets'],
   },
   worker: {
     format: 'es',
