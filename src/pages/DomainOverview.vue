@@ -29,7 +29,7 @@ const LATEST_COUNT = 10
 
 const route = useRoute()
 const { domains } = useDomains()
-const { heads } = useDomainHeads()
+const { heads, errors } = useDomainHeads()
 const custody = useCustody()
 const network = useNetwork()
 
@@ -101,10 +101,13 @@ function loadAll() {
 onMounted(loadAll)
 watch(domainId, loadAll)
 // A status-only change leaves the batch id alone, so it reloads nothing.
+// A gateway that answers again after a failed read reloads everything.
 watch(
-  [domainId, () => (head.value ? `${head.value.latest?.batchId ?? ''}` : null)],
-  ([id, next], [previousId, previous]) => {
-    if (id === previousId && previous !== null && next !== null && next !== previous) {
+  [domainId, () => (head.value ? `${head.value.latest?.batchId ?? ''}` : null), () => errors.value[domainId.value] !== undefined],
+  ([id, next, fails], [previousId, previous, failed]) => {
+    if (id !== previousId) return
+    if (failed && !fails) loadAll()
+    else if (previous !== null && next !== null && next !== previous) {
       loadBatches()
       inputs.reset()
     }
