@@ -27,6 +27,7 @@ import { TriangleAlertIcon } from '@lucide/vue'
 import { DEFAULT_PLASMA_LIMIT } from '@/core/composables/useContractCall'
 import { useContractManage } from '@/core/composables/useContractManage'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
+import SendOutcome from './SendOutcome.vue'
 
 const props = defineProps<{
   domainId: number
@@ -54,18 +55,20 @@ const newOwner = ref('')
 const renounceConfirmed = ref(false)
 
 const nothing = computed(() => !Object.values(manage.available.value).some(Boolean))
+const depositFilled = computed(() => depositAmount.value.trim() !== '' && /^\d+$/.test(depositPlasma.value))
+const storageFilled = computed(() => /^\d+$/.test(storageBytes.value))
+/** The last send's outcome. It shows in the card of its button, where the user is looking. */
+const outcome = computed(() => ({ error: manage.error.value, hash: manage.lastHash.value }))
 
 async function previewFee() {
   storageFee.value = /^\d+$/.test(storageBytes.value) ? await manage.storageFee(BigInt(storageBytes.value)) : null
 }
 
 function submitDeposit() {
-  if (!/^\d+$/.test(depositPlasma.value)) return
   manage.deposit(depositToken.value, depositAmount.value, BigInt(depositPlasma.value))
 }
 
 function submitStorage() {
-  if (!/^\d+$/.test(storageBytes.value)) return
   manage.buyStorage(BigInt(storageBytes.value))
 }
 </script>
@@ -106,8 +109,9 @@ function submitStorage() {
           <FieldLabel for="m-plasma">Plasma limit</FieldLabel>
           <Input id="m-plasma" v-model="depositPlasma" numeric />
         </Field>
-        <div class="sm:col-span-3">
-          <Button :disabled="manage.isSending.value || !wallet.isConnected.value" @click="submitDeposit">Deposit</Button>
+        <div class="space-y-3 sm:col-span-3">
+          <Button :disabled="!depositFilled || manage.isSending.value || !wallet.isConnected.value" @click="submitDeposit">Deposit</Button>
+          <SendOutcome v-if="manage.lastAction.value === 'deposit'" v-bind="outcome" />
         </div>
       </CardContent>
     </Card>
@@ -125,7 +129,8 @@ function submitStorage() {
             Fee <Amount :value="formatZnn(storageFee)" symbol="ZNN" />
           </FieldDescription>
         </Field>
-        <Button :disabled="manage.isSending.value || !wallet.isConnected.value" @click="submitStorage">Buy storage</Button>
+        <Button :disabled="!storageFilled || manage.isSending.value || !wallet.isConnected.value" @click="submitStorage">Buy storage</Button>
+        <SendOutcome v-if="manage.lastAction.value === 'buyStorage'" v-bind="outcome" />
       </CardContent>
     </Card>
 
@@ -158,6 +163,7 @@ function submitStorage() {
             Renounce ownership
           </Button>
         </div>
+        <SendOutcome v-if="manage.lastAction.value === 'ownership'" v-bind="outcome" />
       </CardContent>
     </Card>
 
@@ -171,12 +177,7 @@ function submitStorage() {
       </CardContent>
     </Card>
 
-    <p v-if="manage.error.value" role="alert" class="text-sm text-destructive">{{ manage.error.value }}</p>
-    <p v-if="manage.lastHash.value" class="text-sm" data-slot="manage-sent">
-      Sent.
-      <RouterLink :to="`/tx/${manage.lastHash.value}`" class="font-mono text-xs break-all underline">
-        {{ manage.lastHash.value }}
-      </RouterLink>
-    </p>
+    <!-- The ownership card goes once the contract has another owner. -->
+    <SendOutcome v-if="manage.lastAction.value === 'ownership' && !manage.available.value.ownership" v-bind="outcome" />
   </div>
 </template>

@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { h } from 'vue'
+import { h, reactive } from 'vue'
 import { TooltipProvider } from 'nom-ui-vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { AccountService } from '@/core/account-service'
+import { SettlementService } from '@/core/settlement-service'
 import { ADDRESS, CONTRACT_ID, connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
 import ManageTab from './ManageTab.vue'
 
@@ -74,6 +76,53 @@ describe('ManageTab', () => {
     await w.find('#m-renounce').trigger('click')
     await flushPromises()
     expect(renounce()?.attributes('disabled')).toBeUndefined()
+  })
+
+  const button = (w: ReturnType<typeof mount>, label: string) => w.findAll('button').find((b) => b.text() === label)!
+  const card = (w: ReturnType<typeof mount>, name: string) => w.find(`[data-slot="manage-${name}"]`)
+
+  it('keeps Deposit and Buy storage off until their fields are filled', async () => {
+    await connectWallet()
+    const w = await render()
+    const off = (label: string) => button(w, label).attributes('disabled') !== undefined
+    expect([off('Deposit'), off('Buy storage')]).toEqual([true, true])
+    await w.find('#m-amount').setValue('2')
+    await w.find('#m-bytes').setValue('64')
+    expect([off('Deposit'), off('Buy storage')]).toEqual([false, false])
+    await w.find('#m-plasma').setValue('')
+    await w.find('#m-bytes').setValue('6x')
+    expect([off('Deposit'), off('Buy storage')]).toEqual([true, true])
+  })
+
+  it('shows what became of a send in the card of its button', async () => {
+    vi.spyOn(SettlementService, 'getInstance').mockReturnValue({ getPeripheryConfig: async () => ({ znnPerByteOfState: 200n }) } as never)
+    vi.spyOn(AccountService.prototype, 'getTokenDecimals').mockResolvedValue(null)
+    await connectWallet()
+    const w = await render()
+    await w.find('#m-bytes').setValue('64')
+    await button(w, 'Buy storage').trigger('click')
+    await vi.waitFor(() => expect(card(w, 'storage').find('[data-slot="manage-sent"] a').attributes('href')).toMatch(/^\/tx\/[0-9a-f]{64}$/))
+    expect(w.findAll('[data-slot="manage-sent"]')).toHaveLength(1)
+
+    await w.find('#m-amount').setValue('2')
+    await button(w, 'Deposit').trigger('click')
+    await vi.waitFor(() => expect(card(w, 'deposit').find('[role="alert"]').text()).toBe('The token does not exist.'))
+    expect(w.findAll('[role="alert"]')).toHaveLength(1)
+    expect(w.find('[data-slot="manage-sent"]').exists()).toBe(false)
+  })
+
+  it('keeps the link of an ownership transfer after its card is gone', async () => {
+    await connectWallet()
+    const props = reactive<Record<string, unknown>>({ view })
+    const w = await render(props)
+    await w.find('#m-owner').setValue('z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7')
+    await button(w, 'Transfer ownership').trigger('click')
+    await vi.waitFor(() => expect(card(w, 'ownership').find('[data-slot="manage-sent"]').exists()).toBe(true))
+    expect(w.findAll('[data-slot="manage-sent"]')).toHaveLength(1)
+    props.view = { ...view, owner: 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7' }
+    await flushPromises()
+    expect(card(w, 'ownership').exists()).toBe(false)
+    expect(w.findAll('[data-slot="manage-sent"]')).toHaveLength(1)
   })
 
   it('links the upgrade to the deploy flow with the contract id and its domain', async () => {

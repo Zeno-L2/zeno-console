@@ -12,6 +12,9 @@ import { useWalletProvider } from './useWalletProvider'
 
 const ZERO_ADDRESS = 'z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f'
 
+/** The card of the Manage tab a send comes from. */
+export type ManageAction = 'deposit' | 'buyStorage' | 'ownership'
+
 export interface ManageContext {
   domainId: Ref<number>
   contractId: Ref<string>
@@ -29,6 +32,8 @@ export function useContractManage(ctx: ManageContext) {
   const isSending = ref(false)
   const error = ref<string | null>(null)
   const lastHash = ref<string | null>(null)
+  /** What the error and the hash belong to. */
+  const lastAction = ref<ManageAction | null>(null)
 
   const ownerMatches = computed(
     () => ctx.view.value?.owner != null && ctx.view.value.owner === wallet.address.value
@@ -51,7 +56,8 @@ export function useContractManage(ctx: ManageContext) {
   /** The domain and contract of the click, so a route change during an await cannot redirect the send. */
   const captured = () => ({ domainId: ctx.domainId.value, contractId: ctx.contractId.value })
 
-  async function run(build: () => Promise<ReturnType<typeof writer.buyStorage>>) {
+  async function run(action: ManageAction, build: () => Promise<ReturnType<typeof writer.buyStorage>>) {
+    lastAction.value = action
     error.value = null
     lastHash.value = null
     const signer = wallet.address.value
@@ -74,7 +80,7 @@ export function useContractManage(ctx: ManageContext) {
   /** A ZTS deposit with no payload. `amount` is typed in the token's own units. */
   function deposit(token: string, amount: string, plasmaLimit: bigint) {
     const { domainId, contractId } = captured()
-    return run(async () => {
+    return run('deposit', async () => {
       if (plasmaLimit > settlement.MaxInputGas) {
         throw new Error(`The plasma limit is above MaxInputGas ${settlement.MaxInputGas}.`)
       }
@@ -94,7 +100,7 @@ export function useContractManage(ctx: ManageContext) {
 
   function buyStorage(bytes: bigint) {
     const { domainId, contractId } = captured()
-    return run(async () => {
+    return run('buyStorage', async () => {
       if (bytes < 1n) throw new Error('Buy at least one byte.')
       const prices = await SettlementService.getInstance().getPeripheryConfig()
       if (!prices) throw new Error('The state price is not set yet, so Settlement rejects storage purchases.')
@@ -104,7 +110,7 @@ export function useContractManage(ctx: ManageContext) {
 
   function transferOwnership(newOwner: string) {
     const { domainId, contractId } = captured()
-    return run(async () => {
+    return run('ownership', async () => {
       const owner = Address.parse(newOwner.trim())
       return writer.transferOwnership(domainId, Hash.parse(contractId), owner)
     })
@@ -115,5 +121,5 @@ export function useContractManage(ctx: ManageContext) {
     return transferOwnership(ZERO_ADDRESS)
   }
 
-  return { isOwner, ownerUnchecked, available, isSending, error, lastHash, deposit, buyStorage, storageFee, transferOwnership, renounceOwnership, ZNN: ZNN_ZTS.toString() }
+  return { isOwner, ownerUnchecked, available, isSending, error, lastHash, lastAction, deposit, buyStorage, storageFee, transferOwnership, renounceOwnership, ZNN: ZNN_ZTS.toString() }
 }
