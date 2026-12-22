@@ -319,13 +319,19 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
         <Field>
           <FieldLabel>Upgrade policy</FieldLabel>
           <RadioGroup v-model="deploy.policy.value">
-            <div class="flex items-center gap-2">
-              <RadioGroupItem id="policy-immutable" value="IMMUTABLE" />
-              <Label for="policy-immutable">Immutable</Label>
+            <div class="flex items-start gap-2">
+              <RadioGroupItem id="policy-immutable" value="IMMUTABLE" class="mt-1" />
+              <div class="space-y-1">
+                <Label for="policy-immutable">Immutable</Label>
+                <FieldDescription>Nobody can ever replace the code. This cannot be changed after the deploy.</FieldDescription>
+              </div>
             </div>
-            <div class="flex items-center gap-2">
-              <RadioGroupItem id="policy-owner" value="OWNER_UPGRADEABLE" />
-              <Label for="policy-owner">Owner upgradeable</Label>
+            <div class="flex items-start gap-2">
+              <RadioGroupItem id="policy-owner" value="OWNER_UPGRADEABLE" class="mt-1" />
+              <div class="space-y-1">
+                <Label for="policy-owner">Owner upgradeable</Label>
+                <FieldDescription>The owner can replace the code, hand the contract on, or give it up for good.</FieldDescription>
+              </div>
             </div>
           </RadioGroup>
         </Field>

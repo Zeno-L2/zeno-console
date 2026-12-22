@@ -360,6 +360,18 @@ describe('Deploy page domain', () => {
     w.unmount()
   })
 
+  it('says what each upgrade policy means before one is chosen for good', async () => {
+    const w = await render('/deploy?domain=2')
+    await useDeploy().loadModule(WASM)
+    await flushPromises()
+    await button(w, 'Continue')!.trigger('click')
+    await flushPromises()
+    expect(useDeploy().step.value).toBe(2)
+    expect(w.text()).toContain('Nobody can ever replace the code. This cannot be changed after the deploy.')
+    expect(w.text()).toContain('The owner can replace the code')
+    w.unmount()
+  })
+
   it('writes the chosen domain to the query from the Configure select', async () => {
     const w = await render('/deploy')
     await useDeploy().loadModule(WASM)
