@@ -4,6 +4,7 @@ import { vi } from 'vitest'
 import { GatewayService } from '../gateway-service'
 import { SettlementService } from '../settlement-service'
 import { setWithdrawalService, useWithdrawals } from './useWithdrawals'
+import { RelayPausedError } from '../withdrawal-service'
 import type { WithdrawalService } from '../withdrawal-service'
 
 const RELEASED = 'cd'.repeat(32)
@@ -92,6 +93,7 @@ describe('useWithdrawals refresh', () => {
         return new Promise((resolve) => (finish = () => resolve({ withdrawals: [], more: false })))
       },
       relayPaused: async () => false,
+      hasQueued: async () => false,
     } as unknown as WithdrawalService)
     const w = useWithdrawals()
     const loading = w.load(1, null)
@@ -103,9 +105,9 @@ describe('useWithdrawals refresh', () => {
     expect(listed).toEqual([1])
     const refreshing = w.refresh(1, null)
     expect(w.isLoading.value).toBe(false)
+    await vi.waitFor(() => expect(listed).toEqual([1, 1]))
     finish()
     await refreshing
-    expect(listed).toEqual([1, 1])
   })
 
   it('keeps a relay that is sent while the list is read', async () => {
@@ -114,6 +116,7 @@ describe('useWithdrawals refresh', () => {
     setWithdrawalService({
       list: async () => ({ withdrawals: [], more: false }),
       relayPaused: async () => false,
+      hasQueued: async () => false,
       received: () => new Promise((resolve) => (answer = resolve)),
       relay: async () => `send ${++sends}`,
     } as unknown as WithdrawalService)
@@ -129,17 +132,136 @@ describe('useWithdrawals refresh', () => {
     await disconnectWallet()
   })
 
+  it('keeps a release that is sent while the queue is read', async () => {
+    let answer: (received: boolean) => void = () => undefined
+    let sends = 0
+    setWithdrawalService({
+      list: async () => ({ withdrawals: [], more: false }),
+      relayPaused: async () => false,
+      hasQueued: async () => true,
+      received: () => new Promise((resolve) => (answer = resolve)),
+      release: async () => `send ${++sends}`,
+    } as unknown as WithdrawalService)
+    await connectWallet()
+    const w = useWithdrawals()
+    await w.load(1, null)
+    expect(w.hasQueued.value).toBe(true)
+    await w.release(1)
+    const refreshing = w.refreshRelease(1)
+    await w.release(2)
+    answer(true)
+    await refreshing
+    expect([...w.releasesSent.value]).toEqual([[2, 'send 2']])
+    await disconnectWallet()
+  })
+
+  it('reads no release queue while the list loads, or for a domain that is not on screen, and drops an old answer', async () => {
+    const asked: number[] = []
+    let answer: (queued: boolean) => void = () => undefined
+    setWithdrawalService({
+      list: async () => ({ withdrawals: [], more: false }),
+      relayPaused: async () => false,
+      hasQueued: (domainId: number) => {
+        asked.push(domainId)
+        return new Promise((resolve) => (answer = resolve))
+      },
+    } as unknown as WithdrawalService)
+    const w = useWithdrawals()
+    const loading = w.load(1, null)
+    await vi.waitFor(() => expect(asked).toEqual([1]))
+    await w.refreshRelease(1)
+    expect(asked).toEqual([1])
+    answer(false)
+    await loading
+    await w.refreshRelease(2)
+    expect(asked).toEqual([1])
+    const old = w.refreshRelease(1)
+    await vi.waitFor(() => expect(asked).toEqual([1, 1]))
+    const answerOld = answer
+    const next = w.load(3, null)
+    await vi.waitFor(() => expect(asked).toEqual([1, 1, 3]))
+    answerOld(true)
+    await old
+    expect(w.hasQueued.value).toBe(false)
+    answer(false)
+    await next
+  })
+
+  it('reads the queue and the pause with the rows and without them, and drops a release Settlement received', async () => {
+    const node = { queued: true, paused: false, received: false }
+    setWithdrawalService({
+      list: async () => ({ withdrawals: [], more: false }),
+      relayPaused: async () => node.paused,
+      hasQueued: async () => node.queued,
+      received: async () => node.received,
+      release: async () => 'send',
+    } as unknown as WithdrawalService)
+    await connectWallet()
+    const w = useWithdrawals()
+    await w.load(1, null)
+    const shown = () => ({ queued: w.hasQueued.value, paused: w.relayPaused.value, sent: w.releasesSent.value.size })
+    for (const read of [() => w.refresh(1, null), () => w.refreshRelease(1)]) {
+      Object.assign(node, { queued: true, paused: false, received: false })
+      await w.release(1)
+      await read()
+      expect(shown()).toEqual({ queued: true, paused: false, sent: 1 })
+      Object.assign(node, { queued: false, paused: true, received: true })
+      await read()
+      expect(shown()).toEqual({ queued: false, paused: true, sent: 0 })
+    }
+    await disconnectWallet()
+  })
+
+  it('keeps no release queue of another domain, nor one of a failed load', async () => {
+    const answer = async () => ({ withdrawals: [], more: false })
+    let list: () => Promise<unknown> = answer
+    setWithdrawalService({ list: () => list(), relayPaused: async () => false, hasQueued: async () => true } as unknown as WithdrawalService)
+    const w = useWithdrawals()
+    await w.load(1, null)
+    expect(w.hasQueued.value).toBe(true)
+    const loading = w.load(2, null)
+    expect(w.hasQueued.value).toBe(false)
+    await loading
+    expect(w.hasQueued.value).toBe(true)
+    list = async () => {
+      throw new Error('boom')
+    }
+    await w.load(2, null)
+    expect(w.hasQueued.value).toBe(false)
+  })
+
+  it('shows a pause that a release met', async () => {
+    setWithdrawalService({
+      list: async () => ({ withdrawals: [], more: false }),
+      relayPaused: async () => false,
+      hasQueued: async () => true,
+      release: async () => {
+        throw new RelayPausedError('Paused for the test.')
+      },
+    } as unknown as WithdrawalService)
+    await connectWallet()
+    const w = useWithdrawals()
+    await w.load(1, null)
+    await w.release(1)
+    expect(w.relayPaused.value).toBe(true)
+    expect(w.error.value).toBe('Paused for the test.')
+    expect(w.releasesSent.value.size).toBe(0)
+    await disconnectWallet()
+  })
+
   it('leaves the list of a load that started after it', async () => {
     const answers: ((more: boolean) => void)[] = []
     setWithdrawalService({
       list: () => new Promise((resolve) => answers.push((more) => resolve({ withdrawals: [], more }))),
       relayPaused: async () => false,
+      hasQueued: async () => false,
     } as unknown as WithdrawalService)
     const w = useWithdrawals()
     const first = w.load(1, null)
     answers[0](false)
     await first
     const refreshing = w.refresh(1, null)
+    await vi.waitFor(() => expect(answers).toHaveLength(2))
     const loading = w.load(1, null)
     answers[2](true)
     await loading
@@ -161,6 +283,7 @@ describe('useWithdrawals relay pause', () => {
     } as never)
     vi.spyOn(SettlementService, 'getInstance').mockReturnValue({
       getPauseState: async () => ({ global: null, domains: [{ domainId: 1, relayPaused: true, relayEndHeight }] }),
+      getReleaseQueue: async () => ({ list: [] }),
       getFrontierHeight: async () => frontier,
     } as never)
   }

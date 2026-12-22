@@ -30,7 +30,7 @@ const domains = {
   signers: [] as string[],
 }
 
-function fake(rows: Withdrawal[] | ((domainId: number) => Promise<Withdrawal[]>), opts: { paused?: boolean; relayError?: Error; more?: boolean; received?: (hash: string) => boolean } = {}) {
+function fake(rows: Withdrawal[] | ((domainId: number) => Promise<Withdrawal[]>), opts: { paused?: boolean; queued?: () => boolean; relayError?: Error; more?: boolean; received?: (hash: string) => boolean } = {}) {
   const relays: string[] = []
   domains.listed.length = domains.relayed.length = domains.released.length = domains.recipients.length = domains.signers.length = 0
   const service = {
@@ -40,6 +40,7 @@ function fake(rows: Withdrawal[] | ((domainId: number) => Promise<Withdrawal[]>)
       return { withdrawals: typeof rows === 'function' ? await rows(domainId) : rows, more: opts.more ?? false }
     },
     relayPaused: async () => opts.paused ?? false,
+    hasQueued: async () => opts.queued?.() ?? true,
     received: async (hash: string) => opts.received?.(hash) ?? false,
     relay: async (domainId: number, id: string, signer: string) => {
       if (opts.relayError) throw opts.relayError
@@ -77,6 +78,12 @@ async function render(path = '/withdrawals') {
 }
 
 const rows = [row('01', 'relayable'), row('02', 'queued'), row('03', 'released'), row('04', 'pending')]
+
+/** The release button's label and whether it is off. */
+const releaseButton = (w: Awaited<ReturnType<typeof render>>) => {
+  const button = w.findAll('button').find((b) => /^Release/.test(b.text()))!
+  return [button.text(), button.attributes('disabled') !== undefined]
+}
 
 describe('Withdrawals page', () => {
   afterEach(async () => {
@@ -144,6 +151,15 @@ describe('Withdrawals page', () => {
     expect(w.find('[data-slot="relay-paused"]').text()).toContain('while the pause lasts')
     expect(w.find('[data-slot="relay-paused"] a').attributes('href')).toBe('/network')
     expect(w.find('tr[data-state="relayable"] button').attributes('disabled')).toBeDefined()
+    expect(releaseButton(w)).toEqual(['Release withdrawals', true])
+  })
+
+  it('offers a release only while the domain has something queued, whoever it is for', async () => {
+    await connectWallet()
+    fake([row('03', 'released')])
+    expect(releaseButton(await render())).toEqual(['Release withdrawals', false])
+    fake([row('02', 'queued')], { queued: () => false })
+    expect(releaseButton(await render())).toEqual(['Release withdrawals', true])
   })
 
   it('sends nothing, shows the pause and disables Relay when the pause starts after the list loaded', async () => {
@@ -170,6 +186,7 @@ describe('Withdrawals page', () => {
     setWithdrawalService({
       list: async () => ({ withdrawals: rows, more: false }),
       relayPaused: (domainId: number) => reads.relayPaused(domainId),
+      hasQueued: async () => true,
     } as unknown as WithdrawalService)
     const w = await render()
     expect(w.find('[data-slot="relay-paused"]').exists()).toBe(false)
@@ -262,6 +279,7 @@ describe('Withdrawals page', () => {
     const service = {
       list: async (domainId: number) => ({ withdrawals: byDomain(domainId), more: false }),
       relayPaused: async () => false,
+      hasQueued: async () => true,
       relay: (domainId: number) => {
         domains.relayed.push(domainId)
         return new Promise<string>((resolve) => (finish = resolve))
@@ -450,6 +468,56 @@ describe('Withdrawals page', () => {
       await momentum()
       expect(w.find('tbody button').text()).toBe('Relay')
       expect(w.find('tbody button').attributes('disabled')).toBeUndefined()
+    })
+
+    it('keeps the release off until Settlement has received it, then offers it for what is left', async () => {
+      await connectWallet()
+      let left = true
+      let received = false
+      fake([row('03', 'released')], { queued: () => left, received: () => received })
+      const w = await render()
+      const button = () => w.findAll('button').find((b) => /^Release/.test(b.text()))!
+      await button().trigger('click')
+      await flushPromises()
+      for (let i = 0; i < 6; i++) {
+        expect(releaseButton(w)).toEqual(['Release sent', true])
+        await momentum()
+      }
+      received = true
+      await momentum()
+      expect(releaseButton(w)).toEqual(['Release withdrawals', false])
+      left = false
+      await momentum()
+      expect(releaseButton(w)).toEqual(['Release withdrawals', true])
+      expect(domains.released).toEqual([1])
+    })
+
+    it('follows the release queue while none of its rows can change, without reading them again', async () => {
+      await connectWallet()
+      let queued = false
+      fake([row('03', 'released')], { queued: () => queued })
+      const w = await render()
+      const reads = domains.listed.length
+      expect(releaseButton(w)).toEqual(['Release withdrawals', true])
+      queued = true
+      await momentum()
+      expect(releaseButton(w)).toEqual(['Release withdrawals', false])
+      expect(domains.listed).toHaveLength(reads)
+    })
+
+    it('keeps a release of one domain off the button of another', async () => {
+      await connectWallet()
+      fake([row('02', 'queued')])
+      const w = await render('/withdrawals?domain=2')
+      await w.findAll('button').find((b) => /^Release/.test(b.text()))!.trigger('click')
+      await flushPromises()
+      expect(releaseButton(w)).toEqual(['Release sent', true])
+      await router.replace('/withdrawals?domain=3')
+      await flushPromises()
+      expect(releaseButton(w)).toEqual(['Release withdrawals', false])
+      await router.replace('/withdrawals?domain=2')
+      await flushPromises()
+      expect(releaseButton(w)).toEqual(['Release sent', true])
     })
 
     it('keeps the rows and the sent hash when a read fails', async () => {

@@ -66,6 +66,7 @@ const moving = computed(() => w.withdrawals.value.some((x) => x.state !== 'relea
 const refresh = () => w.refresh(domainId.value, recipient.value)
 useMomentumTick(() => {
   if (moving.value) refresh()
+  else w.refreshRelease(domainId.value)
 })
 // A new batch can bring new withdrawals.
 useLiveHead(domainId, refresh)
@@ -84,6 +85,12 @@ const emptyText = computed(() => {
   return recipient.value ? 'No withdrawals are addressed to this address.' : 'No withdrawals in this domain.'
 })
 const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'queued').length)
+
+const releaseSent = computed(() => w.releasesSent.value.has(domainId.value))
+// Settlement refuses any other release, and it would still cost plasma.
+const canRelease = computed(
+  () => wallet.isConnected.value && w.hasQueued.value && !w.relayPaused.value && !w.isReleasing.value && !releaseSent.value
+)
 </script>
 
 <template>
@@ -97,8 +104,8 @@ const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'que
           <Label for="withdrawals-mine">Mine only</Label>
         </div>
       </div>
-      <Button variant="outline" :disabled="w.isReleasing.value || !wallet.isConnected.value" @click="w.release(domainId)">
-        {{ w.isReleasing.value ? 'Waiting for wallet' : 'Release withdrawals' }}
+      <Button variant="outline" :disabled="!canRelease" @click="w.release(domainId)">
+        {{ w.isReleasing.value ? 'Waiting for wallet' : releaseSent ? 'Release sent' : 'Release withdrawals' }}
       </Button>
     </div>
 
@@ -115,7 +122,7 @@ const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'que
       <div>
         <AlertTitle>Relaying is paused</AlertTitle>
         <AlertDescription>
-          Settlement rejects relays for this domain while the pause lasts. The
+          Settlement rejects relays and releases for this domain while the pause lasts. The
           <RouterLink to="/network" class="underline">Network page</RouterLink> shows when it ends at the latest.
         </AlertDescription>
       </div>
@@ -131,8 +138,8 @@ const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'que
       <CardHeader>
         <CardTitle>Withdrawals</CardTitle>
         <CardDescription>
-          A relay registers a withdrawal with Settlement. After the domain's delay, anyone can release
-          the queue. <span class="font-mono tabular-nums">{{ relayable }}</span> ready to relay,
+          A withdrawal can be relayed once its batch is final. The relay registers it with Settlement, and
+          anyone can then release the queue. <span class="font-mono tabular-nums">{{ relayable }}</span> ready to relay,
           <span class="font-mono tabular-nums">{{ awaitingFinality }}</span> waiting for finality,
           <span class="font-mono tabular-nums">{{ queued }}</span> queued.
         </CardDescription>
