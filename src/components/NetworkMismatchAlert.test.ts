@@ -44,6 +44,23 @@ describe('NetworkMismatchAlert', () => {
     expect(alert.text()).toContain('69')
   })
 
+  it.each([
+    [69, "set the console to it: open Select node in the top bar and change the chain id."],
+    [1, 'so switch the wallet.'],
+    [7, null],
+    [null, null],
+  ])('says which side to change when the node is on chain %s', async (nodeChain, advice) => {
+    stub.results.getAccounts = [ACCOUNT]
+    stub.results.getChainId = 69
+    useNetwork().nodeChainId.value = nodeChain
+    await useWalletProvider().connect()
+    const text = mount(NetworkMismatchAlert).find('[data-slot="network-mismatch"]').text().replace(/\s+/g, ' ')
+    expect(text).toContain('The wallet signs for chain id 69, but the console is set to 1.')
+    if (advice) expect(text).toContain(advice)
+    else expect(text).not.toContain('Your node is on')
+    useNetwork().nodeChainId.value = null
+  })
+
   it('stays hidden while the console holds placeholder values', async () => {
     useNetwork().isInitialized.value = false
     stub.results.getAccounts = [ACCOUNT]
