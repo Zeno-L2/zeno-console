@@ -32,6 +32,7 @@ import { EventList, ReceiptView, VerificationBadge } from '@/components'
 import { formatValue, useTxTracker } from '@/core'
 import { TriangleAlertIcon } from '@lucide/vue'
 import PayloadForm from '@/components/PayloadForm.vue'
+import TokenHint from '@/components/TokenHint.vue'
 import { useContractCall } from '@/core/composables/useContractCall'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 
@@ -142,6 +143,7 @@ const receipt = computed(() => tracker.state.value?.receipt)
             <Field>
               <FieldLabel for="deposit-token">Token standard</FieldLabel>
               <Input id="deposit-token" v-model="call.depositToken.value" class="font-mono" />
+              <TokenHint :zts="call.depositToken.value" />
             </Field>
             <Field>
               <FieldLabel for="deposit-amount">Amount</FieldLabel>

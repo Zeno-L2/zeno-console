@@ -110,6 +110,8 @@ describe('CallTab', () => {
     await connectWallet()
     const w = await render()
     expect(w.text()).toContain('Attach a deposit')
+    await w.find('#deposit-on').trigger('click')
+    expect(w.find('[data-slot="token-hint"]').text()).toBe('ZNN, 8 decimals')
   })
 
   it('shows the receipt check next to the sent call', async () => {

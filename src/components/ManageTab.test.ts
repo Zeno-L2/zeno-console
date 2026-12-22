@@ -36,6 +36,14 @@ describe('ManageTab', () => {
     expect(slots(await render())).toEqual(['manage-deposit', 'manage-storage', 'manage-ownership', 'manage-upgrade'])
   })
 
+  it('names the token a deposit is set to', async () => {
+    await connectWallet()
+    const w = await render()
+    expect(w.find('[data-slot="manage-deposit"] [data-slot="token-hint"]').text()).toBe('ZNN, 8 decimals')
+    await w.find('#m-token').setValue('zts1qsrxxxxxxxxxxxxxmrhjll')
+    expect(w.find('[data-slot="manage-deposit"] [data-slot="token-hint"]').text()).toBe('QSR, 8 decimals')
+  })
+
   it('hides the action of each unset flag', async () => {
     await connectWallet()
     expect(slots(await render({ features: { ...features, deposits: false } }))).not.toContain('manage-deposit')
