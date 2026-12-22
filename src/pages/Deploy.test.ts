@@ -292,6 +292,29 @@ describe('Deploy page domain', () => {
     w.unmount()
   })
 
+  it.each([
+    ['saves the interface file of the deployed module with the contract', true],
+    ['leaves out an interface file of another module', false],
+  ])('%s', async (_name, sameModule) => {
+    await useDeploy().loadModule(WASM)
+    await useDeploy().loadInterface(INTERFACE)
+    const iface = useDeploy().iface.value
+    if (sameModule) codeHash = useDeploy().moduleHash.value as string
+    const w = await render('/deploy?domain=2')
+    await toReview(w)
+    await button(w, 'Send')!.trigger('click')
+    await vi.waitFor(() => expect(add).toHaveBeenCalledTimes(1))
+    expect(iface).not.toBeNull()
+    expect(add).toHaveBeenCalledWith({
+      contractId: DEPLOYED,
+      domainId: 2,
+      deployer: expect.any(String),
+      sourceCodeHash: codeHash,
+      iface: sameModule ? iface : undefined,
+    })
+    w.unmount()
+  })
+
   it('shows the fixed sentence while no receipt check has run', async () => {
     proof = { state: 'bound' }
     const w = await render('/deploy?domain=2')

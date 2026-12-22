@@ -82,16 +82,19 @@ const outcome = computed(() => {
 })
 const deployedId = computed(() => (outcome.value?.status === 'SUCCESS' ? tracker.state.value?.receipt?.receipt.contractId : null))
 
-// A successful deploy goes into the local registry with the module hash.
+// A successful deploy goes into the local registry with the module hash, and with the interface
+// file when the one loaded belongs to that module.
 watch(deployedId, async (id) => {
   const journal = deploy.journal.value
   if (!id || !journal || journal.kind !== 'deploy') return
   if (tracker.state.value?.sendHash !== journal.steps[journal.steps.length - 1]?.hash?.toLowerCase()) return
+  const iface = deploy.iface.value
   await ContractRegistryService.getInstance().add({
     contractId: id,
     domainId: journal.domainId,
     deployer: journal.deployer,
     sourceCodeHash: journal.codeHash,
+    iface: iface?.code_hash.toLowerCase() === journal.codeHash.toLowerCase() ? iface : undefined,
   })
 })
 
