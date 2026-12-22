@@ -17,6 +17,24 @@ export function isKey32(type: string): boolean {
   return spec.kind === 'hash' || spec.kind === 'assetId' || (spec.kind === 'bytesN' && spec.length === 32)
 }
 
+/** The address in `source`, or an `Error` that says what to enter. */
+function parseAddress(source: string): Address {
+  try {
+    return Address.parse(source)
+  } catch {
+    throw new Error('Enter a valid Zenon address that starts with z1.')
+  }
+}
+
+/** The token standard in `source`, or an `Error` that says what to enter. */
+export function parseToken(source: string): TokenStandard {
+  try {
+    return TokenStandard.parse(source)
+  } catch {
+    throw new Error('Enter a valid token standard that starts with zts1.')
+  }
+}
+
 /**
  * Converts a `z1` address to its caller key or a `zts1` token standard to
  * its asset id. Returns null for any other text, and throws an `Error` that
@@ -24,24 +42,8 @@ export function isKey32(type: string): boolean {
  */
 export function resolveKeyText(text: string): ResolvedKey | null {
   const source = text.trim()
-  if (source.startsWith('z1')) {
-    let address: Address
-    try {
-      address = Address.parse(source)
-    } catch {
-      throw new Error('Enter a valid Zenon address that starts with z1.')
-    }
-    return { kind: 'caller', source, hex: l1Caller(address).toString() }
-  }
-  if (source.startsWith('zts1')) {
-    let token: TokenStandard
-    try {
-      token = TokenStandard.parse(source)
-    } catch {
-      throw new Error('Enter a valid token standard that starts with zts1.')
-    }
-    return { kind: 'asset', source, hex: settlement.assetIdFromZts(token).toString() }
-  }
+  if (source.startsWith('z1')) return { kind: 'caller', source, hex: l1Caller(parseAddress(source)).toString() }
+  if (source.startsWith('zts1')) return { kind: 'asset', source, hex: settlement.assetIdFromZts(parseToken(source)).toString() }
   return null
 }
 
@@ -64,6 +66,17 @@ export function resolveAssetIdText(text: string): ResolvedKey | null {
   }
 }
 
+/** Throws an `Error` that names the range when `n` does not fit an integer type. */
+function checkRange(type: string, signed: boolean, bits: number, n: bigint) {
+  const power = BigInt(signed ? bits - 1 : bits)
+  const min = signed ? -(2n ** power) : 0n
+  const max = 2n ** power - 1n
+  if (n >= min && n <= max) return
+  // A bound of more than 64 bits is too long to read as digits.
+  const range = bits > 64 ? `${signed ? `-2^${power}` : 0} to 2^${power} - 1` : `${min} to ${max}`
+  throw new Error(`${type} out of range: enter ${range}.`)
+}
+
 /**
  * Turns the text a user typed into the value of `type`. Integers take
  * decimal or `0x` hex, bytes take hex (a 32-byte type also takes a `z1`
@@ -78,9 +91,10 @@ export function parseTextValue(type: string, text: string): Value {
   switch (spec.kind) {
     case 'uint':
     case 'int': {
-      if (!/^-?(\d+|0x[0-9a-fA-F]+)$/.test(trimmed)) throw new Error('Enter a whole number.')
+      if (!/^(-?\d+|0x[0-9a-fA-F]+)$/.test(trimmed)) throw new Error('Enter a whole number.')
       const n = BigInt(trimmed)
       if (spec.kind === 'uint' && n < 0n) throw new Error('Enter a number that is not negative.')
+      checkRange(type, spec.kind === 'int', spec.bits, n)
       return n
     }
     case 'bool':
@@ -117,7 +131,7 @@ export function parseTextValue(type: string, text: string): Value {
     case 'string':
       return text
     case 'l1Address':
-      if (!/^z1[0-9a-z]{38}$/.test(trimmed)) throw new Error('Enter an address that starts with z1.')
+      parseAddress(trimmed)
       return trimmed
   }
 }

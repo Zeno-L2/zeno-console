@@ -17,6 +17,22 @@ describe('parseTextValue', () => {
     expect(() => parseTextValue('i256', '1')).toThrow()
   })
 
+  it.each([
+    ['u8', '255', '256', '0 to 255'],
+    ['u64', '18446744073709551615', '18446744073709551616', '0 to 18446744073709551615'],
+    ['u128', (2n ** 128n - 1n).toString(), (2n ** 128n).toString(), '0 to 2^128 - 1'],
+    ['i8', '127', '128', '-128 to 127'],
+    ['i16', '-32768', '-32769', '-32768 to 32767'],
+    ['i128', (-(2n ** 127n)).toString(), (-(2n ** 127n) - 1n).toString(), '-2^127 to 2^127 - 1'],
+  ])('takes %s up to its bound and names the range past it', (type, last, past, range) => {
+    expect(parseTextValue(type, last)).toBe(BigInt(last))
+    expect(() => parseTextValue(type, past)).toThrow(`${type} out of range: enter ${range}.`)
+  })
+
+  it('takes hex for a number without a sign only', () => {
+    expect(() => parseTextValue('i16', '-0x5')).toThrow('Enter a whole number.')
+  })
+
   it('parses booleans only as true or false', () => {
     expect(parseTextValue('bool', 'true')).toBe(true)
     expect(parseTextValue('bool', 'false')).toBe(false)
@@ -100,12 +116,14 @@ describe('parseTextValue', () => {
     })
   })
 
-  it('keeps a string as typed and checks an address shape', () => {
+  it('keeps a string as typed and checks an address with its checksum', () => {
     expect(parseTextValue('string', ' hi ')).toBe(' hi ')
     expect(parseTextValue('l1Address', 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp')).toBe(
       'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp'
     )
-    expect(() => parseTextValue('l1Address', 'nope')).toThrow('z1')
+    for (const wrong of ['nope', '', 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrq', 'zts1znnxxxxxxxxxxxxx9z4ulx']) {
+      expect(() => parseTextValue('l1Address', wrong)).toThrow('Enter a valid Zenon address that starts with z1.')
+    }
   })
 
   it('refuses list and tuple types, as the client does', () => {
