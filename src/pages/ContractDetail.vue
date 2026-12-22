@@ -373,7 +373,13 @@ async function importInterface(file: File | null) {
         />
         <Skeleton v-if="activity.isLoading.value && !activity.page.value" class="h-48 w-full" />
         <EmptyState v-else-if="isUnreached(activity)" data-slot="unreached">No batch has reached {{ activityAnswered }} yet</EmptyState>
-        <InputTable v-else-if="activity.page.value" :items="activity.items.value" :domain-id="domainId" :domain-status="domainStatus" />
+        <InputTable
+          v-else-if="activity.page.value"
+          :items="activity.items.value"
+          :domain-id="domainId"
+          :domain-status="domainStatus"
+          :interfaces="interfaces"
+        />
       </TabsContent>
 
       <TabsContent v-if="c.exists.value && wallet.isConnected.value" value="manage" class="pt-4">

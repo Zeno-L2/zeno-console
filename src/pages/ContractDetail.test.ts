@@ -435,6 +435,25 @@ describe('ContractDetail', () => {
       wrapper.unmount()
     })
 
+    it("names the method of each call with the contract's interface", async () => {
+      const vote = { name: 'vote', selector: '6272c77c', payable: false, readonly: false, inputs: [], outputs: [] }
+      useRegistry({ ...ifaceOf(SOURCE_HASH), methods: [vote] as never[] })
+      const { items } = decoded<{ items: { receipt: object; input: object }[] }>(result('getInputs by contract'))
+      const called = { ...items[0], receipt: { ...items[0].receipt, contractId: CONTRACT_ID }, input: { ...items[0].input, payload: '6272c77c02' } }
+      useFakeClient({
+        contracts: vi.fn(async () => ({
+          features: {},
+          interfaceEncodings: [],
+          contract: async () => checked(result('read contract')),
+        })),
+        getInputs: vi.fn(async () => pageOf([called])),
+      })
+      const { wrapper } = await mountAt(`/contracts/1/${CONTRACT_ID}#activity`, routes)
+      await vi.waitFor(() => expect(wrapper.find('[data-slot="input-method"]').exists()).toBe(true))
+      expect(wrapper.find('[data-slot="input-method"]').text()).toBe('vote')
+      wrapper.unmount()
+    })
+
     it('ignores a sender that is not a z1 address', async () => {
       const requests = useRecordedGateway()
       vi.spyOn(console, 'error').mockImplementation(() => undefined)

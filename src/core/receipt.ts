@@ -1,5 +1,15 @@
 import { WASM_DEPLOYER, decodeDeployReturnData, interfaceEncoderFor } from 'zeno-client'
-import type { ContractInterface, DecodedError, DecodedEvent, EventJson, ReceiptResult, SimulateResult, Value } from 'zeno-client'
+import type {
+  ContractInterface,
+  DecodedError,
+  DecodedEvent,
+  DecodedInput,
+  EventJson,
+  MethodDef,
+  ReceiptResult,
+  SimulateResult,
+  Value,
+} from 'zeno-client'
 
 const fromHex = (hex: string): Uint8Array => Uint8Array.from(Buffer.from(hex, 'hex'))
 const toHex = (bytes: Uint8Array): string => Buffer.from(bytes).toString('hex')
@@ -123,6 +133,13 @@ export function describeEvents(events: EventJson[], iface?: ContractInterface | 
   return events.map((raw) => ({ decoded: encoder.decodeEvent(iface, raw.topics, fromHex(raw.data)), raw }))
 }
 
+/** The method a `CallL2` input calls, when the interface has it. */
+export function calledMethod(input: DecodedInput, iface?: ContractInterface | null): MethodDef | undefined {
+  if (input?.kind !== 'CallL2' || typeof input.payload !== 'string') return undefined
+  const selector = input.payload.slice(0, 8).toLowerCase()
+  return iface?.methods.find((m) => m.selector.toLowerCase() === selector)
+}
+
 /**
  * Reads a receipt the way a person wants it: the status, the gas, the
  * return value or the error by name, the deploy result and the events.
@@ -161,15 +178,12 @@ export function describeReceipt(receipt: ReceiptResult, iface?: ContractInterfac
 
     if (iface) {
       const encoder = interfaceEncoderFor(iface.encoding)
-      if (kind === 'CallL2' && typeof receipt.input?.payload === 'string') {
-        const selector = receipt.input.payload.slice(0, 8)
-        const method = iface.methods.find((m) => m.selector.toLowerCase() === selector)
-        if (method) {
-          details.method = method.name
-          if (status === 'SUCCESS') {
-            const outputs = encoder.decodeReturn(iface, method.name, data)
-            if (method.outputs.length > 0) details.returnValue = outputs
-          }
+      const method = calledMethod(receipt.input, iface)
+      if (method) {
+        details.method = method.name
+        if (status === 'SUCCESS') {
+          const outputs = encoder.decodeReturn(iface, method.name, data)
+          if (method.outputs.length > 0) details.returnValue = outputs
         }
       }
       if (status === 'REVERT') {
