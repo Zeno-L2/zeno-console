@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
+import { Select } from 'nom-ui-vue'
 import { newClient } from 'znn-typescript-sdk'
 import { useSettings } from '@/core'
 import { PlaygroundService } from '@/core'
@@ -119,6 +120,29 @@ describe('Playground', () => {
     await send(wrapper)
     expect(wrapper.find('[data-slot="playground-error"]').text()).toContain('"params" must be an array')
     expect(newClient).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each(['answers', 'fails'])('keeps a request that %s late out of the next one', async (how) => {
+    const running: { resolve: (value: unknown) => void; reject: (reason: Error) => void }[] = []
+    sendRequest.mockImplementation(() => new Promise((resolve, reject) => running.push({ resolve, reject })))
+    const { wrapper } = await render('?method=zeno_getHead&params=[1]')
+    await sendButton(wrapper).trigger('click')
+    await vi.waitFor(() => expect(running).toHaveLength(1))
+    wrapper.getComponent(Select).vm.$emit('update:modelValue', 'zeno_chainInfo')
+    await flushPromises()
+    await sendButton(wrapper).trigger('click')
+    await vi.waitFor(() => expect(running).toHaveLength(2))
+
+    if (how === 'answers') running[0].resolve({ latest: null })
+    else running[0].reject(new Error('late'))
+    await flushPromises()
+    expect(wrapper.find('[data-slot="playground-result"], [data-slot="playground-error"]').exists()).toBe(false)
+    expect(sendButton(wrapper).attributes('disabled')).toBeDefined()
+
+    running[1].resolve({ networkName: 'testnet' })
+    await flushPromises()
+    expect(wrapper.find('[data-slot="playground-result"]').text()).toContain('testnet')
     wrapper.unmount()
   })
 
