@@ -4,6 +4,7 @@ import { storageService } from './storage/storage-service'
 import type { StorageAdapter } from '../types'
 
 export const STORAGE_KEY_CONTRACTS = 'zeno-contracts'
+export const STORAGE_KEY_CODE_INTERFACES = 'zeno-code-interfaces'
 
 /** A contract the user deployed or imported, with its interface when known. */
 export interface RegisteredContract {
@@ -118,6 +119,35 @@ export class ContractRegistryService {
       interfaceCleared: false,
       sourceCodeHash: sourceCodeHash.toLowerCase(),
     })
+  }
+
+  private async readCodeInterfaces(): Promise<Record<string, ContractInterface>> {
+    return (await this.storage.get<Record<string, ContractInterface>>(STORAGE_KEY_CODE_INTERFACES)) ?? {}
+  }
+
+  /** The interface kept for the code with this CodeHash. Null when there is none, or it no longer parses. */
+  async interfaceOfCode(codeHash: string): Promise<ContractInterface | null> {
+    const kept = (await this.readCodeInterfaces())[codeHash.toLowerCase()]
+    if (!kept) return null
+    try {
+      return parseInterface(kept)
+    } catch (err) {
+      if (!(err instanceof ZenoCodecError)) throw err
+      return null
+    }
+  }
+
+  /**
+   * Keeps an interface under the CodeHash of the code it is for. An
+   * upgrade replaces the interface saved for a contract, but the
+   * receipts and events of the old code can be read only with the old
+   * one.
+   */
+  async keepForCode(codeHash: string, iface: ContractInterface): Promise<void> {
+    const all = await this.readCodeInterfaces()
+    const key = codeHash.toLowerCase()
+    if (JSON.stringify(all[key]) === JSON.stringify(iface)) return
+    await this.storage.set(STORAGE_KEY_CODE_INTERFACES, { ...all, [key]: iface })
   }
 
   async rename(domainId: number, contractId: string, name: string): Promise<void> {

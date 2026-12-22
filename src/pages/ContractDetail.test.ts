@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { toast } from 'vue-sonner'
-import { GatewayClient, GatewayError, GatewayVerificationError, StaleAnswerError, parseInterface } from 'zeno-client'
+import { GatewayClient, GatewayError, GatewayVerificationError, StaleAnswerError, WASM_DEPLOYER, parseInterface, sha3 } from 'zeno-client'
 import { DEFAULT_PAGE_SIZE } from '@/config'
 import { ContractRegistryService, STALE_NOTE, useSettings } from '@/core'
 import { knownInterfaces } from '@/core/interface-resolver'
@@ -380,6 +380,40 @@ describe('ContractDetail', () => {
       expect(card.find('[data-slot="verification-badge"]').attributes('data-state')).toBe(
         'verified'
       )
+      wrapper.unmount()
+    })
+  })
+
+  describe('Events of an upgraded contract', () => {
+    it('shows an event of the old code raw, not with the interface of the code the contract runs now', async () => {
+      const topic = Buffer.from(sha3(new TextEncoder().encode('Added'))).toString('hex')
+      const added = { name: 'Added', topic, fields: [{ name: 'height', type: 'u64', indexed: false }] }
+      useRegistry({ ...ifaceOf(SOURCE_HASH), events: [added] as never[] })
+      const { codeHash } = (result('read contract') as { result: { codeHash: string } }).result
+      const event = (inputIndex: bigint) => ({
+        batchId: 3n, verified: true, contractId: CONTRACT_ID, inputIndex, eventIndex: 0, topics: [topic], data: '0000000000000005',
+      })
+      const finalize = (index: number) => ({ globalInputIndex: BigInt(index), sendHash: `send ${index}`, receipt: { status: 'SUCCESS' } })
+      useFakeClient({
+        contracts: vi.fn(async () => ({ features: {}, interfaceEncodings: [], contract: async () => checked(result('read contract')) })),
+        getEvents: vi.fn(async () => pageOf([event(8n), event(2n)])),
+        getInputs: vi.fn(async () => ({ unverified: { items: [finalize(5), finalize(1)] } })),
+        getReceipt: vi.fn(async (sendHash: string) => ({
+          unverified: {
+            receipt: { status: 'SUCCESS', gasUsed: 0n, abortCode: 0 },
+            returnData: '00'.repeat(32) + (sendHash === 'send 5' ? codeHash : 'a1'.repeat(32)),
+            events: [],
+            outbox: [],
+            input: { kind: 'ChunkedInputFinalize', targetContract: WASM_DEPLOYER.toString() },
+          },
+        })),
+      })
+      const { wrapper } = await mountAt(`/contracts/1/${CONTRACT_ID}#events`, routes)
+      await vi.waitFor(() => expect(wrapper.findAll('[data-slot="event-table"] tbody tr')).toHaveLength(2))
+      const [newer, older] = wrapper.findAll('[data-slot="event-table"] tbody tr').map((r) => r.text())
+      expect(newer).toMatch(/height.*5/)
+      expect(older).not.toContain('height')
+      expect(older).toContain('No interface is known for the code that emitted it')
       wrapper.unmount()
     })
   })

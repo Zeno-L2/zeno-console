@@ -22,9 +22,9 @@ const bound = computed(() => bindingsChecked(state.value?.proof))
 
 watch(sendHash, (hash) => track(hash), { immediate: true })
 
-// The contract's saved interface, or one known for the code it runs.
+// The interface known for the code that ran, which an upgrade since then does not change.
 watch(
-  () => (receipt.value ? ([receipt.value.domainId, receipt.value.receipt.contractId] as const) : null),
+  () => (receipt.value ? ([receipt.value.domainId, receipt.value.receipt.contractId, receipt.value.receipt.codeHash] as const) : null),
   async (key) => {
     if (!key) {
       iface.value = null
@@ -32,11 +32,12 @@ watch(
     }
     let found: ContractInterface | null = null
     try {
-      found = await InterfaceResolver.getInstance().forContract(key[0], key[1])
+      found = await InterfaceResolver.getInstance().forContract(...key)
     } catch {
       // The registry could not be read; the receipt stays raw.
     }
-    if (receipt.value?.domainId === key[0] && receipt.value.receipt.contractId === key[1]) iface.value = found
+    const now = receipt.value
+    if (now?.domainId === key[0] && now.receipt.contractId === key[1] && now.receipt.codeHash === key[2]) iface.value = found
   },
   { immediate: true }
 )

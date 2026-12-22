@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import { selectorOf, sha3 } from 'zeno-client'
+import { WASM_DEPLOYER, selectorOf, sha3 } from 'zeno-client'
 import type { ContractInterface } from 'zeno-client'
 import { ContractRegistryService, InterfaceResolver } from '@/core'
 import { useDomainHeads } from '@/core'
@@ -43,11 +43,11 @@ const checkedView = (sourceCodeHash: string) => ({
   check: { proofs: 1, rootChecked: true, pathsChecked: true },
 })
 
-function registry(contracts: { contractId: string; domainId: number; iface?: ContractInterface }[]) {
+function registry(contracts: { contractId: string; domainId: number; iface?: ContractInterface }[], kept: ContractInterface | null = null) {
   const list = vi.fn(async (domainId?: number) =>
     contracts.filter((c) => domainId === undefined || c.domainId === domainId)
   )
-  vi.spyOn(ContractRegistryService, 'getInstance').mockReturnValue({ list } as never)
+  vi.spyOn(ContractRegistryService, 'getInstance').mockReturnValue({ list, keepForCode: async () => undefined, interfaceOfCode: async () => kept } as never)
   return list
 }
 
@@ -80,6 +80,56 @@ describe('DomainEvents', () => {
     expect(row.text()).toContain('5')
     expect(row.text()).not.toContain('Unknown event')
     wrapper.unmount()
+  })
+
+  describe('a contract that was upgraded', () => {
+    const NEW = 'b2'.repeat(32)
+    const renamed: ContractInterface = { ...iface, events: [{ ...iface.events[0], fields: [{ name: 'height', type: 'u64', indexed: false }] }] }
+
+    /** Events of input 2, before the upgrade in input 5, and of input 8 after it. */
+    function upgraded(kept: ContractInterface | null) {
+      registry([{ contractId: REGISTERED, domainId: 1, iface: renamed }], kept)
+      const finalize = (index: number) => ({ globalInputIndex: BigInt(index), sendHash: `send ${index}`, receipt: { status: 'SUCCESS' } })
+      return useFakeClient({
+        getEvents: vi.fn(async () => pageOf([event({ inputIndex: 8n }), event({ inputIndex: 2n })])),
+        contracts: vi.fn(async () => ({
+          contract: async () => ({ ...checkedView(iface.code_hash), result: { sourceCodeHash: iface.code_hash, codeHash: NEW } }),
+        })),
+        getInputs: vi.fn(async () => ({ unverified: { items: [finalize(5), finalize(1)] } })),
+        getReceipt: vi.fn(async (sendHash: string) => ({
+          unverified: {
+            receipt: { status: 'SUCCESS', gasUsed: 0n, abortCode: 0 },
+            returnData: '00'.repeat(32) + (sendHash === 'send 5' ? NEW : 'a1'.repeat(32)),
+            events: [],
+            outbox: [],
+            input: { kind: 'ChunkedInputFinalize', targetContract: WASM_DEPLOYER.toString() },
+          },
+        })),
+      })
+    }
+    const cells = async () => {
+      const { wrapper } = await render()
+      await vi.waitFor(() => expect(wrapper.find('[data-slot="event-table"] tbody tr').text()).toContain('height'))
+      const text = wrapper.findAll('[data-slot="event-table"] tbody tr').map((r) => r.text())
+      wrapper.unmount()
+      return text
+    }
+
+    it('shows an event of the old code raw when no interface is kept for that code', async () => {
+      upgraded(null)
+      const [newer, older] = await cells()
+      expect(newer).toMatch(/height.*5/)
+      expect(older).toContain('No interface is known for the code that emitted it')
+      expect(older).not.toContain('height')
+    })
+
+    it('decodes an event of the old code with the interface kept for that code', async () => {
+      upgraded(iface)
+      const [newer, older] = await cells()
+      expect(newer).toMatch(/height.*5/)
+      expect(older).toMatch(/amount.*5/)
+      expect(older).not.toContain('height')
+    })
   })
 
   it('lets the event cell wrap long values', async () => {

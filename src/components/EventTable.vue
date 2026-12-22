@@ -4,7 +4,7 @@ import { RouterLink } from 'vue-router'
 import { Address, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui-vue'
 import type { ContractInterface, DomainStatus, EventItem } from 'zeno-client'
 import { EventList, VerificationBadge } from '@/components'
-import { describeEvents } from '@/core'
+import { describeEvents, inputKey } from '@/core'
 
 const props = defineProps<{
   items: EventItem[]
@@ -12,12 +12,15 @@ const props = defineProps<{
   domainStatus: DomainStatus | null
   /** Interfaces keyed by lower-case contract id. */
   interfaces: Record<string, ContractInterface>
+  /** The interface for the code each input ran, by `inputKey`, where a contract has changed its code. */
+  byInput?: ReadonlyMap<string, ContractInterface | null>
 }>()
 
-// A row decodes with the interface of its own contract and stays raw when it has none or it does not fit.
+// A row decodes with the interface of the code that emitted it, and stays raw when there is none or it does not fit.
 const rows = computed(() =>
   props.items.map((item) => {
-    const iface = props.interfaces[item.contractId.toLowerCase()]
+    const key = inputKey(item.contractId, item.inputIndex)
+    const iface = props.byInput?.has(key) ? props.byInput.get(key) : props.interfaces[item.contractId.toLowerCase()]
     let events
     try {
       events = describeEvents([item], iface)

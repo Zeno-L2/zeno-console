@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   Address,
@@ -27,7 +27,7 @@ import { DownloadIcon, TriangleAlertIcon } from '@lucide/vue'
 import { DomainInconsistentError } from 'zeno-client'
 import type { ContractInterface, TagName } from 'zeno-client'
 import { ContractSummary, TagSelector, VerificationBadge } from '@/components'
-import { GatewayService, STALE_NOTE, useContract } from '@/core'
+import { GatewayService, InterfaceResolver, STALE_NOTE, useContract } from '@/core'
 import { CURSOR_PAGE_SIZES, useCursorList, useLiveHead } from '@/core'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 import CallTab from '@/components/CallTab.vue'
@@ -78,6 +78,9 @@ const kind = ref('')
 const senderFilter = computed(() => (/^z1[0-9a-z]{38}$/.test(sender.value.trim()) ? sender.value.trim() : undefined))
 const inputKind = computed(() => (/^\d+$/.test(kind.value) ? Number(kind.value) : undefined))
 
+/** The interfaces of events from before an upgrade, and of all others once there was one, by `inputKey`. */
+const byInput = shallowRef<ReadonlyMap<string, ContractInterface | null>>(new Map())
+
 const events = useCursorList(async (cursor, limit) => {
   const gateway = GatewayService.getInstance()
   const client = await gateway.client()
@@ -85,6 +88,8 @@ const events = useCursorList(async (cursor, limit) => {
     client.getEvents({ domainId: domainId.value, contractId: contractId.value, toBatch: t, limit, cursor: cursor ?? undefined })
   )
   eventsAnswered.value = used as TagName
+  // Read before the rows show, so none is decoded with the interface of other code.
+  byInput.value = await InterfaceResolver.getInstance().forInputs(domainId.value, value.unverified.items)
   return value
 }, 'Failed to load the events')
 
@@ -355,6 +360,7 @@ async function importInterface(file: File | null) {
           :domain-id="domainId"
           :domain-status="domainStatus"
           :interfaces="interfaces"
+          :by-input="byInput"
         />
       </TabsContent>
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Card, CardContent, CursorPagination, EmptyState, Skeleton } from 'nom-ui-vue'
 import type { ContractInterface, TagName } from 'zeno-client'
@@ -14,6 +14,8 @@ const domainId = computed(() => Number(route.params.domainId))
 const tag = ref<TagName>('latest')
 const answeredTag = ref<TagName>('latest')
 const interfaces = ref<Record<string, ContractInterface>>({})
+/** The interfaces of rows whose contract has changed its code, by `inputKey`. */
+const byInput = shallowRef<ReadonlyMap<string, ContractInterface | null>>(new Map())
 
 const list = useCursorList(async (cursor, limit) => {
   const gateway = GatewayService.getInstance()
@@ -22,6 +24,9 @@ const list = useCursorList(async (cursor, limit) => {
     client.getEvents({ domainId: domainId.value, toBatch: t, limit, cursor: cursor ?? undefined })
   )
   answeredTag.value = used as TagName
+  // Read before the rows show, so none is decoded with the interface of other code.
+  const found = await InterfaceResolver.getInstance().forInputs(domainId.value, value.unverified.items)
+  byInput.value = new Map([...byInput.value, ...found])
   return value
 }, 'Failed to load the events')
 
@@ -46,6 +51,7 @@ onMounted(() => {
 watch(() => list.items.value, loadInterfaces)
 watch(domainId, () => {
   interfaces.value = {}
+  byInput.value = new Map()
   list.restart()
 })
 watch(tag, list.reset)
@@ -77,6 +83,7 @@ const isUnreached = computed(() => list.page.value?.batchId === null && list.ite
         :domain-id="domainId"
         :domain-status="head?.status ?? null"
         :interfaces="interfaces"
+        :by-input="byInput"
       />
 
       <div class="flex flex-wrap items-center justify-between gap-2">

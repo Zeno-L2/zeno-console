@@ -98,10 +98,12 @@ export function useContract(contractId: MaybeRef<string>, options: UseContractOp
         const resolver = InterfaceResolver.getInstance()
         // The resolver reads the latest tag, so only a latest view
         // may replace its entry.
-        if (used === 'latest') resolver.observe(domain, id.value, checkedHash)
+        const codeHash = view.value.result?.codeHash
+        if (used === 'latest') resolver.observe(domain, id.value, checkedHash, codeHash)
         const known = (await resolver.byCodeHash()).get(checkedHash)
         if (run !== loadId) return
         knownIface.value = { hash: checkedHash, iface: known ?? null }
+        if (codeHash && iface.value) await resolver.keep(codeHash, iface.value)
       }
     } catch (err) {
       if (run !== loadId) return
@@ -140,8 +142,10 @@ export function useContract(contractId: MaybeRef<string>, options: UseContractOp
         "The console has not checked this contract's code hash against Settlement yet, so it cannot bind an interface to it. Try again once the contract's batch is checked."
       )
     }
+    const codeHash = view.value.result.codeHash
     const iface = parseInterface(JSON.parse(await file.text()))
     registered.value = await registry.setInterface(domainId.value, id.value, iface, sourceCodeHash)
+    if (codeHash) await InterfaceResolver.getInstance().keep(codeHash, iface)
   }
 
   /** Adds the contract to the local registry. */

@@ -27,8 +27,8 @@ const rows = computed(() =>
           <span class="text-xs text-muted-foreground" data-slot="event-undecoded">
             {{
               e.guess?.name
-                ? 'Named from another interface. No interface is known for this contract’s code, so the fields are not decoded.'
-                : 'No interface is known for this contract’s code.'
+                ? 'Named from another interface. No interface is known for the code that emitted it, so the fields are not decoded.'
+                : 'No interface is known for the code that emitted it.'
             }}
           </span>
         </template>
