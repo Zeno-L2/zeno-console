@@ -389,6 +389,7 @@ async function importInterface(file: File | null) {
           :view="c.view.value?.result ?? null"
           :check="c.viewCheck.value"
           :features="c.features.value"
+          :iface="c.iface.value"
         />
       </TabsContent>
     </Tabs>

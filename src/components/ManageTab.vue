@@ -20,7 +20,7 @@ import {
   Input,
   Label,
 } from 'nom-ui-vue'
-import type { ContractFeatures, ContractView } from 'zeno-client'
+import type { ContractFeatures, ContractInterface, ContractView } from 'zeno-client'
 import type { Check } from '@/core/verification'
 import { formatZnn } from '@/core'
 import { TriangleAlertIcon } from '@lucide/vue'
@@ -34,6 +34,8 @@ const props = defineProps<{
   view: ContractView | null
   check: Check | null
   features: ContractFeatures | null
+  /** The contract's interface, when one is loaded. It says whether the contract takes a deposit without a call. */
+  iface?: ContractInterface | null
 }>()
 
 const wallet = useWalletProvider()
@@ -54,6 +56,9 @@ const newOwner = ref('')
 const renounceConfirmed = ref(false)
 
 const nothing = computed(() => !Object.values(manage.available.value).some(Boolean))
+
+const noDepositHandler = computed(() => !!props.iface && props.iface.on_deposit === null)
+const payableMethods = computed(() => (props.iface?.methods ?? []).filter((m) => m.payable).map((m) => m.name))
 
 async function previewFee() {
   storageFee.value = /^\d+$/.test(storageBytes.value) ? await manage.storageFee(BigInt(storageBytes.value)) : null
@@ -93,7 +98,17 @@ function submitStorage() {
         <CardTitle>Deposit</CardTitle>
         <CardDescription>Send a token to the contract with no call.</CardDescription>
       </CardHeader>
-      <CardContent class="grid gap-4 sm:grid-cols-3">
+      <CardContent v-if="noDepositHandler" class="space-y-2 text-sm" data-slot="no-deposit-handler">
+        <p>
+          This contract takes no deposit without a call. It would fail, and the deposit would come back only as a
+          withdrawal.
+        </p>
+        <p v-if="payableMethods.length > 0">
+          To pay the contract, attach the deposit to a call on the Call tab. It takes one with
+          <span class="font-mono">{{ payableMethods.join(', ') }}</span>.
+        </p>
+      </CardContent>
+      <CardContent v-else class="grid gap-4 sm:grid-cols-3">
         <Field>
           <FieldLabel for="m-token">Token standard</FieldLabel>
           <Input id="m-token" v-model="depositToken" class="font-mono" />

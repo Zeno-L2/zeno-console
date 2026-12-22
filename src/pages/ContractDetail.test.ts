@@ -584,6 +584,14 @@ describe('ContractDetail', () => {
         w.unmount()
       })
 
+      it("says that the contract takes no deposit without a call, from the interface of its code", async () => {
+        useRegistry(ifaceOf('33'.repeat(32)))
+        serveReads([() => answerWith(true)])
+        const w = await manageAt()
+        await vi.waitFor(() => expect(w.find('[data-slot="no-deposit-handler"]').exists()).toBe(true))
+        w.unmount()
+      })
+
       it('hides Ownership while the shown view is stale', async () => {
         serveReads([() => answerWith(true), () => { throw new StaleAnswerError('zeno_read', 'Settlement has not finalized batch 3') }])
         const w = await manageAt()

@@ -7,6 +7,9 @@ import { ADDRESS, CONTRACT_ID, connectWallet, disconnectWallet } from '@/core/co
 import ManageTab from './ManageTab.vue'
 
 const features = { upgrade: true, ownershipTransfer: true, storageQuota: true, payableCalls: true, deposits: true, nativeAddresses: false }
+const method = (name: string, payable: boolean) => ({ name, selector: '', payable, readonly: false, inputs: [], outputs: [] })
+/** An interface with `methods` and no deposit handler. */
+const ifaceWith = (...methods: ReturnType<typeof method>[]) => ({ methods, on_deposit: null })
 const view = {
   codeHash: '22'.repeat(32), sourceCodeHash: '33'.repeat(32), upgradePolicy: 'OWNER_UPGRADEABLE', owner: ADDRESS,
   ownerCaller: '44'.repeat(32), quota: { purchased: 0n, used: 0n }, nativeAddress: null,
@@ -42,6 +45,27 @@ describe('ManageTab', () => {
     expect(slots(await render({ features: { ...features, storageQuota: false } }))).not.toContain('manage-storage')
     expect(slots(await render({ features: { ...features, ownershipTransfer: false } }))).not.toContain('manage-ownership')
     expect(slots(await render({ features: { ...features, upgrade: false } }))).not.toContain('manage-upgrade')
+  })
+
+  it('says before a deposit that the contract takes none without a call, and which methods take one', async () => {
+    await connectWallet()
+    const w = await render({ iface: ifaceWith(method('fund', true), method('vote', false), method('tip', true)) })
+    const card = w.find('[data-slot="manage-deposit"]')
+    expect(card.find('[data-slot="no-deposit-handler"]').text()).toContain('takes no deposit without a call')
+    expect(card.text()).toMatch(/It takes one with\s+fund, tip\./)
+    expect(card.find('input').exists()).toBe(false)
+    const unpaid = await render({ iface: ifaceWith(method('vote', false)) })
+    expect(unpaid.find('[data-slot="no-deposit-handler"]').text()).not.toContain('Call tab')
+  })
+
+  it.each([
+    ['whose interface has a deposit handler', { ...ifaceWith(), on_deposit: { name: 'deposit', outputs: [] } }],
+    ['without an interface', null],
+  ])('offers a deposit to a contract %s', async (_name, loaded) => {
+    await connectWallet()
+    const w = await render({ iface: loaded })
+    expect(w.find('[data-slot="no-deposit-handler"]').exists()).toBe(false)
+    expect(w.find('[data-slot="manage-deposit"] #m-amount').exists()).toBe(true)
   })
 
   it('says there is nothing to manage when no action applies', async () => {
