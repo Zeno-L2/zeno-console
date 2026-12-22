@@ -42,6 +42,9 @@ const attempted = ref(false)
 const atLimit = computed(() => dry.steps.value.length >= MAX_DRY_RUN_STEPS)
 const startCommand = computed(() => serveCommand(window.location.origin, settings.value.localRunnerUrl))
 
+/** The method a call step calls, as the interface declares it. */
+const methodOf = (step: { method: string }) => props.iface?.methods.find((m) => m.name === step.method)
+
 function onRun() {
   attempted.value = true
   dry.run()
@@ -115,10 +118,13 @@ function onRun() {
                   </SelectItem>
                 </SelectContent>
               </Select>
+              <FieldDescription v-if="methodOf(step)?.description" data-slot="method-description">
+                {{ methodOf(step)?.description }}
+              </FieldDescription>
             </Field>
             <PayloadForm
               v-model="step.argTexts"
-              :params="iface.methods.find((m) => m.name === step.method)?.inputs ?? []"
+              :params="methodOf(step)?.inputs ?? []"
               :show-errors="attempted"
               :id-prefix="`step-${step.id}-arg`"
             />
@@ -220,6 +226,9 @@ function onRun() {
             class="space-y-2 rounded-md border border-destructive/50 p-3"
           >
             <p class="font-medium text-destructive">{{ row.details.error.name }}</p>
+            <p v-if="row.details.errorDescription" class="text-sm" data-slot="error-description">
+              {{ row.details.errorDescription }}
+            </p>
             <DescriptionItem
               v-for="(value, name) in row.details.error.fields"
               :key="name"

@@ -99,6 +99,8 @@ export interface ReceiptDetails {
   returnValue?: Record<string, Value>
   /** A `REVERT`'s error, named from its abort code. */
   error?: DecodedError
+  /** What the interface says about that error. */
+  errorDescription?: string
   /**
    * The result of a chunked input to the deployer: `first` is the
    * `code_hash` of a deploy or the previous `CodeHash` of an upgrade,
@@ -170,7 +172,11 @@ export function describeReceipt(receipt: ReceiptResult, iface?: ContractInterfac
           }
         }
       }
-      if (status === 'REVERT') details.error = encoder.decodeError(iface, receipt.receipt.abortCode, data)
+      if (status === 'REVERT') {
+        const code = receipt.receipt.abortCode
+        details.error = encoder.decodeError(iface, code, data)
+        details.errorDescription = iface.errors.find((e) => e.code === code)?.description
+      }
       details.events = describeEvents(receipt.events, iface)
     }
   } catch (error) {

@@ -134,6 +134,15 @@ describe('ReceiptView unchecked marks', () => {
   })
 })
 
+describe('ReceiptView error', () => {
+  it('shows what the interface says about the error', () => {
+    const w = view(revert(), { state: 'verified' })
+    expect(w.find('[data-slot="error-description"]').text()).toBe('The limit is reached.')
+    expect(view(call(), { state: 'verified' }).find('[data-slot="error-description"]').exists()).toBe(false)
+    w.unmount()
+  })
+})
+
 describe('ReceiptView deploy or upgrade', () => {
   it('names both hashes and marks the item unchecked until the receipt is verified', () => {
     const bound = view(finalize(), { state: 'bound' })

@@ -87,7 +87,15 @@ describe('CallTab', () => {
     expect(sim.text()).toContain('Overflow')
     expect(sim.text()).toContain('limit')
     expect(sim.text()).toContain('The call would fail')
+    expect(sim.find('[data-slot="error-description"]').text()).toBe('The limit is reached.')
     expect(buttons(w)).toContain('Send')
+  })
+
+  it('shows what the interface says about the method', async () => {
+    const described = { ...iface.methods[0], description: 'Adds to the total.' }
+    const w = await render({ iface: { ...iface, methods: [described] } })
+    expect(w.find('[data-slot="method-description"]').text()).toBe('Adds to the total.')
+    expect((await render()).find('[data-slot="method-description"]').exists()).toBe(false)
   })
 
   it('says that a preview is for the values before a change, in place of what it said about them', async () => {

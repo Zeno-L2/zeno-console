@@ -98,6 +98,9 @@ const receipt = computed(() => tracker.state.value?.receipt)
                 </SelectItem>
               </SelectContent>
             </Select>
+            <FieldDescription v-if="call.method.value?.description" data-slot="method-description">
+              {{ call.method.value.description }}
+            </FieldDescription>
             <FieldDescription v-if="call.isReadMethod.value">
               This method only reads. It runs as a simulation: no wallet prompt, no send and no fee.
             </FieldDescription>
@@ -210,6 +213,7 @@ const receipt = computed(() => tracker.state.value?.receipt)
         </div>
         <div v-if="sim.error" class="space-y-2 rounded-md border border-destructive/50 p-3">
           <p class="font-medium text-destructive">{{ sim.error.name }}</p>
+          <p v-if="sim.errorDescription" class="text-sm" data-slot="error-description">{{ sim.errorDescription }}</p>
           <DescriptionItem v-for="(value, name) in sim.error.fields" :key="name" :label="String(name)">
             <span class="font-mono tabular-nums break-all">{{ formatValue(value) }}</span>
           </DescriptionItem>

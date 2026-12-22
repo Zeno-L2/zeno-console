@@ -169,6 +169,30 @@ describe('DryRunPanel', () => {
     expect(w.text()).toContain(ZNN_ASSET)
   })
 
+  it('shows what the interface says about the method of a call and about the error it ends in', async () => {
+    const failed = receipt({ status: 'REVERT', abortCode: 3 })
+    const deploy = ok(receipt(), { contractId: CONTRACT })
+    const answers = [[deploy], [deploy, ok(receipt()), ok(failed)]]
+    let posts = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        url.endsWith('/v1/version')
+          ? new Response(JSON.stringify({ version: '1.0.0', revision: 'abcdef0123456789', modified: false }))
+          : new Response(JSON.stringify({ results: answers[posts++] }))
+      )
+    )
+    const w = render()
+    await click(w, 'Add call')
+    expect(w.find('[data-slot="method-description"]').text()).toContain("Debits the caller's balance")
+    await w.find('[id$="-arg-asset"]').setValue(ZNN_ZTS.toString())
+    await w.find('[id$="-arg-amount"]').setValue('0')
+    await w.find('[id$="-arg-l1_recipient"]').setValue('z1qpeet8dcjg0m6x6m3tg437wnc42aa2nez2fzth')
+    await click(w, 'Run')
+    await vi.waitFor(() => expect(w.find('[data-slot="error-description"]').exists()).toBe(true))
+    expect(w.find('[data-slot="error-description"]').text()).toBe('The withdrawal amount is zero.')
+  })
+
   it('shows each row of a successful run with its status and the decoded event', async () => {
     const deposited = {
       contractId: CONTRACT,
