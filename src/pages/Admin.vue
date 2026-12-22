@@ -19,7 +19,7 @@ import {
 } from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
 import { DomainCard, PauseBanner, TimeChallengeTable } from '@/components'
-import { useNetwork, useSettlement } from '@/core'
+import { useMomentumTick, useNetwork, useSettlement } from '@/core'
 import AdminActionForm from '@/components/AdminActionForm.vue'
 import PausePanel from '@/components/PausePanel.vue'
 import PauseTable from '@/components/PauseTable.vue'
@@ -34,6 +34,8 @@ const selected = ref<TimedMethod>('SetPeripheryConfig')
 const action = computed(() => TIMED_ACTIONS.find((a) => a.method === selected.value) ?? TIMED_ACTIONS[0])
 
 onMounted(() => settlement.loadOverview())
+// A challenge counts down to the height at which its change can be applied.
+useMomentumTick(() => settlement.loadOverview())
 
 /** The action a pending challenge belongs to, from the method its key begins with. */
 function openChallenge(methodName: string) {

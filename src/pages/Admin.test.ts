@@ -3,20 +3,31 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
 import { TooltipProvider } from 'nom-ui-vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { SettlementService, useSettings } from '@/core'
+import { Hash, SettlementTimeChallenge } from 'znn-typescript-sdk'
+import { SettlementService, ZenonService, useNetwork, useSettings } from '@/core'
 import { fakeZenonService } from '../../test/rpc-fixture'
 import { DEVNET_ADMIN, connectWallet, disconnectWallet, setNodeChain } from '@/core/composables/call-test-helpers'
 import { useNavItems } from '@/nav'
-import { NETWORK_RULES } from '@/config'
+import { BLOCK_TIME_SECONDS, NETWORK_RULES } from '@/config'
 import { actionFor } from '@/core/admin-actions'
 import { AdminSendError } from '@/core/admin-service'
 import { setAdminService } from '@/core/composables/useAdmin'
 import type { AdminService } from '@/core/admin-service'
 import Admin from './Admin.vue'
 
+let height = 1000
+const mounted: { unmount(): void }[] = []
+
 async function render() {
+  // The page polls the node for its height; the node stays on the chain the test set.
+  const chainIdentifier = useNetwork().nodeChainId.value ?? undefined
+  vi.spyOn(ZenonService, 'getInstance').mockReturnValue({
+    ensureInitialized: async () => undefined,
+    getZenon: () => ({ ledger: { getFrontierMomentum: async () => ({ height, chainIdentifier }) } }),
+  } as never)
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { render: () => null } }] })
   const wrapper = mount({ render: () => h(TooltipProvider, null, () => h(Admin)) }, { global: { plugins: [router] } })
+  mounted.push(wrapper)
   await flushPromises()
   return wrapper
 }
@@ -27,6 +38,9 @@ describe('Admin page', () => {
     vi.spyOn(SettlementService, 'getInstance').mockReturnValue(new SettlementService(service))
   })
   afterEach(async () => {
+    // A page left mounted would keep polling the node.
+    mounted.splice(0).forEach((w) => w.unmount())
+    vi.useRealTimers()
     await useSettings().reset()
     await disconnectWallet()
     await setNodeChain(null)
@@ -83,6 +97,27 @@ describe('Admin page', () => {
     expect(w.find('[data-slot="pause-panel"]').exists()).toBe(true)
     expect(w.find('[data-slot="pause-table"]').exists()).toBe(true)
     expect(w.find('[data-slot="admin-action"]').exists()).toBe(true)
+  })
+
+  it('counts a pending challenge down with each momentum', async () => {
+    const settlement = SettlementService.getInstance()
+    vi.spyOn(settlement, 'getFrontierHeight').mockImplementation(async () => height)
+    vi.spyOn(settlement, 'getTimeChallenges').mockResolvedValue({
+      count: 1,
+      list: [new SettlementTimeChallenge('SetPeripheryConfig', Hash.parse(HASH), height - 4, height + 2, height + 1000, false)],
+    } as never)
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const w = await render()
+    const remaining = () => w.find('[data-slot="time-challenges"]').text()
+    expect(remaining()).toContain('2 momentums')
+    for (const want of ['1 momentums', 'Ready to apply']) {
+      height++
+      await vi.advanceTimersByTimeAsync(BLOCK_TIME_SECONDS * 1000)
+      await flushPromises()
+      expect(remaining()).toContain(want)
+    }
   })
 
   it('shows a lifted pause as a cooldown from the network cooldown on the admin page', async () => {
