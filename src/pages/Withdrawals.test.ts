@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
-import { TooltipProvider } from 'nom-ui-vue'
+import { Address, TooltipProvider } from 'nom-ui-vue'
+import { TokenStandard, settlement } from 'znn-typescript-sdk'
+import { AccountService } from '@/core/account-service'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { ADDRESS, connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
 import { WithdrawalReadService } from '@/core/withdrawal-read-service'
@@ -90,6 +92,20 @@ describe('Withdrawals page', () => {
     for (const label of ['Ready to relay', 'Queued for release', 'Released', 'Waiting for the batch']) {
       expect(w.text()).toContain(label)
     }
+  })
+
+  it('shows another token with its symbol, its decimals and its address', async () => {
+    await connectWallet()
+    vi.spyOn(AccountService.prototype, 'getToken').mockResolvedValue({ symbol: 'TEST', decimals: 6 })
+    const zts = TokenStandard.fromCore(Buffer.from('00112233445566778899', 'hex'))
+    const other = row('01', 'queued')
+    other.item.assetId = settlement.assetIdFromZts(zts).toString()
+    other.item.amount = '1500000'
+    fake([other])
+    const w = await render()
+    await vi.waitFor(() => expect(w.find('tbody [data-slot="asset-amount"]').text()).toContain('TEST'))
+    expect(w.find('tbody [data-slot="asset-amount"]').text()).toMatch(/^1\.5/)
+    expect(w.findAllComponents(Address).map((a) => a.props('address'))).toContain(zts.toString())
   })
 
   it('shows a gateway badge on every row, whatever the gateway says is verified', async () => {

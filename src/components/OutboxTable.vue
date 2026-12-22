@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
-import { Address, Amount, Badge, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui-vue'
+import { Address, Badge, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui-vue'
 import type { DomainStatus, OutboxItem } from 'zeno-client'
 import { VerificationBadge } from '@/components'
 import { WITHDRAWAL_STATE_LABEL, describeAsset } from '@/core'
 import type { WithdrawalState } from '@/core'
+import AssetAmount from './AssetAmount.vue'
 
 defineProps<{
   items: OutboxItem[]
@@ -43,9 +44,7 @@ defineProps<{
           />
         </TableCell>
         <TableCell>
-          <template v-if="item.amount">
-            <Amount :value="describeAsset(item.assetId ?? '', item.amount).value" :symbol="describeAsset(item.assetId ?? '', item.amount).symbol" />
-          </template>
+          <AssetAmount v-if="item.amount" :asset="describeAsset(item.assetId ?? '', item.amount)" />
         </TableCell>
         <TableCell>
           <RouterLink

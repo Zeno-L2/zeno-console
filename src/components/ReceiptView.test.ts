@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
 import { selectorOf, sha3 } from 'zeno-client'
 import type { ContractInterface, ReceiptResult } from 'zeno-client'
 import { TooltipProvider } from 'nom-ui-vue'
+import { QSR_ZTS, TokenStandard, settlement } from 'znn-typescript-sdk'
+import { AccountService } from '@/core'
 import { result } from '../../test/replay-client'
 import type { ReceiptCheck } from '../core/tx-tracker-service'
 import ReceiptView from './ReceiptView.vue'
@@ -96,6 +98,20 @@ describe('ReceiptView unchecked marks', () => {
     const w = view(receipt, { state: 'verified' })
     expect(w.find('[data-slot="status-explanation"]').text()).toContain('Malformed amount')
     w.unmount()
+  })
+
+  it('names the token of a refund, for QSR and for any other token', async () => {
+    const refundOf = async (zts: TokenStandard, amount: string) => {
+      const assetId = settlement.assetIdFromZts(zts).toString()
+      const w = view({ ...revert(), outbox: [{ ...withdrawal, assetId, amount }] } as unknown as ReceiptResult, { state: 'verified' })
+      await flushPromises()
+      return w.find('[data-slot="status-explanation"] [data-slot="asset-amount"]').text()
+    }
+    vi.spyOn(AccountService, 'getInstance').mockReturnValue({ getToken: async () => ({ symbol: 'TEST', decimals: 6 }) } as never)
+    expect(await refundOf(QSR_ZTS, '250000000')).toContain('QSR')
+    const test = TokenStandard.fromCore(Buffer.from('00112233445566778899', 'hex'))
+    expect(await refundOf(test, '1500000')).toMatch(/^1\.5TESTzts1/)
+    vi.restoreAllMocks()
   })
 
   it('marks the refund and outbox sentences', () => {

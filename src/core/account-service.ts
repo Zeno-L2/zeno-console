@@ -16,6 +16,12 @@ export interface NodeBlock {
   data: string
 }
 
+/** What a token's amounts are shown with. */
+export interface TokenInfo {
+  symbol: string
+  decimals: number
+}
+
 const toNodeBlock = (block: AccountBlock): NodeBlock => ({
   hash: block.hash.toString(),
   height: block.height,
@@ -55,9 +61,14 @@ export class AccountService extends ChainService {
   /** The decimals of a token, so a typed amount converts to base units. Null for an unknown token. */
   async getTokenDecimals(zts: string): Promise<number | null> {
     if (zts === ZNN_ZTS.toString() || zts === QSR_ZTS.toString()) return 8
+    return (await this.getToken(zts))?.decimals ?? null
+  }
+
+  /** The symbol and decimals of a token (a `zts1...` string), or null for an unknown token. */
+  async getToken(zts: string): Promise<TokenInfo | null> {
     await this.ensureInitialized()
     const token = await this.zenon.embedded.token.getByZts(TokenStandard.parse(zts))
-    return token ? token.decimals : null
+    return token ? { symbol: token.symbol, decimals: token.decimals } : null
   }
 
   /** The owner address of a token (a `zts1...` string), or null for an unknown token. */

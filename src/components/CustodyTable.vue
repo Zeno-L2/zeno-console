@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { QSR_ZTS, ZNN_ZTS } from 'znn-typescript-sdk'
-import { Address, Amount, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui-vue'
+import { Address, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui-vue'
 import { RouterLink } from 'vue-router'
-import { formatZnn } from '@/core'
+import { describeAsset } from '@/core'
 import type { CustodyRow } from '@/core'
+import AssetAmount from './AssetAmount.vue'
 
 defineProps<{ rows: CustodyRow[] }>()
 
@@ -34,16 +35,9 @@ const SYMBOLS: Record<string, string> = { [ZNN_ZTS.toString()]: 'ZNN', [QSR_ZTS.
           <span v-if="SYMBOLS[row.zts]" class="font-medium">{{ SYMBOLS[row.zts] }}</span>
           <Address v-else :address="row.zts" :start="8" :end="6" />
         </TableCell>
-        <template v-if="SYMBOLS[row.zts]">
-          <TableCell><Amount :value="formatZnn(row.info.totalDeposited)" :symbol="SYMBOLS[row.zts]" /></TableCell>
-          <TableCell><Amount :value="formatZnn(row.info.pendingWithdrawalReserve)" :symbol="SYMBOLS[row.zts]" /></TableCell>
-          <TableCell><Amount :value="formatZnn(row.info.totalReleased)" :symbol="SYMBOLS[row.zts]" /></TableCell>
-        </template>
-        <template v-else>
-          <TableCell class="font-mono tabular-nums">{{ row.info.totalDeposited }}</TableCell>
-          <TableCell class="font-mono tabular-nums">{{ row.info.pendingWithdrawalReserve }}</TableCell>
-          <TableCell class="font-mono tabular-nums">{{ row.info.totalReleased }}</TableCell>
-        </template>
+        <TableCell v-for="(amount, i) in [row.info.totalDeposited, row.info.pendingWithdrawalReserve, row.info.totalReleased]" :key="i">
+          <AssetAmount :asset="describeAsset(row.assetId, amount.toString())" hide-address />
+        </TableCell>
         <TableCell class="font-mono tabular-nums">{{ row.queueDepth }}</TableCell>
       </TableRow>
     </TableBody>

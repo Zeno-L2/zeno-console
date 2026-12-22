@@ -6,7 +6,6 @@ import {
   Alert,
   AlertDescription,
   AlertTitle,
-  Amount,
   Badge,
   Button,
   Card,
@@ -27,6 +26,7 @@ import {
 import { TriangleAlertIcon } from '@lucide/vue'
 import { WITHDRAWAL_STATE_LABEL, describeAsset, useDomains } from '@/core'
 import { VerificationBadge } from '@/components'
+import AssetAmount from '@/components/AssetAmount.vue'
 import DomainSelect from '@/components/DomainSelect.vue'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 import { useWithdrawals } from '@/core/composables/useWithdrawals'
@@ -142,10 +142,7 @@ const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'que
           <TableBody>
             <TableRow v-for="x in w.withdrawals.value" :key="x.item.outboxId" :data-state="x.state">
               <TableCell>
-                <Amount
-                  :value="describeAsset(x.item.assetId ?? '', x.item.amount).value"
-                  :symbol="describeAsset(x.item.assetId ?? '', x.item.amount).symbol"
-                />
+                <AssetAmount :asset="describeAsset(x.item.assetId ?? '', x.item.amount)" />
               </TableCell>
               <TableCell><Address v-if="x.item.recipient" :address="x.item.recipient" :copy="false" /></TableCell>
               <TableCell class="font-mono tabular-nums">{{ x.item.batchId }}</TableCell>

@@ -2,12 +2,12 @@
 import { computed } from 'vue'
 import type { ContractInterface, DomainStatus, ReceiptResult } from 'zeno-client'
 import { CircleDashedIcon, TriangleAlertIcon } from '@lucide/vue'
-import { ZNN_ZTS, settlement } from 'znn-typescript-sdk'
-import { Address, Alert, AlertDescription, AlertTitle, Amount, Badge, DescriptionItem, HexView } from 'nom-ui-vue'
+import { Address, Alert, AlertDescription, AlertTitle, Badge, DescriptionItem, HexView } from 'nom-ui-vue'
 import { describeAsset } from '../core/labels'
 import { describeReceipt, formatValue } from '../core/receipt'
 import { bindingsChecked, fieldsChecked } from '../core/tx-tracker-service'
 import type { ReceiptCheck } from '../core/tx-tracker-service'
+import AssetAmount from './AssetAmount.vue'
 import EventList from './EventList.vue'
 import VerificationBadge from './VerificationBadge.vue'
 
@@ -21,7 +21,6 @@ const props = defineProps<{
 }>()
 
 const details = computed(() => describeReceipt(props.receipt, props.iface))
-const znnAssetId = settlement.assetIdFromZts(ZNN_ZTS).toString()
 const verified = computed(() => props.proof?.state === 'verified')
 const checked = computed(() => fieldsChecked(props.proof))
 const bound = computed(() => bindingsChecked(props.proof))
@@ -61,15 +60,7 @@ const mark = (label: string, checked: boolean) => (checked ? label : `${label} (
         <p>{{ details.explanation }}</p>
         <p v-if="details.refund">
           Your deposit was refunded to <Address :address="details.refund.recipient" />:
-          <Amount
-            v-if="details.refund.assetId === znnAssetId"
-            :value="describeAsset(details.refund.assetId, details.refund.amount).value"
-            symbol="ZNN"
-          />
-          <template v-else>
-            <span class="font-mono tabular-nums">{{ details.refund.amount }}</span> units of
-            <Address :address="details.refund.assetId" />
-          </template>
+          <AssetAmount :asset="describeAsset(details.refund.assetId, details.refund.amount)" />
           <span v-if="!checked"> (unchecked)</span>
         </p>
         <p v-else-if="details.refundsDeposit">Any deposit is refunded when a call fails.</p>

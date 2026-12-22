@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { Address, Alert, AlertDescription, AlertTitle, Amount, Badge, Card, CardContent, CardHeader, CardTitle, DescriptionItem, Skeleton } from 'nom-ui-vue'
+import { Address, Alert, AlertDescription, AlertTitle, Badge, Card, CardContent, CardHeader, CardTitle, DescriptionItem, Skeleton } from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
 import { DomainInconsistentError, NotFoundError, UnknownDomainError } from 'zeno-client'
 import { OutboxProofError, WITHDRAWAL_STATE_LABEL, WithdrawalReadService, describeAsset, isFailedCheck } from '@/core'
@@ -9,6 +9,7 @@ import type { OutboxCheck } from '@/core'
 import { VerificationBadge } from '@/components'
 import type { WithdrawalState } from '@/core'
 import { useLiveHead } from '@/core'
+import AssetAmount from '@/components/AssetAmount.vue'
 import InconsistentBanner from '@/components/InconsistentBanner.vue'
 import RpcJson from '@/components/RpcJson.vue'
 
@@ -164,10 +165,7 @@ const head = useLiveHead(headDomain, load)
             <Address :address="proof.message.recipient" :link-as="RouterLink" :to="`/address/${proof.message.recipient}?domain=${proof.domainId}`" />
           </DescriptionItem>
           <DescriptionItem v-if="proof.message.amount" label="Amount">
-            <Amount
-              :value="describeAsset(proof.message.assetId ?? '', proof.message.amount).value"
-              :symbol="describeAsset(proof.message.assetId ?? '', proof.message.amount).symbol"
-            />
+            <AssetAmount :asset="describeAsset(proof.message.assetId ?? '', proof.message.amount)" />
           </DescriptionItem>
           <DescriptionItem label="Outbox root">
             <Address :address="proof.outboxRoot" :start="10" :end="8" />
