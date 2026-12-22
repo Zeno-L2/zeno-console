@@ -38,6 +38,8 @@ describe('useNetwork chain rules', () => {
     await useNetwork().checkConnection()
     expect(network.nodeChainId.value).toBeNull()
     expect(network.rules.value).toBeNull()
+    expect(network.isConnected.value).toBe(false)
+    expect(network.error.value).toBe('node down')
   })
 
   it('has no rules on a chain the console does not know', async () => {
@@ -62,6 +64,25 @@ describe('useNetwork chain rules', () => {
     const network = useNetwork()
     await network.loadFrontierMomentum()
     expect(network.nodeChainId.value).toBe(1)
+  })
+
+  it('follows a node that goes away and comes back, and keeps the last height and chain', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    let up = true
+    node(async () => {
+      if (!up) throw new Error('socket not ready')
+      return { height: 5, chainIdentifier: 69 }
+    })
+    const network = useNetwork()
+    const shown = async () => {
+      await network.loadFrontierMomentum()
+      return [network.isConnected.value, network.error.value, network.currentMomentum.value, network.nodeChainId.value]
+    }
+    expect(await shown()).toEqual([true, null, 5, 69])
+    up = false
+    expect(await shown()).toEqual([false, 'socket not ready', 5, 69])
+    up = true
+    expect(await shown()).toEqual([true, null, 5, 69])
   })
 
   it('knows the mainnet administrator on chain 1', async () => {

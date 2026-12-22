@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
 import { RouterView, createMemoryHistory, createRouter } from 'vue-router'
-import { STORAGE_KEY_SETTINGS, STORAGE_KEY_SIDEBAR_COLLAPSED, STORAGE_KEY_WALLET_CONNECTED } from '@/config'
+import { BLOCK_TIME_SECONDS, STORAGE_KEY_SETTINGS, STORAGE_KEY_SIDEBAR_COLLAPSED, STORAGE_KEY_WALLET_CONNECTED } from '@/config'
 import { storageService } from '@/core/storage/storage-service'
 import { GatewayService, SettlementService, useNetwork, useSettings } from '@/core'
 import { useDomainHeads } from '@/core'
@@ -113,6 +113,41 @@ describe('App', () => {
     await flushPromises()
     expect(getDomains).toHaveBeenCalled()
     wrapper.unmount()
+  })
+
+  it('opens the page again once a node that was down at the start answers, and only then', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const node = useFakeNode()
+    let up = false
+    node.ensureInitialized = async () => {
+      if (!up) throw new Error('Timeout after 8 seconds')
+    }
+    const getDomains = vi.fn(async () => {
+      await node.ensureInitialized()
+      return { count: 0, list: [] }
+    })
+    vi.spyOn(SettlementService, 'getInstance').mockReturnValue({ getDomains } as never)
+    useNetwork().currentMomentum.value = 0
+    const opened = vi.fn()
+    const Counted = defineComponent({ setup: () => (opened(), () => h('div')) })
+    const { wrapper } = await mountApp('/x', [{ path: '/x', component: Counted }])
+    const state = () => [wrapper.find('header [role="img"][aria-label^="Network"]').attributes('aria-label'), opened.mock.calls.length, getDomains.mock.calls.length]
+    const poll = async (answers: boolean) => {
+      up = answers
+      await vi.advanceTimersByTimeAsync(BLOCK_TIME_SECONDS * 1000)
+      await flushPromises()
+      return state()
+    }
+    await vi.waitFor(() => expect(state()).toEqual(['Network disconnected', 1, 1]))
+    expect(await poll(false)).toEqual(['Network disconnected', 1, 1])
+    expect(await poll(true)).toEqual(['Network connected', 2, 2])
+
+    // A later drop keeps the page and what was typed into it.
+    expect(await poll(false)).toEqual(['Network disconnected', 2, 2])
+    expect(await poll(true)).toEqual(['Network connected', 2, 2])
+    wrapper.unmount()
+    vi.useRealTimers()
   })
 
   it('shows the Zeno Console title, the wallet button and the Deploy link', async () => {

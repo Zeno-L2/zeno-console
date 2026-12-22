@@ -101,7 +101,7 @@ export class ZenonService {
     }
 
     // Start initialization
-    this.initializePromise = (async () => {
+    const attempt = (async () => {
       // Before the very first connection, adopt the persisted node + network
       // config from storage so the initial connect targets the user's saved
       // node directly, with no brief default-node round-trip. Skipped once a target
@@ -115,8 +115,15 @@ export class ZenonService {
       await this.zenon.initialize(this.nodeUrl, CONNECT_TIMEOUT_MS)
       this.isInitialized = true
     })()
+    this.initializePromise = attempt
 
-    await this.initializePromise
+    try {
+      await attempt
+    } catch (error) {
+      // The node may be up by the next call, so that one connects anew.
+      if (this.initializePromise === attempt) this.initializePromise = null
+      throw error
+    }
   }
 
   /**

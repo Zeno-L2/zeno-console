@@ -22,6 +22,26 @@ const nodeChainId = ref<number | null>(null)
 const rules = computed(() => (nodeChainId.value === null ? null : (NETWORK_RULES[nodeChainId.value] ?? null)))
 // True once chainId, networkId and currentNode hold the persisted values
 const isInitialized = ref(false)
+/** Rises when the node first answers after a failed start. A page opened before that has loaded nothing. */
+const lateStarts = ref(0)
+let startFailed = false
+
+/** Takes over what a read of the frontier says: the node answers. */
+function answered(momentum: { height: number; chainIdentifier?: unknown }) {
+  currentMomentum.value = momentum.height
+  nodeChainId.value = typeof momentum.chainIdentifier === 'number' ? momentum.chainIdentifier : null
+  isConnected.value = true
+  error.value = null
+  if (startFailed) lateStarts.value++
+  startFailed = false
+}
+
+/** Takes over a failed read. The last height and chain stay. */
+function unanswered(err: unknown) {
+  isConnected.value = false
+  error.value = err instanceof Error ? err.message : 'Connection failed'
+  if (currentMomentum.value === 0) startFailed = true
+}
 
 export function useNetwork() {
   const zenonService = ZenonService.getInstance()
@@ -33,14 +53,10 @@ export function useNetwork() {
 
     try {
       await zenonService.ensureInitialized()
-      const momentum = await zenonService.getZenon().ledger.getFrontierMomentum()
-      currentMomentum.value = momentum.height
-      nodeChainId.value = typeof momentum.chainIdentifier === 'number' ? momentum.chainIdentifier : null
-      isConnected.value = true
+      answered(await zenonService.getZenon().ledger.getFrontierMomentum())
     } catch (err) {
-      isConnected.value = false
+      unanswered(err)
       nodeChainId.value = null
-      error.value = err instanceof Error ? err.message : 'Connection failed'
       console.error('Failed to check connection:', err)
     } finally {
       isChecking.value = false
@@ -100,14 +116,14 @@ export function useNetwork() {
     networkId.value = newNetworkId
   }
 
-  // Load frontier momentum
+  // Load frontier momentum. The poll of useMomentumTick calls this, so
+  // isConnected follows a node that goes away and comes back.
   async function loadFrontierMomentum() {
     try {
       await zenonService.ensureInitialized()
-      const momentum = await zenonService.getZenon().ledger.getFrontierMomentum()
-      currentMomentum.value = momentum.height
-      nodeChainId.value = typeof momentum.chainIdentifier === 'number' ? momentum.chainIdentifier : null
+      answered(await zenonService.getZenon().ledger.getFrontierMomentum())
     } catch (err) {
+      unanswered(err)
       console.error('Failed to load frontier momentum:', err)
     }
   }
@@ -139,6 +155,7 @@ export function useNetwork() {
     isInitialized,
     nodeChainId,
     rules,
+    lateStarts,
 
     // Methods
     checkConnection,
