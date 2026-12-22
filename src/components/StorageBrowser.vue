@@ -97,17 +97,26 @@ function setText(card: Entry, index: number, text: string) {
 const keyErrors = (card: Entry): (string | null)[] =>
   card.kind === 'raw' ? [rawKey(textsOf(card)[0] ?? '') ? null : 'Enter 1 to 32 bytes as hex.'] : parseArgs(card.key, textsOf(card)).errors
 
+/** The local key of a map card as hex, or why its values do not encode. Both are null while its key fields do not parse. */
+function encodedKey(card: Entry): { hex: string | null; problem: string | null } {
+  const { values } = parseArgs(card.key, textsOf(card))
+  if (!values || !encoder.value || !props.iface) return { hex: null, problem: null }
+  try {
+    return { hex: Buffer.from(encoder.value.storageKey(props.iface, card.name, values)).toString('hex'), problem: null }
+  } catch (err) {
+    // A number above its type's range, or an address with a wrong checksum.
+    return { hex: null, problem: err instanceof Error ? err.message : 'The key could not be encoded.' }
+  }
+}
+
 const rawKey = (text: string) => {
   const hex = text.trim().replace(/^0x/i, '')
   return /^([0-9a-fA-F]{2}){1,32}$/.test(hex) ? hex.toLowerCase() : null
 }
 
-/** The local key of a card as hex, or null while its key fields do not parse. */
+/** The local key of a card as hex, or null while its key fields give none. */
 function localKeyOf(card: Entry): string | null {
-  if (card.kind === 'raw') return rawKey(textsOf(card)[0] ?? '')
-  const { values } = parseArgs(card.key, textsOf(card))
-  if (!values || !encoder.value || !props.iface) return null
-  return Buffer.from(encoder.value.storageKey(props.iface, card.name, values)).toString('hex')
+  return card.kind === 'raw' ? rawKey(textsOf(card)[0] ?? '') : encodedKey(card).hex
 }
 
 const canRead = (card: Entry) => localKeyOf(card) !== null
@@ -264,6 +273,9 @@ const fellBack = computed(() => Object.values(reads.value).some((r) => r.answere
             />
             <FieldError v-if="(textsOf(card)[i] ?? '') !== '' && keyErrors(card)[i]">{{ keyErrors(card)[i] }}</FieldError>
           </Field>
+          <p v-if="card.kind === 'map' && encodedKey(card).problem" class="text-sm text-destructive" data-slot="storage-key-problem">
+            {{ encodedKey(card).problem }}
+          </p>
           <Button :disabled="!canRead(card) || reads[card.name]?.isLoading" @click="read(card)">Read</Button>
         </template>
 

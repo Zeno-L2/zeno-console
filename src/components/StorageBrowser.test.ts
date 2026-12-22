@@ -139,6 +139,21 @@ describe('StorageBrowser', () => {
     w.unmount()
   })
 
+  it('names a map key that parses but does not fit its type, and does not enable Read', async () => {
+    const storage = useStorage({})
+    const w = await render()
+    const card = entry(w, 'balances')
+    const read = card.findAll('button').find((b) => b.text() === 'Read')!
+    await card.find('input').setValue('18446744073709551616')
+    expect(read.attributes('disabled')).toBeDefined()
+    expect(card.text()).toContain('u64 out of range')
+    await card.find('input').setValue('18446744073709551615')
+    expect(read.attributes('disabled')).toBeUndefined()
+    expect(card.text()).not.toContain('out of range')
+    expect(storage).toHaveBeenCalledTimes(1)
+    w.unmount()
+  })
+
   it('reads a raw localKey without an interface file and shows the stored bytes', async () => {
     const storage = useStorage({ '00': 'deadbeef' })
     const w = await render({ iface: null })
