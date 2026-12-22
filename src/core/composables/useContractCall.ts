@@ -43,6 +43,16 @@ interface CallInputs {
 
 const fromHex = (hex: string) => Uint8Array.from(Buffer.from(hex, 'hex'))
 
+/** Everything but the plasma limit that decides what a call does, as one text to compare. */
+const outcomeKey = (inputs: CallInputs, sender: string) =>
+  JSON.stringify([
+    sender,
+    inputs.domainId,
+    inputs.contractId,
+    Buffer.from(inputs.payload).toString('hex'),
+    inputs.canDeposit && inputs.depositEnabled ? [inputs.depositToken.trim(), inputs.depositAmount.trim()] : null,
+  ])
+
 /** Encodes, simulates and sends calls to one contract. */
 export function useContractCall(ctx: CallContext) {
   const wallet = useWalletProvider()
@@ -61,6 +71,8 @@ export function useContractCall(ctx: CallContext) {
   const details = shallowRef<ReceiptDetails | null>(null)
   /** The tag that answered the last simulation. */
   const simulatedAt = ref<TagName>('latest')
+  /** What the last simulation ran with. */
+  const simulatedWith = ref<{ key: string; plasmaLimit: bigint } | null>(null)
   const isSimulating = ref(false)
   const isSending = ref(false)
   const error = ref<string | null>(null)
@@ -143,9 +155,25 @@ export function useContractCall(ctx: CallContext) {
     }
   })
 
+  const sender = computed(() => wallet.address.value ?? ANONYMOUS_SENDER)
+
+  /**
+   * The form no longer holds what the simulation on screen ran with. A new
+   * plasma limit counts only when it can change the outcome: it is below
+   * the gas used, or the simulation ran out of gas.
+   */
+  const isOutdated = computed(() => {
+    const ran = simulatedWith.value
+    if (simulation.value === null || ran === null) return false
+    const limit = plasma.value.value
+    if (!payload.value.bytes || limit === null) return true
+    if (outcomeKey(capture(payload.value.bytes, limit), sender.value) !== ran.key) return true
+    return simulation.value.status === 'OUT_OF_GAS' ? limit !== ran.plasmaLimit : limit < simulation.value.gasUsed
+  })
+
   const suggestedPlasma = computed(() => {
     const gas = simulation.value?.gasUsed
-    if (gas === undefined || gas <= 0n) return null
+    if (gas === undefined || gas <= 0n || isOutdated.value) return null
     const suggested = (gas * GAS_MARGIN_PERCENT + 99n) / 100n
     return suggested > settlement.MaxInputGas ? settlement.MaxInputGas : suggested
   })
@@ -164,6 +192,7 @@ export function useContractCall(ctx: CallContext) {
       return
     }
     const inputs = capture(payload.value.bytes, plasma.value.value)
+    const from = sender.value
     isSimulating.value = true
     try {
       const dep = await deposit(inputs)
@@ -174,7 +203,7 @@ export function useContractCall(ctx: CallContext) {
           inputs.domainId,
           {
             kind: 'CallL2',
-            sender: wallet.address.value ?? ANONYMOUS_SENDER,
+            sender: from,
             targetContract: inputs.contractId,
             payload: Buffer.from(inputs.payload).toString('hex'),
             deposit: dep ? { asset: dep.token.toString(), amount: dep.amount.toString() } : undefined,
@@ -184,6 +213,7 @@ export function useContractCall(ctx: CallContext) {
         )
       )
       simulation.value = value
+      simulatedWith.value = { key: outcomeKey(inputs, from), plasmaLimit: inputs.plasmaLimit }
       simulatedAt.value = tag as TagName
       details.value = describeSimulation(value, ctx.iface.value, Buffer.from(inputs.payload).toString('hex'))
     } catch (err) {
@@ -271,6 +301,7 @@ export function useContractCall(ctx: CallContext) {
     simulation,
     details,
     simulatedAt,
+    isOutdated,
     isSimulating,
     isSending,
     error,

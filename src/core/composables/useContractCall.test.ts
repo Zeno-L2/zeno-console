@@ -229,6 +229,87 @@ describe('useContractCall', () => {
       expect(c.plasmaLimit.value).toBe('5000')
     })
 
+    describe('a preview and the form', () => {
+      /** A previewed call of `add` with 5 and a deposit of 1 ZNN. */
+      const previewed = async (over: Parameters<typeof simulation>[0] = {}) => {
+        const rig = useSimulateGateway()
+        rig.answers.latest = simulation({ gasUsed: 4000n, ...over })
+        const domainId = ref(1)
+        const contractId = ref(CONTRACT_ID)
+        const c = useContractCall({ domainId, contractId, iface: ref(withReset), features: ref(features()), tag: ref<TagName>('latest') })
+        c.selectMethod('add')
+        c.argTexts.value = ['5']
+        c.depositEnabled.value = true
+        c.depositAmount.value = '1'
+        expect(c.isOutdated.value).toBe(false)
+        await c.simulate()
+        expect(c.simulation.value).not.toBeNull()
+        expect(c.isOutdated.value).toBe(false)
+        return { c, domainId, contractId }
+      }
+
+      it('match until a value changes, and again once it is back', async () => {
+        const { c } = await previewed()
+        const values: [() => void, () => void][] = [
+          [() => (c.argTexts.value = ['6']), () => (c.argTexts.value = ['5'])],
+          [() => (c.argTexts.value = ['']), () => (c.argTexts.value = ['5'])],
+          [() => (c.depositAmount.value = '2'), () => (c.depositAmount.value = '1')],
+          [() => (c.depositToken.value = QSR_STANDARD), () => (c.depositToken.value = ZNN_STANDARD)],
+          [() => (c.depositEnabled.value = false), () => (c.depositEnabled.value = true)],
+          [() => (c.plasmaLimit.value = 'x'), () => (c.plasmaLimit.value = '10000000')],
+        ]
+        for (const [change, undo] of values) {
+          change()
+          expect(c.isOutdated.value, change.toString()).toBe(true)
+          expect(c.suggestedPlasma.value).toBeNull()
+          undo()
+          expect(c.isOutdated.value, undo.toString()).toBe(false)
+          expect(c.suggestedPlasma.value).toBe(5000n)
+        }
+      })
+
+      it('part when the contract, the domain or the account changes', async () => {
+        const { c, domainId, contractId } = await previewed()
+        contractId.value = '22'.repeat(32)
+        expect(c.isOutdated.value).toBe(true)
+        contractId.value = CONTRACT_ID
+        domainId.value = 2
+        expect(c.isOutdated.value).toBe(true)
+        domainId.value = 1
+        expect(c.isOutdated.value).toBe(false)
+        await connectWallet()
+        expect(c.isOutdated.value).toBe(true)
+      })
+
+      it('match for a plasma limit the gas used still fits in', async () => {
+        const { c } = await previewed()
+        c.applySuggestedPlasma()
+        expect(c.isOutdated.value).toBe(false)
+        c.plasmaLimit.value = '4000'
+        expect(c.isOutdated.value).toBe(false)
+        c.plasmaLimit.value = '3999'
+        expect(c.isOutdated.value).toBe(true)
+      })
+
+      it('part for any other plasma limit once the call ran out of gas', async () => {
+        const { c } = await previewed({ status: 'OUT_OF_GAS', gasUsed: 10_000_000n })
+        c.applySuggestedPlasma()
+        expect(c.plasmaLimit.value).toBe('12500000')
+        expect(c.isOutdated.value).toBe(true)
+      })
+
+      it('part when the form changed while the preview ran', async () => {
+        const { c } = await previewed()
+        c.argTexts.value = ['7']
+        const running = c.simulate()
+        c.argTexts.value = ['8']
+        await running
+        expect(c.isOutdated.value).toBe(true)
+        c.argTexts.value = ['7']
+        expect(c.isOutdated.value).toBe(false)
+      })
+    })
+
     it('reports a gateway failure and clears the last result', async () => {
       const rig = useSimulateGateway()
       const c = make()

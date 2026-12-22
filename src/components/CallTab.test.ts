@@ -90,6 +90,33 @@ describe('CallTab', () => {
     expect(buttons(w)).toContain('Send')
   })
 
+  it('says that a preview is for the values before a change, in place of what it said about them', async () => {
+    const rig = useSimulateGateway()
+    rig.answers.latest = simulation({ status: 'REVERT', abortCode: 1, returnData: '000000000000002a' })
+    await connectWallet()
+    const w = await render()
+    await w.find('#arg-amount').setValue('5')
+    await w.findAll('button').find((b) => b.text() === 'Preview')?.trigger('click')
+    await vi.waitFor(() => expect(w.find('[data-slot="simulation"]').exists()).toBe(true))
+    expect(w.find('[data-slot="outdated"]').exists()).toBe(false)
+    await w.find('#arg-amount').setValue('6')
+    expect(w.find('[data-slot="outdated"]').text()).toContain('Preview again')
+    expect(w.text()).not.toContain('The call would fail')
+    await w.find('#arg-amount').setValue('5')
+    expect(w.find('[data-slot="outdated"]').exists()).toBe(false)
+    expect(w.text()).toContain('The call would fail')
+  })
+
+  it('says that a result is for the values before a change', async () => {
+    const byId = { ...iface.methods[1], inputs: [{ name: 'id', type: 'u8' }] }
+    const w = await render({ iface: { ...iface, methods: [byId] } })
+    await w.find('#arg-id').setValue('1')
+    await w.findAll('button').find((b) => b.text() === 'Read')?.trigger('click')
+    await vi.waitFor(() => expect(w.find('[data-slot="simulation"]').exists()).toBe(true))
+    await w.find('#arg-id').setValue('2')
+    expect(w.find('[data-slot="outdated"]').text()).toContain('Read again.')
+  })
+
   it('shows Read and no Send for a read-only method', async () => {
     await connectWallet()
     const w = await render({ iface: { ...iface, methods: [iface.methods[1]] } })

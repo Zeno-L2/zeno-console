@@ -179,7 +179,20 @@ const receipt = computed(() => tracker.state.value?.receipt)
         </div>
       </CardHeader>
       <CardContent class="space-y-4">
-        <Alert v-if="sim.tone === 'destructive' && !call.isReadMethod.value">
+        <Alert v-if="call.isOutdated.value" data-slot="outdated">
+          <TriangleAlertIcon />
+          <div>
+            <AlertTitle>The form has changed</AlertTitle>
+            <AlertDescription>
+              {{
+                call.isReadMethod.value
+                  ? 'This result is for the values before the change. Read again.'
+                  : 'This preview is for the values before the change. Preview again to see what the call does now.'
+              }}
+            </AlertDescription>
+          </div>
+        </Alert>
+        <Alert v-else-if="sim.tone === 'destructive' && !call.isReadMethod.value">
           <TriangleAlertIcon />
           <div>
             <AlertTitle>The call would fail</AlertTitle>
