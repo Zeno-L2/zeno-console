@@ -16,6 +16,8 @@ const error = ref<string | null>(null)
 const lastHash = ref<string | null>(null)
 /** True when the last failed send is one the console knows Settlement refused. */
 const lastRefused = ref(false)
+/** The panel the last send came from, where its error belongs. */
+const lastSender = ref<'change' | 'pause' | null>(null)
 
 /** Domain records for the due-call check, replaced on each write. */
 const records = shallowRef<Map<number, SettlementDomainInfo | null>>(new Map())
@@ -107,7 +109,12 @@ export function useAdmin() {
     }
   }
 
-  async function run(send: (rules: NetworkRules) => Promise<string>, precheck?: () => Promise<string | null>) {
+  async function run(
+    sender: 'change' | 'pause',
+    send: (rules: NetworkRules) => Promise<string>,
+    precheck?: () => Promise<string | null>
+  ) {
+    lastSender.value = sender
     error.value = null
     lastHash.value = null
     lastRefused.value = false
@@ -174,11 +181,12 @@ export function useAdmin() {
 
   const send = (action: AdminAction, texts: Record<string, string>) =>
     run(
+      'change',
       (rules) => adminService().send(action, texts, rules),
       () => recheck(action, texts)
     )
-  const pause = (request: PauseRequest) => run((rules) => adminService().pause(request, rules))
+  const pause = (request: PauseRequest) => run('pause', (rules) => adminService().pause(request, rules))
   const saved = (key: string): Promise<SavedProposal | null> => adminService().saved(key)
 
-  return { administrator, records, loadDomain, isAdmin, isSending, error, lastHash, lastRefused, challenges: settlement.challenges, frontierHeight: settlement.frontierHeight, evaluate, send, pause, saved, loadOverview: settlement.loadOverview }
+  return { administrator, records, loadDomain, isAdmin, isSending, error, lastHash, lastRefused, lastSender, challenges: settlement.challenges, frontierHeight: settlement.frontierHeight, evaluate, send, pause, saved, loadOverview: settlement.loadOverview }
 }

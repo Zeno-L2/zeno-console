@@ -183,6 +183,21 @@ describe('Admin page', () => {
     await flushPromises()
     expect(pause()?.attributes('disabled')).toBeUndefined()
   })
+
+  it('shows an error only in the panel whose send failed', async () => {
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
+    fakeAdmin(async () => {
+      throw new AdminSendError('Settlement refused this send, so nothing changed.', HASH, true)
+    })
+    const w = await render()
+    const errorIn = (slot: string) => w.find(`[data-slot="${slot}"]`).text().includes('Settlement refused this send')
+    await w.findAll('[data-slot="pause-panel"] button').find((b) => b.text() === 'Pause')?.trigger('click')
+    await flushPromises()
+    expect([errorIn('pause-panel'), errorIn('admin-action')]).toEqual([true, false])
+    await fillAndSend(w)
+    expect([errorIn('pause-panel'), errorIn('admin-action')]).toEqual([false, true])
+  })
 })
 
 describe('navigation', () => {

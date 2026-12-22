@@ -176,7 +176,7 @@ const label = computed(() => {
         </Alert>
       </div>
 
-      <p v-if="admin.error.value" role="alert" class="text-sm text-destructive">{{ admin.error.value }}</p>
+      <p v-if="admin.error.value && admin.lastSender.value === 'change'" role="alert" class="text-sm text-destructive">{{ admin.error.value }}</p>
     </CardContent>
     <CardFooter class="justify-between">
       <Button variant="outline" :disabled="!evaluation.key" @click="loadSaved">Load saved values</Button>

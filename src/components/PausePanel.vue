@@ -133,7 +133,7 @@ async function apply(active: boolean) {
       </Alert>
 
       <p v-if="note" class="text-sm text-muted-foreground" data-slot="pause-note">{{ note }}</p>
-      <p v-if="admin.error.value" role="alert" class="text-sm text-destructive">{{ admin.error.value }}</p>
+      <p v-if="admin.error.value && admin.lastSender.value === 'pause'" role="alert" class="text-sm text-destructive">{{ admin.error.value }}</p>
       <p v-if="pausing" data-slot="pause-waiting" class="text-sm text-muted-foreground">Waiting for the wallet, then for Settlement to show the change.</p>
 
       <div class="flex flex-wrap gap-3">
