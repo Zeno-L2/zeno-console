@@ -535,6 +535,30 @@ describe('Deploy page domain', () => {
     })
   })
 
+  it('says at the review how much of an unfinished deploy is left', async () => {
+    const w = await render('/deploy?domain=2')
+    await toReview(w)
+    expect(w.find('[data-slot="continues"]').exists()).toBe(false)
+    const all = useDeploy().plan.value!.sendCount
+    expect(button(w, 'Send')!.text()).toBe(`Send ${all} transactions`)
+
+    const { domainId, deployer, plan } = useDeploy().reviewed.value!
+    const id = `${domainId}:${deployer}:${plan.payloadHash.toString()}`
+    const steps = (published: number) => Array.from({ length: all }, (_, i) => ({ status: i < published ? 'published' : 'waiting' }))
+    const show = async (published: number, over: Record<string, unknown> = {}, matches = true) => {
+      setDeployService({ journals: async () => [{ id, domainId, steps: steps(published), ...over }], matches: () => matches } as unknown as DeployService)
+      await useDeploy().loadPending()
+      await flushPromises()
+      return [w.find('[data-slot="continues"]').exists(), button(w, 'Send')!.text()]
+    }
+    expect(await show(all - 1)).toEqual([true, 'Send 1 transaction'])
+    expect(w.find('[data-slot="continues"]').text()).toContain(`${all - 1} of its ${all} sends are made already.`)
+    expect(await show(0)).toEqual([false, `Send ${all} transactions`])
+    expect(await show(1, { id: 'another' })).toEqual([false, `Send ${all} transactions`])
+    expect(await show(1, {}, false)).toEqual([false, `Send ${all} transactions`])
+    w.unmount()
+  })
+
   it('shows the domain of each unfinished deploy', async () => {
     setDeployService({
       journals: async () => [

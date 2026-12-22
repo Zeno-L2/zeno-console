@@ -160,6 +160,11 @@ const planRows = computed(() => {
   }
 })
 
+const sendLabel = computed(() => {
+  const left = (planRows.value?.sendCount ?? 0) - deploy.sentBefore.value
+  return left === 1 ? 'Send 1 transaction' : `Send ${left} transactions`
+})
+
 const expiryMinutes = Math.round((settlement.ChunkedInputExpiryWindow * 10) / 60)
 const phaseFailed = computed(() => deploy.phase.value === 'failed')
 </script>
@@ -366,6 +371,13 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
             </AlertDescription>
           </div>
         </Alert>
+        <Alert v-if="deploy.sentBefore.value > 0" data-slot="continues">
+          <AlertTitle>This continues an unfinished {{ isUpgrade ? 'upgrade' : 'deploy' }}</AlertTitle>
+          <AlertDescription>
+            {{ deploy.sentBefore.value }} of its {{ planRows.sendCount }} sends are made already. They are repeated only
+            if its L1 record has expired.
+          </AlertDescription>
+        </Alert>
         <div class="grid gap-6 sm:grid-cols-2">
           <DescriptionItem label="Domain">
             <span class="font-mono tabular-nums" data-slot="planned-domain">{{ deploy.plannedDomainId.value }}</span>
@@ -422,7 +434,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
       <CardFooter class="justify-between">
         <Button variant="outline" @click="deploy.step.value = isUpgrade ? 1 : 2">Back</Button>
         <Button :disabled="!planRows || deploy.blocked.value" @click="deploy.send()">
-          Send {{ planRows?.sendCount }} transactions
+          {{ sendLabel }}
         </Button>
       </CardFooter>
     </Card>

@@ -126,6 +126,15 @@ export function useDeploy() {
   /** A journal is finished when its last step is published. */
   const isFinished = (j: DeployJournal) => j.steps[j.steps.length - 1].status === 'published'
 
+  /** How many sends of the reviewed plan are made already, by an unfinished journal it continues. */
+  const sentBefore = computed(() => {
+    const r = reviewed.value
+    if (!r) return 0
+    const id = journalId(r.domainId, r.deployer, r.plan.payloadHash.toString())
+    const j = [journal.value, ...pending.value].find((found) => found?.id === id && !isFinished(found))
+    return j && deployService().matches(j, r) ? j.steps.filter((s) => s.status === 'published').length : 0
+  })
+
   /** Lists the journals that did not finish, so the page can offer to resume them. */
   async function loadPending() {
     const all = await deployService().journals()
@@ -414,6 +423,7 @@ export function useDeploy() {
     owner,
     reviewed,
     plan,
+    sentBefore,
     plannedDomainId,
     records,
     availablePlasma,
