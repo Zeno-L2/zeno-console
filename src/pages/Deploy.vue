@@ -38,6 +38,7 @@ import { ContractRegistryService, describeReceipt, fieldsChecked, formatZnn, use
 import { TriangleAlertIcon } from '@lucide/vue'
 import DomainSelect from '@/components/DomainSelect.vue'
 import DryRunPanel from '@/components/DryRunPanel.vue'
+import { InterfaceResolver } from '@/core/interface-resolver'
 import { MAX_MODULE_BYTES, useDeploy } from '@/core/composables/useDeploy'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -100,6 +101,20 @@ const domainId = computed(() => {
   return typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : defaultDomainId.value
 })
 const isUpgrade = computed(() => deploy.mode.value === 'upgrade')
+
+// The interface file loaded with a module is kept for the code it gave the contract. After an
+// upgrade it also takes the place of the one saved for the old module.
+watch(deployedId, async (id) => {
+  const journal = deploy.journal.value
+  const iface = deploy.iface.value
+  const code = outcome.value?.deployer?.codeHash
+  if (!id || !journal || !iface || iface.code_hash.toLowerCase() !== journal.codeHash.toLowerCase()) return
+  if (tracker.state.value?.sendHash !== lastStepHash.value) return
+  if (code) await InterfaceResolver.getInstance().keep(code, iface)
+  if (journal.kind === 'upgrade') {
+    await ContractRegistryService.getInstance().setInterface(journal.domainId, id, iface, journal.codeHash)
+  }
+})
 
 function selectDomain(id: number) {
   router.replace({ path: route.path, query: { ...route.query, domain: String(id) } })
@@ -283,7 +298,6 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
           </DescriptionItem>
         </div>
         <FileDropzone
-          v-if="!isUpgrade"
           :model-value="deploy.interfaceFile.value"
           accept=".json"
           :max-size="1024 * 1024"
