@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
 import { TooltipProvider } from 'nom-ui-vue'
 import { Hash, SettlementTimeChallenge, settlement } from 'znn-typescript-sdk'
@@ -12,6 +12,9 @@ import { setAdminService, useAdmin } from '@/core/composables/useAdmin'
 import { AdminSendError } from '@/core/admin-service'
 import type { AdminService } from '@/core/admin-service'
 import AdminActionForm from './AdminActionForm.vue'
+
+// A form left mounted would keep filling the shared record cache.
+enableAutoUnmount(afterEach)
 
 const action = actionFor('SetPeripheryConfig')
 const texts = { znnPerByteOfPayload: '100', znnPerByteOfState: '200', fallbackDelay: '10' }
@@ -256,7 +259,7 @@ describe('AdminActionForm', () => {
     expect(admin.error.value).toBe('Only the network administrator can send this.')
   })
 
-  describe('a due RegisterDomain', () => {
+  describe('RegisterDomain', () => {
     const register = actionFor('RegisterDomain')
     const rtexts = (over: Record<string, string> = {}) =>
       Object.assign(
@@ -265,9 +268,17 @@ describe('AdminActionForm', () => {
         over
       )
     const paramsOf = (t: Record<string, string>) => register.parse(t, NETWORK_RULES[69]) as unknown as Record<string, number | bigint>
-    const recordOf = (t: Record<string, string>, over: Record<string, number> = {}) => {
+    /** A runtime config the domain stores, other than the form's default. */
+    const STORED_CONFIG = Buffer.from(
+      settlement.encodeRuntimeConfig({
+        ...settlement.decodeRuntimeConfig(Uint8Array.from(Buffer.from(rtexts().runtimeConfig, 'hex'))),
+        maxReturnData: 2048,
+      })
+    )
+    const recordOf = (t: Record<string, string>, over: Record<string, number | Buffer> = {}) => {
       const p = paramsOf(t)
       return {
+        runtimeConfig: STORED_CONFIG,
         proposerPolicy: p.proposerPolicy as number,
         finalityModel: p.finalityModel as number,
         status: p.status as number,
@@ -570,6 +581,128 @@ describe('AdminActionForm', () => {
       await admin.send(register, t)
       expect(sends).toEqual([])
       expect(admin.error.value).toContain('could not read Settlement')
+    })
+
+    const DEFAULT_CONFIG = Buffer.from(rtexts().runtimeConfig, 'hex')
+    const PROPOSES = 'The send succeeds with no visible change'
+    const atOnce = (w: Awaited<ReturnType<typeof render>>) => w.find('[data-slot="admin-at-once"]')
+
+    it('says that the first send registers a new domain at once, and sends it', async () => {
+      const t = rtexts()
+      const box = { record: null as ReturnType<typeof recordOf> | null }
+      nodeWith(box)
+      const sends = liveService(async () => {
+        box.record = recordOf(t, { runtimeConfig: DEFAULT_CONFIG })
+        return 'cd'.repeat(32)
+      })
+      s.challenges.value = []
+      const w = await render(register)
+      await fill(w, t)
+      expect(atOnce(w).text()).toContain('This send registers the domain at once')
+      expect(atOnce(w).text()).toContain('There is no delay and no second send.')
+      expect(w.text()).not.toContain(PROPOSES)
+      const button = w.findAll('button').find((b) => b.text() === 'Register the domain')!
+      await button.trigger('click')
+      await flushPromises()
+      expect(sends).toEqual([t])
+
+      // The same values again would change nothing.
+      await vi.waitFor(() => expect(w.find('[data-slot="admin-blocked"]').text()).toContain('Domain 30 already has this runtime config and status'))
+      expect(atOnce(w).exists()).toBe(false)
+      expect(submit(w).text()).toBe('Propose')
+      expect(submit(w).attributes('disabled')).toBeDefined()
+    })
+
+    it.each([
+      ['pauses', 'nothing', '1', 0],
+      ['activates', 'nothing', '0', 1],
+      ['pauses', 'another runtime config', '1', 0],
+    ])('says that a send %s the domain at once while %s is pending', async (verb, pending, status, stored) => {
+      const t = rtexts({ status })
+      nodeWith({ record: recordOf(t, { status: stored, runtimeConfig: DEFAULT_CONFIG }) })
+      liveService(async () => 'cd'.repeat(32))
+      s.challenges.value =
+        pending === 'nothing' ? [] : [new SettlementTimeChallenge('RegisterDomain/30', Hash.parse('ef'.repeat(32)), 1700, 1900, 2900, false)]
+      const w = await render(register)
+      await fill(w, t)
+      expect(atOnce(w).text()).toContain(`This send ${verb} the domain at once`)
+      expect(atOnce(w).text()).not.toContain('The runtime config does.')
+      expect(w.text()).not.toContain(PROPOSES)
+      expect(w.text()).not.toContain('restarts the challenge')
+      const button = w.findAll('button').find((b) => b.text() === 'Change the status')!
+      expect(button.attributes('disabled')).toBeUndefined()
+    })
+
+    it('says that only the runtime config waits when a send changes the status too', async () => {
+      const t = rtexts({ status: '1' })
+      nodeWith({ record: recordOf(t, { status: 0 }) })
+      liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = []
+      const w = await render(register)
+      await fill(w, t)
+      expect(atOnce(w).text()).toContain('This send pauses the domain at once')
+      expect(atOnce(w).text()).toContain('The runtime config does.')
+      expect(w.text()).not.toContain(PROPOSES)
+      expect(submit(w).text()).toBe('Propose')
+    })
+
+    it('proposes a changed runtime config of a registered domain as before', async () => {
+      const t = rtexts()
+      nodeWith({ record: recordOf(t) })
+      liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = []
+      const w = await render(register)
+      await fill(w, t)
+      expect(w.text()).toContain(PROPOSES)
+      expect(atOnce(w).exists()).toBe(false)
+      expect(submit(w).text()).toBe('Propose')
+      expect(submit(w).attributes('disabled')).toBeUndefined()
+    })
+
+    it('claims no change at once for a proposal that is not due, since Settlement refuses the send', async () => {
+      const t = rtexts({ status: '1' })
+      nodeWith({ record: recordOf(t, { status: 0 }) })
+      liveService(async () => 'cd'.repeat(32))
+      const { key, hash } = hashOf(register, paramsOf(t))
+      s.challenges.value = [new SettlementTimeChallenge(key, Hash.parse(hash), 1700, 1900, 2900, false)]
+      s.frontierHeight.value = 1800
+      const w = await render(register)
+      await fill(w, t)
+      expect(w.find('[data-slot="admin-state"]').text()).toContain('Pending, 100 momentums to go')
+      expect(atOnce(w).exists()).toBe(false)
+      expect(submit(w).attributes('disabled')).toBeDefined()
+    })
+
+    it('sends nothing while the domain record is not read', async () => {
+      const t = rtexts()
+      const box = { record: null as ReturnType<typeof recordOf> | null, failRead: true }
+      nodeWith(box)
+      const sends = liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = []
+      const w = await render(register)
+      await fill(w, t)
+      expect(w.find('[data-slot="admin-blocked"]').text()).toContain("The console has not read domain 30's record")
+      expect(submit(w).attributes('disabled')).toBeDefined()
+      const admin = useAdmin()
+      await admin.send(register, t)
+      expect(sends).toEqual([])
+      expect(admin.error.value).toContain("has not read domain 30's record")
+    })
+
+    it('sends nothing when the domain was registered after the form said the send registers it', async () => {
+      const t = rtexts()
+      const box = { record: null as ReturnType<typeof recordOf> | null }
+      nodeWith(box)
+      const sends = liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = []
+      const w = await render(register)
+      await fill(w, t)
+      expect(atOnce(w).exists()).toBe(true)
+      box.record = recordOf(t)
+      const admin = useAdmin()
+      await admin.send(register, t)
+      expect(sends).toEqual([])
+      expect(admin.error.value).toContain("Domain 30's record changed while the console checked it")
     })
 
     it('reads no domain record for a due method that is not RegisterDomain', async () => {

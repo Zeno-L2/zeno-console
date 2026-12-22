@@ -3,8 +3,8 @@ import { SettlementService } from '../settlement-service'
 import type { SettlementDomainInfo } from 'znn-typescript-sdk'
 import { useNetwork } from './useNetwork'
 import { useSettlement } from './useSettlement'
-import { evaluateProposal, executeProblem } from '../admin-actions'
-import type { AdminAction, ProposalState } from '../admin-actions'
+import { effectOf, evaluateProposal, executeProblem } from '../admin-actions'
+import type { AdminAction, ProposalState, SendEffect } from '../admin-actions'
 import type { NetworkRules } from '../../config'
 import { isAdminAddress } from '../admin-gate'
 import { AdminSendError, AdminService, createAdminService } from '../admin-service'
@@ -39,7 +39,9 @@ export interface Evaluation {
   key: string | null
   hash: string | null
   state: ProposalState | null
-  /** Set only for a ready proposal: why it would fail or do more. */
+  /** What a send of the values does; null until the domain's record is read. */
+  effect: SendEffect | null
+  /** Why a send would fail or do more than the form says, or null. */
   blocked: string | null
 }
 
@@ -81,23 +83,25 @@ export function useAdmin() {
       const { params, hashed } = adminService().parse(action, texts, network.rules.value)
       const state = evaluateProposal(hashed, settlement.challenges.value, settlement.frontierHeight.value)
       const domainId = (params as { domainId?: number }).domainId
-      const blocked =
-        state.kind === 'ready'
-          ? executeProblem(
-              action.method,
-              params,
-              domainId === undefined ? null : (records.value.get(domainId) ?? null),
-              settlement.challenges.value,
-              settlement.frontierHeight.value
-            )
-          : null
-      return { problem: null, key: hashed.key, hash: hashed.hash, state, blocked }
+      const record = domainId === undefined ? undefined : records.value.get(domainId)
+      const unread = action.method === 'RegisterDomain' && record === undefined
+      const effect = unread ? null : effectOf(action.method, params, record ?? null)
+      let blocked: string | null = null
+      if (state.kind === 'ready') {
+        blocked = executeProblem(action.method, params, record ?? null, settlement.challenges.value, settlement.frontierHeight.value)
+      } else if (effect === null) {
+        blocked = `The console has not read domain ${domainId}'s record, so it cannot tell what this send does.`
+      } else if (!effect.registers && effect.status === null && !effect.challenge) {
+        blocked = `Domain ${domainId} already has this runtime config and status, so Settlement refuses the send.`
+      }
+      return { problem: null, key: hashed.key, hash: hashed.hash, state, effect, blocked }
     } catch (err) {
       return {
         problem: err instanceof Error ? err.message : 'The values are not valid.',
         key: null,
         hash: null,
         state: null,
+        effect: null,
         blocked: null,
       }
     }
@@ -150,7 +154,7 @@ export function useAdmin() {
     } catch {
       return null
     }
-    const before = evaluate(action, texts).state
+    const { state: before, effect: shown } = evaluate(action, texts)
     const reads: Promise<unknown>[] = [settlement.loadOverview()]
     if (action.method === 'RegisterDomain' && domainId !== undefined) reads.push(loadDomain(domainId))
     await Promise.all(reads)
@@ -161,6 +165,9 @@ export function useAdmin() {
     if (before?.kind === 'ready' && (after.state?.kind === 'different' || after.state?.kind === 'none')) {
       const now = after.state.kind === 'none' ? 'no change is pending under this key' : 'another proposal now holds this key'
       return `The proposal you were about to execute changed while the console checked it: ${now}. The console sends nothing. Review the values and try again.`
+    }
+    if (shown && after.effect && JSON.stringify(shown) !== JSON.stringify(after.effect)) {
+      return `Domain ${domainId}'s record changed while the console checked it, so this send no longer does what the form said. The console sends nothing. Review the form and try again.`
     }
     return after.blocked
   }

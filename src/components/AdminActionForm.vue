@@ -17,6 +17,7 @@ import {
   FieldLabel,
   Input,
 } from 'nom-ui-vue'
+import { settlement } from 'znn-typescript-sdk'
 import { TriangleAlertIcon } from '@lucide/vue'
 import { canExecute, delayText } from '@/core/admin-actions'
 import { useAdmin } from '@/core/composables/useAdmin'
@@ -36,18 +37,20 @@ watch(() => props.action, reset, { immediate: true })
 
 const evaluation = computed(() => admin.evaluate(props.action, { ...texts }))
 const state = computed(() => evaluation.value.state)
+const effect = computed(() => evaluation.value.effect)
 const blocked = computed(() => evaluation.value.blocked)
 const executable = computed(() => state.value !== null && canExecute(state.value) && blocked.value === null)
-const waiting = computed(() => state.value?.kind === 'pending')
+/** True while a send would fail: the proposal is not due, or Settlement refuses the values. */
+const waiting = computed(() => state.value?.kind === 'pending' || blocked.value !== null)
 const different = computed(() => state.value?.kind === 'different')
 
-// A due RegisterDomain is checked against the domain's stored record.
-// The watch reads it when the cache has none, and again after a send
-// empties the cache.
+// What a RegisterDomain send does depends on the domain's stored
+// record. The watch reads it when the cache has none, and again after
+// a send empties the cache.
 watch(
   () => [evaluation.value, admin.records.value] as const,
   () => {
-    if (props.action.method !== 'RegisterDomain' || state.value?.kind !== 'ready') return
+    if (props.action.method !== 'RegisterDomain' || state.value === null) return
     const domainId = Number(texts.domainId)
     if (!admin.records.value.has(domainId)) void admin.loadDomain(domainId)
   },
@@ -75,7 +78,12 @@ async function submit() {
   if (admin.lastHash.value && !admin.error.value) emit('sent', admin.lastHash.value)
 }
 
-const label = computed(() => (state.value?.kind === 'ready' ? 'Execute' : different.value ? 'Replace the pending proposal' : 'Propose'))
+const label = computed(() => {
+  if (state.value?.kind === 'ready') return 'Execute'
+  if (effect.value?.registers) return 'Register the domain'
+  if (effect.value && effect.value.status !== null && !effect.value.challenge) return 'Change the status'
+  return different.value ? 'Replace the pending proposal' : 'Propose'
+})
 </script>
 
 <template>
@@ -115,21 +123,47 @@ const label = computed(() => (state.value?.kind === 'ready' ? 'Execute' : differ
         <Badge v-else-if="state.kind === 'lapsed'" variant="warning">Lapsed at height {{ state.expiresAtHeight }}</Badge>
         <Badge v-else variant="warning">A different proposal is pending</Badge>
 
-        <Alert v-if="state.kind === 'none'">
+        <Alert v-if="effect?.registers" variant="destructive" data-slot="admin-at-once">
+          <TriangleAlertIcon />
+          <div>
+            <AlertTitle>This send registers the domain at once</AlertTitle>
+            <AlertDescription>
+              There is no delay and no second send. The domain's runtime kind, genesis state root and
+              proposer policy can never change afterwards.
+            </AlertDescription>
+          </div>
+        </Alert>
+        <Alert
+          v-else-if="effect && effect.status !== null && state.kind !== 'pending' && state.kind !== 'ready'"
+          variant="destructive"
+          data-slot="admin-at-once"
+        >
+          <TriangleAlertIcon />
+          <div>
+            <AlertTitle>
+              This send {{ effect.status === settlement.DomainStatus.PAUSED ? 'pauses' : 'activates' }} the domain at once
+            </AlertTitle>
+            <AlertDescription>
+              The status does not wait for the delay.<template v-if="effect.challenge"> The runtime config does.</template>
+            </AlertDescription>
+          </div>
+        </Alert>
+        <Alert v-if="state.kind === 'none' && effect?.challenge && effect.status === null">
           <AlertTitle>The send succeeds with no visible change</AlertTitle>
           <AlertDescription>
             A first send only records the proposal's hash. The change applies when you send the same
             values again after the delay.
           </AlertDescription>
         </Alert>
-        <Alert v-if="state.kind === 'ready' && blocked !== null" variant="destructive" data-slot="admin-blocked">
+        <p v-if="effect === null" class="text-sm text-muted-foreground" data-slot="admin-blocked">{{ blocked }}</p>
+        <Alert v-else-if="blocked !== null" variant="destructive" data-slot="admin-blocked">
           <TriangleAlertIcon />
           <AlertDescription>{{ blocked }}</AlertDescription>
         </Alert>
-        <Alert v-if="state.kind === 'lapsed'">
+        <Alert v-if="state.kind === 'lapsed' && effect?.challenge">
           <AlertDescription>Sending these values starts a new challenge.</AlertDescription>
         </Alert>
-        <Alert v-if="state.kind === 'different'" variant="destructive">
+        <Alert v-if="state.kind === 'different' && effect?.challenge" variant="destructive">
           <TriangleAlertIcon />
           <div>
             <AlertTitle>These values differ from the pending proposal</AlertTitle>

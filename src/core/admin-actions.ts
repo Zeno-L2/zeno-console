@@ -447,6 +447,37 @@ export function evaluateProposal(
 /** Execute is allowed only for the exact pending proposal once it is due. */
 export const canExecute = (state: ProposalState) => state.kind === 'ready'
 
+/** What one send of a change does. */
+export interface SendEffect {
+  /** It registers the domain at once, because the domain is new. */
+  registers: boolean
+  /** The status it gives a registered domain at once, or null when that stays. */
+  status: number | null
+  /** It proposes or executes a change that waits for the delay. */
+  challenge: boolean
+}
+
+/**
+ * What one send of `params` does. Only RegisterDomain acts outside the
+ * time challenge: it registers a new domain, and it applies the status
+ * of a registered one, on the first send. `record` is what Settlement
+ * stores for the domain, or null when it is not registered.
+ */
+export function effectOf(
+  method: TimedMethod,
+  params: unknown,
+  record: Pick<SettlementDomainInfo, 'runtimeConfig' | 'status'> | null
+): SendEffect {
+  if (method !== 'RegisterDomain') return { registers: false, status: null, challenge: true }
+  if (record === null) return { registers: true, status: null, challenge: false }
+  const p = params as { runtimeConfig: Uint8Array; status: number }
+  return {
+    registers: false,
+    status: p.status === record.status ? null : p.status,
+    challenge: !Buffer.from(p.runtimeConfig).equals(record.runtimeConfig),
+  }
+}
+
 /**
  * Why Settlement would refuse, or do more than, a due RegisterDomain
  * call, read from the domain's record and the pending challenges; null
