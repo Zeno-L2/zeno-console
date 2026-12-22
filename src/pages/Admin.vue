@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
   Address,
@@ -26,6 +26,7 @@ import PauseTable from '@/components/PauseTable.vue'
 import { TIMED_ACTIONS } from '@/core/admin-actions'
 import { useAdmin } from '@/core/composables/useAdmin'
 import type { TimedMethod } from '@/core/admin-actions'
+import type { SettlementTimeChallenge } from 'znn-typescript-sdk'
 
 const admin = useAdmin()
 const settlement = useSettlement()
@@ -37,10 +38,18 @@ onMounted(() => settlement.loadOverview())
 // A challenge counts down to the height at which its change can be applied.
 useMomentumTick(() => settlement.loadOverview())
 
-/** The action a pending challenge belongs to, from the method its key begins with. */
-function openChallenge(methodName: string) {
-  const method = methodName.split('/')[0] as TimedMethod
-  if (TIMED_ACTIONS.some((a) => a.method === method)) selected.value = method
+const changes = ref<HTMLElement | null>(null)
+const form = ref<InstanceType<typeof AdminActionForm> | null>(null)
+
+/** Shows a pending challenge in the form of its action, which its key begins with. */
+async function openChallenge(challenge: SettlementTimeChallenge) {
+  const method = challenge.methodName.split('/')[0] as TimedMethod
+  if (!TIMED_ACTIONS.some((a) => a.method === method)) return
+  selected.value = method
+  // The form empties itself when its action changes.
+  await nextTick()
+  void form.value?.open(challenge.methodName, challenge.paramsHash.toString())
+  changes.value?.scrollIntoView({ behavior: 'smooth' })
 }
 </script>
 
@@ -85,7 +94,7 @@ function openChallenge(methodName: string) {
         <CardContent>
           <TimeChallengeTable :challenges="settlement.challenges.value" :frontier-height="settlement.frontierHeight.value">
             <template #actions="{ challenge }">
-              <Button size="xs" variant="outline" @click="openChallenge(challenge.methodName)">Open</Button>
+              <Button size="xs" variant="outline" @click="openChallenge(challenge)">Open</Button>
             </template>
           </TimeChallengeTable>
         </CardContent>
@@ -110,7 +119,7 @@ function openChallenge(methodName: string) {
 
       <PausePanel />
 
-      <div class="space-y-3">
+      <div ref="changes" class="space-y-3 scroll-mt-6">
         <p class="text-ledger text-muted-foreground">Time-challenged changes</p>
         <Select :model-value="selected" @update:model-value="selected = $event as TimedMethod">
           <SelectTrigger><SelectValue /></SelectTrigger>
@@ -118,7 +127,7 @@ function openChallenge(methodName: string) {
             <SelectItem v-for="a in TIMED_ACTIONS" :key="a.method" :value="a.method">{{ a.title }}</SelectItem>
           </SelectContent>
         </Select>
-        <AdminActionForm :action="action" />
+        <AdminActionForm ref="form" :action="action" />
       </div>
 
       <p v-if="admin.lastHash.value" class="text-sm" data-slot="admin-sent">

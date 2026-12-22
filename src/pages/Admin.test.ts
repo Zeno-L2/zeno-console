@@ -51,13 +51,13 @@ describe('Admin page', () => {
   const HASH = 'cd'.repeat(32)
   const texts = { znnPerByteOfPayload: '100', znnPerByteOfState: '200', fallbackDelay: '10' }
 
-  /** An AdminService whose send and pause run `send`. */
-  function fakeAdmin(send: () => Promise<string>) {
+  /** An AdminService whose send and pause run `send`, and whose saved proposals come from `saved`. */
+  function fakeAdmin(send: () => Promise<string>, saved: (key: string) => Promise<unknown> = async () => null) {
     setAdminService({
       parse: (a: ReturnType<typeof actionFor>, t: Record<string, string>) => ({ params: a.parse(t as never, NETWORK_RULES[69]), hashed: { key: 'k', hash: 'h' } }),
       send,
       pause: send,
-      saved: async () => null,
+      saved,
     } as unknown as AdminService)
   }
 
@@ -118,6 +118,60 @@ describe('Admin page', () => {
       await flushPromises()
       expect(remaining()).toContain(want)
     }
+  })
+
+  describe('Open on a pending challenge', () => {
+    const ASSET = '00'.repeat(22) + '14e66318c6318c6318c6'
+    const LIMIT = { domainId: '3', assetId: ASSET, maxBatchWithdrawal: '500' }
+    const values = (w: Awaited<ReturnType<typeof render>>) =>
+      Object.fromEntries(w.findAll('[data-slot="admin-action"] input').map((i) => [i.attributes('id')!.slice(2), (i.element as HTMLInputElement).value]))
+    const scrolled = vi.fn()
+
+    /** The page over two pending challenges, with `saved` as what this browser sent. */
+    async function renderWith(saved: (key: string) => Promise<unknown>) {
+      const pending = (key: string) => new SettlementTimeChallenge(key, Hash.parse(HASH), 990, 1100, 2100, false)
+      vi.spyOn(SettlementService.getInstance(), 'getTimeChallenges').mockResolvedValue({
+        count: 2,
+        list: [pending(`SetAssetConfig/3/${ASSET}`), pending('SetDomainConfig/4')],
+      } as never)
+      await setNodeChain(69)
+      await connectWallet(DEVNET_ADMIN)
+      fakeAdmin(async () => HASH, saved)
+      const w = await render()
+      scrolled.mockReset()
+      w.find('[data-slot="admin-action"]').element.parentElement!.scrollIntoView = scrolled
+      const open = async (row: number) => {
+        await w.findAll('[data-slot="time-challenges"] button')[row].trigger('click')
+        await flushPromises()
+      }
+      return { w, open }
+    }
+
+    it('brings its form into view with the domain and asset it names', async () => {
+      const { w, open } = await renderWith(async () => ({ texts: LIMIT, hash: 'ef'.repeat(32) }))
+      await open(0)
+      expect(w.find('[data-slot="admin-action"]').text()).toContain('Set an asset limit')
+      expect(values(w)).toEqual({ domainId: '3', assetId: ASSET, maxBatchWithdrawal: '' })
+      expect(scrolled).toHaveBeenCalledTimes(1)
+    })
+
+    it('fills in every value when this browser sent the proposal', async () => {
+      const { w, open } = await renderWith(async (key) => (key.startsWith('SetAssetConfig') ? { texts: LIMIT, hash: HASH } : null))
+      await open(0)
+      expect(values(w)).toEqual(LIMIT)
+    })
+
+    it('keeps the values of an earlier Open out of the form of a later one', async () => {
+      const waiting: ((saved: unknown) => void)[] = []
+      const { w, open } = await renderWith((key) =>
+        key.startsWith('SetAssetConfig') ? new Promise((resolve) => waiting.push(resolve)) : Promise.resolve(null)
+      )
+      await open(0)
+      await open(1)
+      waiting.forEach((resolve) => resolve({ texts: LIMIT, hash: HASH }))
+      await flushPromises()
+      expect(values(w)).toEqual({ domainId: '4', withdrawalDelay: '', runtimeUpgradeDelay: '' })
+    })
   })
 
   it('shows a lifted pause as a cooldown from the network cooldown on the admin page', async () => {

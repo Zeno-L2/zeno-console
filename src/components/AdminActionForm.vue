@@ -71,6 +71,19 @@ function loadSaved() {
   if (saved.value) Object.assign(texts, saved.value.texts)
 }
 
+/**
+ * Fills in the domain and asset a challenge's key names, and the other
+ * values when this browser sent the proposal with `hash`.
+ */
+async function open(challengeKey: string, hash: string) {
+  const [, domainId, assetId] = challengeKey.split('/')
+  if (domainId !== undefined) texts.domainId = domainId
+  if (assetId !== undefined) texts.assetId = assetId
+  const sent = await admin.saved(challengeKey)
+  if (sent?.hash === hash && key.value === challengeKey) Object.assign(texts, sent.texts)
+}
+defineExpose({ open })
+
 /** True while this form's own send runs. `admin.isSending` is shared with the pause panel. */
 const submitting = ref(false)
 
