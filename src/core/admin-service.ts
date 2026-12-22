@@ -146,7 +146,7 @@ export class AdminService {
     const all = await this.proposals()
     all[hashed.key] = { method: action.method, texts, hash: hashed.hash, sendHash: hash, sentAt: this.deps.now() }
     await this.deps.storage.set(STORAGE_KEY_ADMIN_PROPOSALS, all)
-    await this.confirmReceived(hash)
+    await this.confirmReceived(hash, 'Check the administrator address, the delay and the values, then send again.')
     return hash
   }
 
@@ -169,9 +169,9 @@ export class AdminService {
 
   /**
    * Waits for Settlement's receive block of the send at `hash`. Throws
-   * AdminSendError when its status is a refusal or no receive block shows.
+   * AdminSendError when its status is a refusal, with `advice`, or no receive block shows.
    */
-  private async confirmReceived(hash: string): Promise<void> {
+  private async confirmReceived(hash: string, advice: string): Promise<void> {
     for (let attempt = 0; attempt < RECEIVE_READ_ATTEMPTS; attempt++) {
       await this.deps.sleep(BLOCK_TIME_SECONDS * 1000)
       let block: Awaited<ReturnType<TrackerLedger['getSend']>> = null
@@ -182,11 +182,7 @@ export class AdminService {
       }
       if (!block?.received) continue
       if (block.refused) {
-        throw new AdminSendError(
-          'Settlement refused this send, so nothing changed. Check the administrator address, the delay and the values, then send again.',
-          hash,
-          true,
-        )
+        throw new AdminSendError(`Settlement refused this send, so nothing changed. ${advice}`, hash, true)
       }
       return
     }
@@ -206,7 +202,10 @@ export class AdminService {
     if (!scopes.includes(request.scope)) throw new Error('Choose what to pause.')
     const template = this.deps.writer.pause(request.domainId, request.isGlobal, request.scope, request.active)
     const hash = await this.publish(template, rules.administrator)
-    await this.confirmReceived(hash)
+    await this.confirmReceived(
+      hash,
+      'It refuses a pause while one is in force and during the cooldown after it, and a resume while nothing is paused.'
+    )
     for (let attempt = 0; attempt < PAUSE_READ_ATTEMPTS; attempt++) {
       await this.deps.sleep(BLOCK_TIME_SECONDS * 1000)
       if (await this.pauseShown(request)) return hash
