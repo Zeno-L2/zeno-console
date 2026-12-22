@@ -73,6 +73,10 @@ const mark = (label: string, checked: boolean) => (checked ? label : `${label} (
           <span v-if="!checked"> (unchecked)</span>
         </p>
         <p v-else-if="details.refundsDeposit">Any deposit is refunded when a call fails.</p>
+        <p v-if="details.refund" data-slot="refund-path">
+          The refund is a withdrawal. It arrives after the batch is final and the withdrawal is relayed and released, as
+          the Withdrawals page shows.
+        </p>
       </AlertDescription>
     </Alert>
 

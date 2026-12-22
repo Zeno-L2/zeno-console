@@ -134,6 +134,15 @@ describe('ReceiptView unchecked marks', () => {
   })
 })
 
+describe('ReceiptView refund', () => {
+  it('says how a refund arrives, and nothing of it where there is none', () => {
+    expect(view(revert(), { state: 'verified' }).find('[data-slot="refund-path"]').text()).toContain('relayed and released')
+    const kept = { ...revert(), outbox: [] } as unknown as ReceiptResult
+    expect(view(kept, { state: 'verified' }).find('[data-slot="refund-path"]').exists()).toBe(false)
+    expect(view(call(), { state: 'verified' }).find('[data-slot="refund-path"]').exists()).toBe(false)
+  })
+})
+
 describe('ReceiptView error', () => {
   it('shows what the interface says about the error', () => {
     const w = view(revert(), { state: 'verified' })
