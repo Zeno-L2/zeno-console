@@ -601,5 +601,29 @@ describe('Withdrawals page', () => {
       await flushPromises()
       expect(domains.listed).toHaveLength(reads + 1)
     })
+
+    it('reads it once more with the next momentum when the read for a new batch failed', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const rows = [row('03', 'released')]
+      let down = false
+      fake(async () => {
+        if (down) throw new Error('timeout')
+        return [...rows]
+      })
+      const w = await render()
+      const head = useDomainHeads().heads.value[1]
+      down = true
+      rows.unshift(row('04', 'released'))
+      useDomainHeads().heads.value = { 1: { ...head, latest: { ...head.latest!, batchId: head.latest!.batchId + 1n } } }
+      await flushPromises()
+      expect(w.findAll('tbody tr')).toHaveLength(1)
+      down = false
+      await momentum()
+      expect(w.findAll('tbody tr')).toHaveLength(2)
+      const reads = domains.listed.length
+      await momentum()
+      expect(domains.listed).toHaveLength(reads)
+      logged.mockRestore()
+    })
   })
 })

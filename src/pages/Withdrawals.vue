@@ -65,7 +65,7 @@ watch(
 const moving = computed(() => w.withdrawals.value.some((x) => x.state !== 'released' && x.state !== 'refused'))
 const refresh = () => w.refresh(domainId.value, recipient.value)
 useMomentumTick(() => {
-  if (moving.value || w.loadError.value) refresh()
+  if (moving.value || w.loadError.value || w.isStale.value) refresh()
   // A release needs no list.
   if (!moving.value) w.refreshRelease(domainId.value)
 })

@@ -1,7 +1,8 @@
-import { ref, shallowRef } from 'vue'
+import { ref, shallowRef, watch } from 'vue'
 import { GatewayService } from '../gateway-service'
 import { SettlementService } from '../settlement-service'
 import type { Withdrawal } from '../withdrawal-read-service'
+import { useNetwork } from './useNetwork'
 import { useWalletProvider } from './useWalletProvider'
 import { createWithdrawalService } from '../withdrawal-service'
 import { RelayPausedError } from '../withdrawal-service'
@@ -25,18 +26,33 @@ const lastHash = ref<string | null>(null)
 const relaysSent = shallowRef<ReadonlyMap<string, string>>(new Map())
 /** The releases Settlement has not received yet: the send of each, by domain id. */
 const releasesSent = shallowRef<ReadonlyMap<number, string>>(new Map())
+/** The last try to read the list again failed, so the rows can lack what a new batch brought. */
+const isStale = ref(false)
 
 let service: WithdrawalService | null = null
 // Only the latest load() call may write the list and the pause flag.
 let loadRequest = 0
 // The domain the rows on screen belong to.
 let loadedDomainId: number | null = null
+// The load request of the refresh that runs, and the refresh asked for meanwhile.
+let refreshing: number | null = null
+let refreshNext: (() => Promise<void>) | null = null
+const takeNext = () => {
+  const next = refreshNext
+  refreshNext = null
+  return next
+}
+// The node the sends are on their way to.
+let sentTo = ''
 
 /** Replaces the live service. Tests use it. */
 export function setWithdrawalService(next: WithdrawalService | null) {
   service = next
   relaysSent.value = new Map()
   releasesSent.value = new Map()
+  refreshing = null
+  refreshNext = null
+  isStale.value = false
 }
 
 /** The keys of the sends in `sent` that Settlement has received. */
@@ -72,6 +88,18 @@ function withdrawalService(): WithdrawalService {
 export function useWithdrawals() {
   const wallet = useWalletProvider()
 
+  // Another network can have a domain with the same id, and never receives the send.
+  watch(
+    useNetwork().currentNode,
+    (node) => {
+      if (node === sentTo) return
+      sentTo = node
+      relaysSent.value = new Map()
+      releasesSent.value = new Map()
+    },
+    { immediate: true }
+  )
+
   async function load(domainId: number, recipient: string | null) {
     const request = ++loadRequest
     error.value = null
@@ -94,6 +122,7 @@ export function useWithdrawals() {
       more.value = list.more
       relayPaused.value = paused
       hasQueued.value = queued
+      isStale.value = false
     } catch (err) {
       if (request !== loadRequest) return
       withdrawals.value = []
@@ -108,11 +137,18 @@ export function useWithdrawals() {
 
   /**
    * Reads the rows on screen again, or a list that could not be read. It leaves the last send's hash
-   * and error, and a read that fails keeps the rows: the caller refreshes again.
+   * and error, and a read that fails keeps the rows: the caller refreshes again. A read can take longer
+   * than a momentum, so the next one waits for it instead of taking its place.
    */
   async function refresh(domainId: number, recipient: string | null) {
     if (isLoading.value || loadedDomainId !== domainId) return
+    if (refreshing === loadRequest) {
+      refreshNext = () => refresh(domainId, recipient)
+      return
+    }
     const request = ++loadRequest
+    refreshing = request
+    takeNext()
     try {
       const svc = withdrawalService()
       // Read before the rest, which then shows what a received send did.
@@ -129,13 +165,20 @@ export function useWithdrawals() {
       relayPaused.value = paused
       hasQueued.value = queued
       loadError.value = null
+      isStale.value = false
       relaysSent.value = without(relaysSent.value, relays)
       releasesSent.value = without(releasesSent.value, releases)
     } catch (err) {
-      // With no list on screen, the reason is, and it may be another one by now.
-      if (request === loadRequest && loadError.value !== null) loadError.value = reasonOf(err)
+      if (request === loadRequest) {
+        isStale.value = true
+        // With no list on screen, the reason is, and it may be another one by now.
+        if (loadError.value !== null) loadError.value = reasonOf(err)
+      }
       console.error('Failed to refresh the withdrawals:', err)
+    } finally {
+      if (refreshing === request) refreshing = null
     }
+    if (request === loadRequest) await takeNext()?.()
   }
 
   /** Reads only what a release depends on, for a page none of whose rows can change with a momentum. */
@@ -210,6 +253,7 @@ export function useWithdrawals() {
     lastHash,
     relaysSent,
     releasesSent,
+    isStale,
     load,
     refresh,
     refreshRelease,
