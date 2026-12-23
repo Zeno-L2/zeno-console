@@ -3,13 +3,12 @@ import { QSR_ZTS, ZNN_ZTS } from 'znn-typescript-sdk'
 import { Address, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui-vue'
 import { RouterLink } from 'vue-router'
 import { describeAsset } from '@/core'
-import type { CustodyRow } from '@/core'
+import type { CustodyCoverage, CustodyRow } from '@/core'
 import AssetAmount from './AssetAmount.vue'
 
 defineProps<{
   rows: CustodyRow[]
-  /** Settlement has held more tokens than the rows cover. */
-  more?: boolean
+  coverage: CustodyCoverage
 }>()
 
 const SYMBOLS: Record<string, string> = { [ZNN_ZTS.toString()]: 'ZNN', [QSR_ZTS.toString()]: 'QSR' }
@@ -19,7 +18,9 @@ const NO_LIMIT = 2n ** 256n - 1n
 </script>
 
 <template>
-  <EmptyState v-if="rows.length === 0" data-slot="custody-table">Settlement holds no custody for these domains.</EmptyState>
+  <EmptyState v-if="rows.length === 0" data-slot="custody-table">
+    Settlement holds no {{ coverage === 'all' ? 'custody' : 'ZNN or QSR' }} for these domains.
+  </EmptyState>
   <Table v-else density="compact" data-slot="custody-table">
     <TableHeader>
       <TableRow>
@@ -54,7 +55,11 @@ const NO_LIMIT = 2n ** 256n - 1n
       </TableRow>
     </TableBody>
   </Table>
-  <p v-if="more" class="mt-3 text-sm text-muted-foreground" data-slot="custody-more">
-    Settlement holds more tokens than are listed here.
+  <p v-if="coverage !== 'all'" class="mt-3 text-sm text-muted-foreground" data-slot="custody-more">
+    {{
+      coverage === 'more'
+        ? 'Settlement holds more tokens than are listed here.'
+        : 'The console could not read which other tokens Settlement holds.'
+    }}
   </p>
 </template>

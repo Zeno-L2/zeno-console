@@ -198,7 +198,7 @@ useMomentumTick(() => {
       <CardContent>
         <p v-if="custody.error.value" role="alert" class="text-sm text-destructive">{{ custody.error.value }}</p>
         <Skeleton v-else-if="!custody.isLoaded.value" class="h-24 w-full" data-slot="custody-unread" />
-        <CustodyTable v-else :rows="custody.rows.value" :more="custody.more.value" />
+        <CustodyTable v-else :rows="custody.rows.value" :coverage="custody.coverage.value" />
       </CardContent>
     </Card>
   </div>

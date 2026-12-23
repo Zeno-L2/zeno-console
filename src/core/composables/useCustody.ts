@@ -34,23 +34,26 @@ async function queueCounts(service: SettlementService, domainId: number) {
 /** At most this many tokens are looked up in each domain, besides ZNN, QSR and those in its release queue. */
 export const CUSTODY_TOKEN_LIMIT = 20
 
+/** Whether the rows cover every token Settlement holds, or it holds `more`, or its account is `unread`. */
+export type CustodyCoverage = 'all' | 'more' | 'unread'
+
 /**
  * The other tokens Settlement's own account has held, those it holds now
  * first. The node lists no domain's assets, so each domain is asked for
  * each token.
  */
-async function heldTokens(): Promise<{ ids: Hash[]; more: boolean }> {
+async function heldTokens(): Promise<{ ids: Hash[]; coverage: CustodyCoverage }> {
   try {
     const info = await AccountService.getInstance().getAccountInfo(SETTLEMENT_ADDRESS.toString())
     const others = Object.entries(info?.balanceInfoMap ?? {})
       .filter(([zts]) => zts !== ZNN_ZTS.toString() && zts !== QSR_ZTS.toString())
       .sort(([, a], [, b]) => Number(b.balance > 0n) - Number(a.balance > 0n))
     const ids = others.slice(0, CUSTODY_TOKEN_LIMIT).map(([zts]) => settlement.assetIdFromZts(TokenStandard.parse(zts)))
-    return { ids, more: others.length > CUSTODY_TOKEN_LIMIT }
+    return { ids, coverage: others.slice(CUSTODY_TOKEN_LIMIT).some(([, { balance }]) => balance > 0n) ? 'more' : 'all' }
   } catch (err) {
     // The other rows do not need it.
     console.error("Failed to read Settlement's account:", err)
-    return { ids: [], more: false }
+    return { ids: [], coverage: 'unread' }
   }
 }
 
@@ -83,8 +86,7 @@ async function domainRows(service: SettlementService, domainId: number, held: Ha
 /** The custody Settlement holds per domain and asset, with the release queue depth. */
 export function useCustody() {
   const rows = ref<CustodyRow[]>([])
-  /** Settlement has held more tokens than were looked up. */
-  const more = ref(false)
+  const coverage = ref<CustodyCoverage>('all')
   /** The rows have been read for the domains asked for, from the node in use. Before that they say nothing. */
   const isLoaded = ref(false)
   const isLoading = ref(false)
@@ -107,7 +109,7 @@ export function useCustody() {
       const perDomain = await Promise.all(domainIds.map((d) => domainRows(service, d, held.ids)))
       if (id !== requestId) return
       rows.value = perDomain.flat()
-      more.value = held.more
+      coverage.value = held.coverage
       isLoaded.value = true
       readFrom = sourceOf(domainIds)
     } catch (err) {
@@ -119,5 +121,5 @@ export function useCustody() {
     }
   }
 
-  return { rows, more, isLoaded, isLoading, error, load }
+  return { rows, coverage, isLoaded, isLoading, error, load }
 }

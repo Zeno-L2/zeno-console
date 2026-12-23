@@ -50,10 +50,10 @@ describe('useCustody', () => {
       [4, ZNN_ZTS.toString()],
     ])
     expect(getAssetInfo).toHaveBeenCalledTimes(6)
-    expect(custody.more.value).toBe(false)
+    expect(custody.coverage.value).toBe('all')
   })
 
-  it('looks up a limited number of tokens, those held now first, and says when there are more', async () => {
+  it('looks up a limited number of tokens, those held now first, and says when it holds more', async () => {
     const tokens = Array.from({ length: CUSTODY_TOKEN_LIMIT + 1 }, (_, i) => TokenStandard.fromCore(Buffer.from((i + 1).toString(16).padStart(20, '0'), 'hex')))
     const { getAssetInfo } = serve([], [])
     hold(tokens.map((zts, i) => [zts, i === CUSTODY_TOKEN_LIMIT ? 5n : 0n]))
@@ -61,17 +61,21 @@ describe('useCustody', () => {
     await custody.load([3])
     const asked = getAssetInfo.mock.calls.slice(2).map(([, id]) => settlement.ztsFromAssetId(id).toString())
     expect(asked).toEqual([tokens[CUSTODY_TOKEN_LIMIT], ...tokens.slice(0, CUSTODY_TOKEN_LIMIT - 1)].map(String))
-    expect(custody.more.value).toBe(true)
+    // The one that is left out is one it held once.
+    expect(custody.coverage.value).toBe('all')
+    hold(tokens.map((zts) => [zts, 5n]))
+    await custody.load([3])
+    expect(custody.coverage.value).toBe('more')
 
     // ZNN and QSR take none of these places.
     hold([[ZNN_ZTS, 5n], [QSR_ZTS, 5n], ...tokens.slice(1).map((zts): [TokenStandard, bigint] => [zts, 5n])])
     getAssetInfo.mockClear()
     await custody.load([3])
     expect(getAssetInfo).toHaveBeenCalledTimes(2 + CUSTODY_TOKEN_LIMIT)
-    expect(custody.more.value).toBe(false)
+    expect(custody.coverage.value).toBe('all')
   })
 
-  it("keeps the other rows when Settlement's account cannot be read", async () => {
+  it("keeps the other rows when Settlement's account cannot be read, and says so", async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     serve([otherId], [znnId, otherId])
     vi.spyOn(AccountService, 'getInstance').mockReturnValue({ getAccountInfo: vi.fn().mockRejectedValue(new Error('no answer')) } as never)
@@ -79,6 +83,10 @@ describe('useCustody', () => {
     await custody.load([3])
     expect(custody.rows.value.map((r) => r.assetId)).toEqual([znnId.toString(), otherId.toString()])
     expect(custody.error.value).toBeNull()
+    expect(custody.coverage.value).toBe('unread')
+    hold([])
+    await custody.load([3])
+    expect(custody.coverage.value).toBe('all')
   })
 
   it('counts release queue entries per asset across pages of 100', async () => {
