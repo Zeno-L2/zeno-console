@@ -27,6 +27,7 @@ import { formatZnn, parseOwner } from '@/core'
 import { TriangleAlertIcon } from '@lucide/vue'
 import { DEFAULT_PLASMA_LIMIT } from '@/core/composables/useContractCall'
 import { useContractManage } from '@/core/composables/useContractManage'
+import DepositHeldBack from '@/components/DepositHeldBack.vue'
 import { useDepositCheck } from '@/core/composables/useDepositCheck'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 
@@ -58,6 +59,8 @@ const storageBytes = ref('')
 const storageFee = ref<bigint | null>(null)
 const newOwner = ref('')
 const renounceConfirmed = ref(false)
+/** A deposit is on its way to the wallet. The form keeps what was pressed until it is through. */
+const isDepositing = ref(false)
 
 const nothing = computed(() => !Object.values(manage.available.value).some(Boolean))
 
@@ -75,21 +78,27 @@ const ownerProblem = computed(() => {
 const noDepositHandler = computed(() => !!props.iface && props.iface.on_deposit === null)
 const payableMethods = computed(() => (props.iface?.methods ?? []).filter((m) => m.payable).map((m) => m.name))
 
-watch([depositToken, depositAmount, depositPlasma, () => props.contractId], depositCheck.reset)
-
-function depositAnyway() {
-  depositCheck.accept()
-  submitDeposit()
-}
+// What the gateway expects is about one deposit from one account to one contract.
+watch(
+  [depositToken, depositAmount, depositPlasma, () => props.domainId, () => props.contractId, wallet.address],
+  depositCheck.reset
+)
 
 async function previewFee() {
   storageFee.value = /^\d+$/.test(storageBytes.value) ? await manage.storageFee(BigInt(storageBytes.value)) : null
 }
 
-function submitDeposit() {
+async function sendDeposit(anyway: boolean) {
   if (!/^\d+$/.test(depositPlasma.value)) return
-  manage.deposit(depositToken.value, depositAmount.value, BigInt(depositPlasma.value))
+  depositCheck.reset()
+  isDepositing.value = true
+  try {
+    await manage.deposit(depositToken.value, depositAmount.value, BigInt(depositPlasma.value), anyway)
+  } finally {
+    isDepositing.value = false
+  }
 }
+const submitDeposit = () => sendDeposit(false)
 
 function submitStorage() {
   if (!/^\d+$/.test(storageBytes.value)) return
@@ -130,24 +139,15 @@ function submitStorage() {
           <span class="font-mono">{{ payableMethods.join(', ') }}</span>.
         </p>
       </CardContent>
-      <CardContent v-else class="grid gap-4 sm:grid-cols-3">
-        <Alert v-if="depositCheck.expected.value" variant="warning" class="sm:col-span-3" data-slot="deposit-held-back">
-          <TriangleAlertIcon />
-          <div>
-            <AlertTitle>The gateway expects this deposit to fail</AlertTitle>
-            <AlertDescription class="space-y-2">
-              <p>
-                <span class="font-mono">{{ depositCheck.expected.value.error?.name ?? depositCheck.expected.value.status }}</span>:
-                {{ depositCheck.expected.value.explanation }}
-              </p>
-              <p>
-                Nothing was sent. A deposit that fails comes back only as a withdrawal. A send you just made, such as a
-                storage purchase, counts once it is in a batch.
-              </p>
-              <Button size="sm" variant="outline" :disabled="manage.isSending.value" @click="depositAnyway">Deposit anyway</Button>
-            </AlertDescription>
-          </div>
-        </Alert>
+      <!-- In place of CardContent, because a fieldset can lock all of its fields. -->
+      <fieldset v-else :disabled="isDepositing" class="grid min-w-0 gap-4 p-6 pt-0 sm:grid-cols-3" data-slot="deposit-form">
+        <DepositHeldBack
+          v-if="depositCheck.expected.value"
+          class="sm:col-span-3"
+          :details="depositCheck.expected.value"
+          :disabled="manage.isSending.value"
+          @anyway="sendDeposit(true)"
+        />
         <Field>
           <FieldLabel for="m-token">Token standard</FieldLabel>
           <Input id="m-token" v-model="depositToken" class="font-mono" />
@@ -163,7 +163,10 @@ function submitStorage() {
         <div class="sm:col-span-3">
           <Button :disabled="manage.isSending.value || !wallet.isConnected.value" @click="submitDeposit">Deposit</Button>
         </div>
-      </CardContent>
+        <p v-if="depositCheck.isAsking.value" class="text-sm text-muted-foreground sm:col-span-3" data-slot="deposit-checking">
+          Asking the gateway what this deposit would do.
+        </p>
+      </fieldset>
     </Card>
 
     <Card v-if="manage.available.value.buyStorage" data-slot="manage-storage">

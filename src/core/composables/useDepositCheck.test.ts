@@ -6,7 +6,7 @@ import { useContractManage } from './useContractManage'
 import { useDepositCheck } from './useDepositCheck'
 
 const token = TokenStandard.fromCore(Buffer.from('00112233445566778899', 'hex'))
-const request = { domainId: 7, contractId: CONTRACT_ID, token, amount: 1_500_000n, plasmaLimit: 10_000_000n }
+const request = { domainId: 7, contractId: CONTRACT_ID, sender: ADDRESS, token, amount: 1_500_000n, plasmaLimit: 10_000_000n }
 
 describe('useDepositCheck', () => {
   beforeEach(() => connectWallet())
@@ -49,28 +49,46 @@ describe('useDepositCheck', () => {
     expect(named.expected.value).toBeNull()
   })
 
-  it('lets one deposit go after consent, and asks again for the next', async () => {
+  it.each([
+    ['fail', 'STORAGE_QUOTA_EXCEEDED'],
+    ['succeed', 'SUCCESS'],
+  ])('sends nothing when the account or the contract changed before the answer, though it would %s', async (_what, status) => {
     const rig = useSimulateGateway()
-    rig.answers.pending = simulation({ status: 'STORAGE_QUOTA_EXCEEDED' })
+    rig.answers.pending = simulation({ status })
     const check = useDepositCheck(ref(null))
-    await check.allows(request)
-    check.accept()
-    expect(await check.allows(request)).toBe(true)
-    expect(check.expected.value).toBeNull()
-    expect(rig.requests).toHaveLength(1)
-    expect(await check.allows(request)).toBe(false)
-    check.accept()
+    const answer = check.allows(request)
     check.reset()
+    await expect(answer).rejects.toThrow('The account or the contract changed while the gateway was asked, so nothing was sent.')
     expect(check.expected.value).toBeNull()
-    expect(await check.allows(request)).toBe(false)
+    // The next one is judged as usual.
+    expect(await check.allows(request)).toBe(status === 'SUCCESS')
   })
 
-  it('ends a deposit held back without a send and without an error', async () => {
+  it('says that it is asking until it has the answer, or none', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const rig = useSimulateGateway()
+    const check = useDepositCheck(ref(null))
+    for (const answer of [simulation(), { code: -32603, message: 'busy' }]) {
+      rig.answers = { pending: answer }
+      const done = check.allows(request)
+      expect(check.isAsking.value).toBe(true)
+      await done
+      expect(check.isAsking.value).toBe(false)
+    }
+  })
+
+  it('ends a deposit held back without a send and without an error, and does not ask about one sent anyway', async () => {
     const beforeDeposit = vi.fn(async () => false)
     const manage = useContractManage({ domainId: ref(7), contractId: ref(CONTRACT_ID), view: ref(null), check: ref(null), features: ref(null), beforeDeposit })
     await manage.deposit(manage.ZNN, '1.5', 10_000_000n)
-    expect(beforeDeposit).toHaveBeenCalledWith({ domainId: 7, contractId: CONTRACT_ID, token: expect.anything(), amount: 150_000_000n, plasmaLimit: 10_000_000n })
+    expect(beforeDeposit).toHaveBeenCalledWith({
+      domainId: 7, contractId: CONTRACT_ID, sender: ADDRESS, token: expect.anything(), amount: 150_000_000n, plasmaLimit: 10_000_000n,
+    })
     expect([manage.error.value, manage.lastHash.value, manage.isSending.value]).toEqual([null, null, false])
+
+    await manage.deposit(manage.ZNN, '1.5', 10_000_000n, true)
+    expect(beforeDeposit).toHaveBeenCalledTimes(1)
+    expect(manage.lastHash.value).not.toBeNull()
   })
 
   it('holds nothing back when the gateway cannot answer', async () => {

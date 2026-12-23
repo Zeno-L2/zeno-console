@@ -1,4 +1,4 @@
-import { shallowRef } from 'vue'
+import { ref, shallowRef } from 'vue'
 import type { Ref } from 'vue'
 import { settlement } from 'znn-typescript-sdk'
 import type { ContractInterface } from 'zeno-client'
@@ -6,7 +6,6 @@ import { GatewayService } from '../gateway-service'
 import { describeSimulation } from '../receipt'
 import type { ReceiptDetails } from '../receipt'
 import type { DepositRequest } from './useContractManage'
-import { useWalletProvider } from './useWalletProvider'
 
 /**
  * Asks the gateway what a deposit without a call would do, before the
@@ -14,18 +13,20 @@ import { useWalletProvider } from './useWalletProvider'
  * withdrawal, which takes a batch's finality delay and two more sends.
  */
 export function useDepositCheck(iface: Ref<ContractInterface | null | undefined>) {
-  const wallet = useWalletProvider()
   /** What the gateway expects of the deposit held back last, which would fail. */
   const expected = shallowRef<ReceiptDetails | null>(null)
-  let accepted = false
+  const isAsking = ref(false)
+  /** The deposit the page is still about. */
+  let current: DepositRequest | null = null
 
-  /** False for a deposit the gateway expects to fail. One it cannot judge goes. */
+  /**
+   * False for a deposit the gateway expects to fail. One it cannot judge
+   * goes. Throws after a `reset` meanwhile, whatever the answer is.
+   */
   async function allows(d: DepositRequest): Promise<boolean> {
-    expected.value = null
-    if (accepted) {
-      accepted = false
-      return true
-    }
+    current = d
+    isAsking.value = true
+    let failure: ReceiptDetails | null = null
     try {
       const service = GatewayService.getInstance()
       const client = await service.client()
@@ -34,7 +35,7 @@ export function useDepositCheck(iface: Ref<ContractInterface | null | undefined>
           d.domainId,
           {
             kind: 'Deposit',
-            sender: wallet.address.value as string,
+            sender: d.sender,
             targetContract: d.contractId,
             deposit: { asset: settlement.assetIdFromZts(d.token).toString(), amount: d.amount.toString() },
             plasmaLimit: d.plasmaLimit,
@@ -42,23 +43,24 @@ export function useDepositCheck(iface: Ref<ContractInterface | null | undefined>
           tag
         )
       )
-      if (value.status !== 'SUCCESS') expected.value = describeSimulation(value, iface.value)
+      if (value.status !== 'SUCCESS') failure = describeSimulation(value, iface.value)
     } catch (err) {
       console.error('Failed to simulate the deposit:', err)
+    } finally {
+      isAsking.value = false
     }
-    return expected.value === null
+    if (current !== d) {
+      throw new Error('The account or the contract changed while the gateway was asked, so nothing was sent.')
+    }
+    expected.value = failure
+    return failure === null
   }
 
-  /** Lets the next deposit go whatever the gateway expects. */
-  function accept() {
-    accepted = true
-  }
-
-  /** For another deposit: the answer and the consent were about the last one. */
+  /** For another deposit, account or contract, which the answer is not about. */
   function reset() {
+    current = null
     expected.value = null
-    accepted = false
   }
 
-  return { expected, allows, accept, reset }
+  return { expected, isAsking, allows, reset }
 }

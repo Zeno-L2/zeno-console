@@ -30,6 +30,8 @@ export interface ManageContext {
 export interface DepositRequest {
   domainId: number
   contractId: string
+  /** The account that sends it. The outcome can depend on it. */
+  sender: string
   token: TokenStandard
   amount: bigint
   plasmaLimit: bigint
@@ -90,14 +92,19 @@ export function useContractManage(ctx: ManageContext) {
     }
   }
 
-  /** A ZTS deposit with no payload. `amount` is typed in the token's own units. */
-  function deposit(token: string, amount: string, plasmaLimit: bigint) {
+  /**
+   * A ZTS deposit with no payload. `amount` is typed in the token's own
+   * units. With `anyway`, `beforeDeposit` is not asked.
+   */
+  function deposit(token: string, amount: string, plasmaLimit: bigint, anyway = false) {
+    const sender = wallet.address.value as string // Without one, `run` stops.
     const { domainId, contractId } = captured()
     return run(async () => {
       const { maxInputGas } = limitsOf(domains.value, domainId)
       if (plasmaLimit > maxInputGas) throw new Error(`The plasma limit is above MaxInputGas ${maxInputGas}.`)
       const typed = await readDeposit(domainId, token, amount)
-      if (ctx.beforeDeposit && !(await ctx.beforeDeposit({ domainId, contractId, ...typed, plasmaLimit }))) throw new HeldBack()
+      const asks = anyway ? undefined : ctx.beforeDeposit
+      if (asks && !(await asks({ domainId, contractId, sender, ...typed, plasmaLimit }))) throw new HeldBack()
       return writer.deposit(domainId, Hash.parse(contractId), plasmaLimit, typed.token, typed.amount)
     })
   }
