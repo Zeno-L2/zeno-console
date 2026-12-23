@@ -105,6 +105,56 @@ describe('useSearch', () => {
     domains.value = []
   })
 
+  describe('with a domain whose contracts cannot be read', () => {
+    const { domains } = useDomains()
+    afterEach(() => {
+      domains.value = []
+    })
+
+    /** Domains 1, 2 and 3. Reading a contract of `broken` fails, and `home` holds the one searched for. */
+    function serveBroken(broken: number[], home: number, latest: unknown = { batchId: 4n }) {
+      domains.value = [1, 2, 3].map((domainId) => ({ domainId })) as never
+      const probes = serve()
+      probes.contracts.mockImplementation((async (domainId: number) => ({
+        contract: async () => {
+          if (broken.includes(domainId)) throw new Error(`domain ${domainId} is inconsistent`)
+          if (domainId !== home) throw notFound()
+          return { result: { codeHash: 'cd'.repeat(32) } }
+        },
+      })) as never)
+      const getHead = vi.fn(async () => ({ unverified: { latest } }))
+      Object.assign(probes, { getHead })
+      vi.spyOn(gatewayService, 'client').mockResolvedValue({ ...probes, getHead } as never)
+      return getHead
+    }
+
+    it('still finds a contract of another domain, from there and from here', async () => {
+      serveBroken([2], 3)
+      for (const from of [1, 2]) {
+        const { router, push } = fakeRouter()
+        expect(await useSearch().navigate(router, HASH, from)).toBe('found')
+        expect(push).toHaveBeenCalledWith(`/contracts/3/${HASH}`)
+      }
+    })
+
+    it('says which could not be searched when nothing else matches', async () => {
+      serveBroken([2], 0)
+      await expect(useSearch().navigate(fakeRouter().router, HASH, 1)).rejects.toThrow(
+        'No match, and domain 2 could not be searched: domain 2 is inconsistent'
+      )
+      serveBroken([1, 3], 0)
+      await expect(useSearch().navigate(fakeRouter().router, HASH, 1)).rejects.toThrow('and domains 1, 3 could not be searched: domain 1')
+      serveBroken([2], 0).mockRejectedValue(new Error('down'))
+      await expect(useSearch().navigate(fakeRouter().router, HASH, 1)).rejects.toThrow('domain 2 could not be searched')
+    })
+
+    it('counts a domain without a batch as one without contracts', async () => {
+      const getHead = serveBroken([2], 0, null)
+      for (const from of [1, 2]) expect(await useSearch().navigate(fakeRouter().router, HASH, from)).toBe('none')
+      expect(getHead.mock.calls).toEqual([[2], [2]])
+    })
+  })
+
   it('routes a send hash to the receipt page', async () => {
     serve({ getReceipt: async () => ({ sendHash: HASH }) })
     const { router, push } = fakeRouter()
