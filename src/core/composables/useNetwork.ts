@@ -22,6 +22,39 @@ const nodeChainId = ref<number | null>(null)
 const rules = computed(() => (nodeChainId.value === null ? null : (NETWORK_RULES[nodeChainId.value] ?? null)))
 // True once chainId, networkId and currentNode hold the persisted values
 const isInitialized = ref(false)
+/** Rises when the node first answers after a failed start. A page opened before that has loaded nothing. */
+const lateStarts = ref(0)
+let startFailed = false
+/** Rises with each pick of a node. Only the last one counts. */
+let picks = 0
+/** Where a pick that fails goes back to: the node in use before the first of the picks under way. */
+let fallback: string | null = null
+/** Ends with the last pick, however that went. */
+let picking: Promise<unknown> = Promise.resolve()
+
+/** Another node was picked before this pick was over. That one says how it went. */
+export class PickReplacedError extends Error {
+  constructor() {
+    super('Another node was picked meanwhile')
+  }
+}
+
+/** Takes over what a read of the frontier says: the node answers. */
+function answered(momentum: { height: number; chainIdentifier?: unknown }) {
+  currentMomentum.value = momentum.height
+  nodeChainId.value = typeof momentum.chainIdentifier === 'number' ? momentum.chainIdentifier : null
+  isConnected.value = true
+  error.value = null
+  if (startFailed) lateStarts.value++
+  startFailed = false
+}
+
+/** Takes over a failed read. The last height and chain stay. */
+function unanswered(err: unknown) {
+  isConnected.value = false
+  error.value = err instanceof Error ? err.message : 'Connection failed'
+  if (currentMomentum.value === 0) startFailed = true
+}
 
 export function useNetwork() {
   const zenonService = ZenonService.getInstance()
@@ -33,28 +66,31 @@ export function useNetwork() {
 
     try {
       await zenonService.ensureInitialized()
-      const momentum = await zenonService.getZenon().ledger.getFrontierMomentum()
-      currentMomentum.value = momentum.height
-      nodeChainId.value = typeof momentum.chainIdentifier === 'number' ? momentum.chainIdentifier : null
-      isConnected.value = true
+      answered(await zenonService.getZenon().ledger.getFrontierMomentum())
     } catch (err) {
-      isConnected.value = false
+      unanswered(err)
       nodeChainId.value = null
-      error.value = err instanceof Error ? err.message : 'Connection failed'
       console.error('Failed to check connection:', err)
     } finally {
-      isChecking.value = false
+      // A pick under way ends with more than this check.
+      if (fallback === null) isChecking.value = false
     }
   }
 
-  // Change node and persist
-  async function changeNode(nodeUrl: string) {
+  // Change node and persist. Rejects with a PickReplacedError when another pick follows before this one is over.
+  function changeNode(nodeUrl: string): Promise<void> {
+    const switching = pickNode(nodeUrl)
+    picking = switching.catch(() => undefined)
+    return switching
+  }
+
+  async function pickNode(nodeUrl: string) {
+    const pick = ++picks
+    fallback ??= zenonService.getNodeUrl()
     isChecking.value = true
     error.value = null
 
-    const previousNode = currentNode.value
     try {
-      currentNode.value = nodeUrl
       await zenonService.changeNode(nodeUrl)
       await checkConnection()
       if (!isConnected.value) {
@@ -65,25 +101,31 @@ export function useNetwork() {
       // Persist only after the node is proven reachable, so a node that can't
       // connect is never stored and reapplied on next boot.
       await storageService.set(STORAGE_KEY_SELECTED_NODE, nodeUrl)
+      // Last: what the node before answered is read again when this changes, and
+      // during the switch that read would meet the old node or no connection.
+      currentNode.value = nodeUrl
     } catch (err) {
-      currentNode.value = previousNode
+      if (pick !== picks) throw new PickReplacedError()
       isConnected.value = false
       error.value = err instanceof Error ? err.message : 'Failed to change node'
       // The service may have connected to the new (unverified) node before the
       // verification call failed. Restore the previous node so the service and UI
       // don't disagree, and so the next operation doesn't silently reuse the bad
       // node. Best-effort: never mask the original failure.
-      if (zenonService.getNodeUrl() !== previousNode) {
+      if (zenonService.getNodeUrl() !== fallback) {
         try {
-          await zenonService.changeNode(previousNode)
-          isConnected.value = zenonService.isConnected()
+          await zenonService.changeNode(fallback)
+          if (pick === picks) isConnected.value = zenonService.isConnected()
         } catch {
           // ignore: surfacing the original error is what matters
         }
       }
       throw err
     } finally {
-      isChecking.value = false
+      if (pick === picks) {
+        isChecking.value = false
+        fallback = null
+      }
     }
   }
 
@@ -100,14 +142,14 @@ export function useNetwork() {
     networkId.value = newNetworkId
   }
 
-  // Load frontier momentum
+  // Load frontier momentum. The poll of useMomentumTick calls this, so
+  // isConnected follows a node that goes away and comes back.
   async function loadFrontierMomentum() {
     try {
       await zenonService.ensureInitialized()
-      const momentum = await zenonService.getZenon().ledger.getFrontierMomentum()
-      currentMomentum.value = momentum.height
-      nodeChainId.value = typeof momentum.chainIdentifier === 'number' ? momentum.chainIdentifier : null
+      answered(await zenonService.getZenon().ledger.getFrontierMomentum())
     } catch (err) {
+      unanswered(err)
       console.error('Failed to load frontier momentum:', err)
     }
   }
@@ -121,6 +163,12 @@ export function useNetwork() {
   // resolved values into reactive state for the UI.
   async function initialize() {
     await checkConnection()
+    // A node picked meanwhile comes first: until that is over, nobody can name the node.
+    let pick: Promise<unknown>
+    do {
+      pick = picking
+      await pick
+    } while (pick !== picking)
     currentNode.value = zenonService.getNodeUrl()
     chainId.value = zenonService.getChainId()
     networkId.value = zenonService.getNetworkId()
@@ -139,6 +187,7 @@ export function useNetwork() {
     isInitialized,
     nodeChainId,
     rules,
+    lateStarts,
 
     // Methods
     checkConnection,

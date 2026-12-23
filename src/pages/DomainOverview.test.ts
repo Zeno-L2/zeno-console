@@ -113,7 +113,7 @@ async function renderCounted(first: Head) {
   useDomainHeads().heads.value = { 3: first }
   const { wrapper } = await mountAt('/domains/3', routes)
   await flushPromises()
-  return { wrapper, getBatches, getInputs }
+  return { wrapper, getBatches, getInputs, info }
 }
 
 describe('DomainOverview latest batches and inputs', () => {
@@ -134,6 +134,19 @@ describe('DomainOverview latest batches and inputs', () => {
     useDomainHeads().heads.value = { 3: headOf(8n) }
     await vi.waitFor(() => expect(getBatches.mock.calls.length).toBe(batchReads + 1))
     await vi.waitFor(() => expect(getInputs.mock.calls.length).toBe(inputReads + 1))
+    wrapper.unmount()
+  })
+
+  it('reloads the inputs and the gateway description once the gateway answers again', async () => {
+    const { wrapper, getInputs, info } = await renderCounted(headOf(7n))
+    const reads = () => [getInputs.mock.calls.length, info.mock.calls.length]
+    const [inputReads, infoReads] = reads()
+    useDomainHeads().errors.value = { 3: 'Failed to fetch' }
+    await flushPromises()
+    expect(reads()).toEqual([inputReads, infoReads])
+    useDomainHeads().errors.value = {}
+    await flushPromises()
+    expect(reads()).toEqual([inputReads + 1, infoReads + 1])
     wrapper.unmount()
   })
 

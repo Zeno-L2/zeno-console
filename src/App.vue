@@ -48,6 +48,9 @@ watch(
 // Keeps the momentum height in the top bar current
 useMomentumTick(() => {})
 
+// The page opens again too: its key is the same count.
+watch(network.lateStarts, () => domains.load())
+
 onMounted(async () => {
   collapsed.value = (await storageService.get<boolean>(STORAGE_KEY_SIDEBAR_COLLAPSED)) ?? false
   await initTheme()
@@ -172,7 +175,7 @@ async function handleNetworkConfigChange(chainId: number, networkId: number) {
           class="min-w-0 flex-1 space-y-6 overflow-y-auto overscroll-contain border-t border-sidebar-border bg-background p-4 text-foreground shadow-[var(--elevation-panel)] sm:p-6 lg:rounded-tl-xl lg:border-l lg:px-8 lg:py-7"
         >
           <NetworkMismatchAlert />
-          <RouterView v-if="settings.isLoaded.value" />
+          <RouterView v-if="settings.isLoaded.value" :key="network.lateStarts.value" />
         </main>
       </div>
     </div>

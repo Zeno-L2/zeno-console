@@ -89,6 +89,40 @@ describe('useLiveHead', () => {
     scope.stop()
   })
 
+  it('calls back once when the gateway answers again, and not for a domain change', async () => {
+    let up = false
+    vi.spyOn(GatewayService, 'getInstance').mockReturnValue({
+      getHead: async (domainId: number) => {
+        if (!up) throw new Error('Failed to fetch')
+        return withBatch(3n, domainId)
+      },
+    } as never)
+    const { errors, load } = useDomainHeads()
+    const onNewBatch = vi.fn()
+    const domainId = ref(1)
+    const scope = effectScope()
+    scope.run(() => useLiveHead(domainId, onNewBatch))
+    await vi.waitFor(() => expect(errors.value[1]).toBe('Failed to fetch'))
+    await load(1)
+    await nextTick()
+    expect(onNewBatch).not.toHaveBeenCalled()
+    up = true
+    await load(1)
+    await nextTick()
+    expect(onNewBatch).toHaveBeenCalledTimes(1)
+    await load(1)
+    await nextTick()
+    expect(onNewBatch).toHaveBeenCalledTimes(1)
+
+    errors.value = { 1: 'Failed to fetch' }
+    await nextTick()
+    domainId.value = 2
+    await vi.waitFor(() => expect(useDomainHeads().heads.value[2]).toBeDefined())
+    await nextTick()
+    expect(onNewBatch).toHaveBeenCalledTimes(1)
+    scope.stop()
+  })
+
   it('does not call back when the domain itself changes', async () => {
     serveHeads({ 1: withBatch(3n), 2: withBatch(8n, 2) })
     const onNewBatch = vi.fn()

@@ -101,7 +101,7 @@ export class ZenonService {
     }
 
     // Start initialization
-    this.initializePromise = (async () => {
+    const attempt = (async () => {
       // Before the very first connection, adopt the persisted node + network
       // config from storage so the initial connect targets the user's saved
       // node directly, with no brief default-node round-trip. Skipped once a target
@@ -115,8 +115,15 @@ export class ZenonService {
       await this.zenon.initialize(this.nodeUrl, CONNECT_TIMEOUT_MS)
       this.isInitialized = true
     })()
+    this.initializePromise = attempt
 
-    await this.initializePromise
+    try {
+      await attempt
+    } catch (error) {
+      // The node may be up by the next call, so that one connects anew.
+      if (this.initializePromise === attempt) this.initializePromise = null
+      throw error
+    }
   }
 
   /**
@@ -180,30 +187,19 @@ export class ZenonService {
 
   // Change node URL and reconnect
   async changeNode(newNodeUrl: string): Promise<void> {
-    // Let any in-flight connection finish before tearing it down. disconnect()
-    // is a no-op while a connect is still pending (isInitialized is false), so
-    // without this await changeNode() would piggyback on the old node's
-    // in-flight initialize() promise and never switch to newNodeUrl.
-    if (this.initializePromise) {
-      try {
-        await this.initializePromise
-      } catch {
-        // Ignore: we're replacing this connection anyway.
-      }
+    // The very first attempt reads the stored node before it connects, and would
+    // put that one in place of the new one.
+    if (!ZenonService.bootConfigResolved && this.initializePromise) {
+      await this.initializePromise.catch(() => undefined)
     }
+    // Drops the connection, or the attempt under way, which then rejects at once.
     this.disconnect()
     this.nodeUrl = newNodeUrl
     // An explicit node change is the authoritative target, so never let a later
     // first-time initialize() override it with the persisted config.
     ZenonService.bootConfigResolved = true
-    try {
-      await this.initialize()
-    } catch (err) {
-      // A failed connect leaves the SDK's websocket retrying the dead node in
-      // the background (reconnect is unlimited). Tear it down before surfacing
-      // the error so it doesn't leak until the next node change.
-      this.disconnect()
-      throw err
-    }
+    // The SDK closes the socket of an attempt that fails. This must not: a newer
+    // pick may be connecting by then.
+    await this.initialize()
   }
 }

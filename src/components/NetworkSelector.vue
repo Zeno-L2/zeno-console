@@ -17,6 +17,7 @@ import {
 import { CheckIcon, TrashIcon } from '@lucide/vue'
 import { useNetwork, useStorage } from '../core'
 import { DEFAULT_NODES, STORAGE_KEY_CUSTOM_NODES } from '../config'
+import { PickReplacedError } from '../core/composables/useNetwork'
 import { isNodeUrl } from '../core/settings-check'
 
 export interface NetworkSelectorProps {
@@ -115,7 +116,6 @@ async function handleNetworkConfigChange() {
 }
 
 async function handleSelect(nodeUrl: string) {
-  const previousNode = selectedNode.value
   selectedNode.value = nodeUrl
   const host = nodeUrl.replace(/^wss?:\/\//, '').split(':')[0]
   // The connection check can take up to CONNECT_TIMEOUT_MS, so show a loading
@@ -126,7 +126,12 @@ async function handleSelect(nodeUrl: string) {
     await network.changeNode(nodeUrl)
     sonner.success(`Connected to ${host}`, { id: toastId })
   } catch (err) {
-    selectedNode.value = previousNode
+    // The later pick says how it went, also when this selector was closed and opened between the two.
+    if (err instanceof PickReplacedError) {
+      sonner.dismiss(toastId)
+      return
+    }
+    selectedNode.value = network.currentNode.value
     const message = err instanceof Error ? err.message : 'Failed to connect to node'
     sonner.error(message, { id: toastId })
     return
