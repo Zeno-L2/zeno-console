@@ -384,7 +384,6 @@ describe('InterfaceResolver', () => {
 
     it('reads a reused hash again only when it is from before the receipt', async () => {
       const { state, resolver } = chain()
-      state.finalizes = []
       await resolver.codeHashOf(1, A)
       await resolver.forContract(1, A, ran(OLD, 3n))
       await resolver.forContract(1, A, ran(OLD, 6n))
@@ -450,7 +449,7 @@ describe('InterfaceResolver', () => {
         const { state, r, resolver } = chain()
         await r.add({ contractId: B, domainId: 1, iface: iface(SOURCE_OLD) })
         state.finalizes = []
-        expect(await resolver.forContract(1, A, ran(OLD))).toBeNull()
+        await expect(resolver.forContract(1, A, ran(OLD))).rejects.toThrow('The deploy is not listed yet.')
         state.finalizes = [deploy, upgrade]
         expect((await resolver.forContract(1, A, ran(OLD)))?.code_hash).toBe(SOURCE_OLD)
       })
@@ -459,7 +458,7 @@ describe('InterfaceResolver', () => {
         const { state, r, resolver } = chain()
         await r.add({ contractId: B, domainId: 1, iface: iface(SOURCE_OLD) })
         state.checks = false
-        expect(await resolver.forContract(1, A, ran(OLD))).toBeNull()
+        await expect(resolver.forContract(1, A, ran(OLD))).rejects.toThrow('The receipt of the deploy is not checked yet.')
         expect(await r.interfaceOfCode(OLD)).toBeNull()
         state.checks = true
         expect((await resolver.forContract(1, A, ran(OLD)))?.code_hash).toBe(SOURCE_OLD)
@@ -724,7 +723,7 @@ describe('InterfaceResolver', () => {
       expect(await hashes(other.resolver, [3, 7], [5, 12])).toEqual([undefined, SOURCE_NEW])
       other.state.lost = []
       const read = vi.spyOn(other.r, 'interfaceOfCode').mockRejectedValue(new Error('storage'))
-      expect(await hashes(other.resolver, [3, 7], [5, 12])).toEqual([undefined, SOURCE_NEW])
+      expect(await hashes(other.resolver, [3, 7], [5, 12])).toEqual([null, SOURCE_NEW])
       read.mockRestore()
     })
 

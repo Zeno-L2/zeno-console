@@ -4,14 +4,17 @@ import { effectScope, nextTick, shallowRef } from 'vue'
 import type { ContractInterface, ReceiptResult } from 'zeno-client'
 import { InterfaceResolver } from '../interface-resolver'
 import { iface } from './call-test-helpers'
-import { useReceiptInterface } from './useReceiptInterface'
+import { LOOKUP_RETRY_MS, useReceiptInterface } from './useReceiptInterface'
 
 const receiptOf = (codeHash: string, over: Record<string, unknown> = {}) =>
   ({ domainId: 1, receipt: { contractId: 'c1', codeHash }, ...over }) as unknown as ReceiptResult
 
 describe('useReceiptInterface', () => {
   const scope = effectScope()
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
 
   /** Every lookup, answered by hand. */
   function lookups() {
@@ -57,6 +60,46 @@ describe('useReceiptInterface', () => {
     asked[2].answer(iface)
     await flushPromises()
     expect(found.value).toBe(iface)
+  })
+
+  it('looks again by itself after a lookup that failed, because a final receipt is not read again', async () => {
+    vi.useFakeTimers()
+    const asked = lookups()
+    const receipt = shallowRef<ReceiptResult | null>(receiptOf('a1'))
+    const own = effectScope()
+    const found = own.run(() => useReceiptInterface(receipt))!
+    asked[0].fail()
+    await vi.advanceTimersByTimeAsync(LOOKUP_RETRY_MS - 1)
+    expect(asked).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(asked).toHaveLength(2)
+    asked[1].answer(iface)
+    await vi.advanceTimersByTimeAsync(LOOKUP_RETRY_MS)
+    expect([found.value, asked.length]).toEqual([iface, 2])
+
+    // Not after "none", not for a receipt that was read again since, and not once the page is left.
+    receipt.value = receiptOf('b2')
+    await vi.advanceTimersByTimeAsync(0)
+    asked[2].answer(null)
+    await vi.advanceTimersByTimeAsync(LOOKUP_RETRY_MS)
+    expect(asked).toHaveLength(3)
+    receipt.value = receiptOf('b2')
+    await vi.advanceTimersByTimeAsync(0)
+    receipt.value = receiptOf('b2')
+    await vi.advanceTimersByTimeAsync(0)
+    asked[3].fail()
+    await vi.advanceTimersByTimeAsync(LOOKUP_RETRY_MS)
+    expect(asked).toHaveLength(5)
+    asked[4].fail()
+    await vi.advanceTimersByTimeAsync(0)
+    receipt.value = receiptOf('b2')
+    await vi.advanceTimersByTimeAsync(LOOKUP_RETRY_MS)
+    expect(asked).toHaveLength(6)
+    asked[5].fail()
+    await vi.advanceTimersByTimeAsync(0)
+    own.stop()
+    await vi.advanceTimersByTimeAsync(LOOKUP_RETRY_MS)
+    expect(asked).toHaveLength(6)
   })
 
   it('does not read another receipt with the interface of the one before', async () => {

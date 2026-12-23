@@ -530,6 +530,16 @@ describe('Deploy page domain', () => {
       w.unmount()
     })
 
+    it('is kept as well when the page goes to the result without a send', async () => {
+      const w = await render('/deploy?domain=1')
+      await useDeploy().loadModule(WASM)
+      await useDeploy().loadInterface(INTERFACE)
+      expect(keepForCode).not.toHaveBeenCalled()
+      useDeploy().step.value = 5
+      await vi.waitFor(() => expect(keepForCode).toHaveBeenCalledWith(useDeploy().moduleHash.value, expect.anything()))
+      w.unmount()
+    })
+
     it('is dropped when the receipt belongs to a send other than the finalize', async () => {
       sendHash = 'ff'.repeat(32)
       const w = await render(`/deploy?upgrade=${CONTRACT}&domain=1`)

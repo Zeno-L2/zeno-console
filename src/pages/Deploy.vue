@@ -106,7 +106,7 @@ const isUpgrade = computed(() => deploy.mode.value === 'upgrade')
 // come after the user has left this page.
 watch(deploy.step, async (step) => {
   const iface = deploy.iface.value
-  if (step === 4 && iface) await InterfaceResolver.getInstance().keep(iface.code_hash, iface)
+  if (step >= 4 && iface) await InterfaceResolver.getInstance().keep(iface.code_hash, iface)
 })
 
 // With the receipt it is kept for the code the module gave the contract. After an upgrade it also

@@ -213,7 +213,8 @@ export class InterfaceResolver {
   /**
    * The interface for one contract, or null when none is known for its
    * code. With a receipt it is the one for the code that wrote it,
-   * which is not the contract's code any more after an upgrade.
+   * which is not the contract's code any more after an upgrade. It
+   * throws when a read fails that could have found one.
    */
   async forContract(
     domainId: number,
@@ -284,14 +285,10 @@ export class InterfaceResolver {
    * still find its interface.
    */
   private async forDeployed(known: KnownInterfaces, domainId: number, id: string, code: string): Promise<ContractInterface | null> {
-    try {
-      const deploy = await remember(this.deployed, this.keyOf(domainId, id), () => this.readDeployed(domainId, id))
-      const iface = deploy?.code === code ? known.byCode.get(deploy.source) : undefined
-      if (iface) await this.keep(code, iface)
-      return iface ?? null
-    } catch {
-      return null
-    }
+    const deploy = await remember(this.deployed, this.keyOf(domainId, id), () => this.readDeployed(domainId, id))
+    const iface = deploy?.code === code ? known.byCode.get(deploy.source) : undefined
+    if (iface) await this.keep(code, iface)
+    return iface ?? null
   }
 
   private async readDeployed(domainId: number, id: string): Promise<{ source: string; code: string } | null> {
@@ -345,14 +342,16 @@ export class InterfaceResolver {
     { current, changes }: CodeSpan,
     next: CodeChange | undefined
   ): Promise<EventRow['iface']> {
+    // Once the code is told, a failed read only means that no interface is known for it.
+    const none = () => null
     for (const change of next ? changes.slice(changes.indexOf(next)) : []) {
       const replaced = await this.returnedBy(change)
-      if (replaced) return this.forCode(known, domainId, id, replaced.first)
+      if (replaced) return this.forCode(known, domainId, id, replaced.first).catch(none)
     }
     // `current` is from an accepted batch, and the last change can be in a later one.
     for (const change of changes.filter((c) => !current || c.batchId > current.batchId).reverse()) {
       const placed = await this.returnedBy(change)
-      if (placed) return this.forCode(known, domainId, id, placed.codeHash, change.batchId)
+      if (placed) return this.forCode(known, domainId, id, placed.codeHash, change.batchId).catch(none)
     }
     return current ? this.forSource(known, id, current.source, current.code) : undefined
   }

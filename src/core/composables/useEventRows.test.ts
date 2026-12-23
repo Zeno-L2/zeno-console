@@ -57,6 +57,24 @@ describe('useEventRows', () => {
     expect(shown(rows)).toEqual([[7n, null], [5n, null], [5n, null]])
   })
 
+  it('keeps the interface of a row when a later lookup tells nothing', async () => {
+    const asked = lookups()
+    const items = shallowRef<EventItem[]>([event('a', 5n)])
+    const rows = scope.run(() => useEventRows(ref(1), items))!
+    asked[0].tell(items.value, iface)
+    for (const fails of [true, false]) {
+      items.value = [event('a', 7n), event('a', 5n)]
+      await flushPromises()
+      if (fails) asked[asked.length - 1].fail()
+      else asked[asked.length - 1].tell(items.value, undefined)
+      await flushPromises()
+      expect(shown(rows)).toEqual([[7n, undefined], [5n, iface]])
+    }
+    // One that is told to have none loses it.
+    asked[asked.length - 1].tell(items.value, null)
+    expect(shown(rows)).toEqual([[7n, null], [5n, null]])
+  })
+
   it('says that no code can be told when the lookup fails', async () => {
     const asked = lookups()
     const items = shallowRef<EventItem[]>([event('a', 5n)])
