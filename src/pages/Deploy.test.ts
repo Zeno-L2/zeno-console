@@ -549,6 +549,20 @@ describe('Deploy page domain', () => {
     w.unmount()
   })
 
+  it('turns Retry off while one reads what it needs', async () => {
+    const w = await render('/deploy?domain=2')
+    await toReview(w)
+    useDeploy().step.value = 4
+    useDeploy().phase.value = 'failed'
+    await flushPromises()
+    expect(button(w, 'Retry')!.attributes('disabled')).toBeUndefined()
+    useDeploy().isRetrying.value = true
+    await flushPromises()
+    expect(button(w, 'Retry')!.attributes('disabled')).toBeDefined()
+    useDeploy().isRetrying.value = false
+    w.unmount()
+  })
+
   it('says at the review how much of an unfinished deploy is left', async () => {
     const w = await render('/deploy?domain=2')
     await toReview(w)

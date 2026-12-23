@@ -389,7 +389,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
               Their record on L1 has expired, so all of them are made again.
             </template>
             <template v-else-if="deploy.continues.value.why === 'unseen'">
-              The node shows no record of them. If it still shows none after a short wait, all of them are made again.
+              The node shows no record of them. The console waits for it for a moment, and may have to make all of them again.
             </template>
           </AlertDescription>
         </Alert>
@@ -477,7 +477,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
       </CardContent>
       <CardFooter v-if="phaseFailed" class="justify-between">
         <Button variant="outline" @click="deploy.discard()">Discard</Button>
-        <Button @click="deploy.retry()">Retry from the failed send</Button>
+        <Button :disabled="deploy.isRetrying.value" @click="deploy.retry()">Retry from the failed send</Button>
       </CardFooter>
     </Card>
 

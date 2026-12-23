@@ -59,6 +59,8 @@ const problems = ref<PreflightProblem[]>([])
 const journal = ref<DeployJournal | null>(null)
 const pending = ref<DeployJournal[]>([])
 const phase = ref<DeployPhase>('idle')
+/** True while a retry reads what it needs, before its first send. */
+const isRetrying = ref(false)
 const error = ref<string | null>(null)
 const isBuilding = ref(false)
 
@@ -280,6 +282,8 @@ export function useDeploy() {
       step.value = 3
     } catch (err) {
       if (request !== planRequest) return
+      // A review that is not complete offers no send.
+      reviewed.value = null
       error.value = err instanceof Error ? err.message : 'The deploy could not be planned.'
     } finally {
       if (request === planRequest) isBuilding.value = false
@@ -320,20 +324,54 @@ export function useDeploy() {
     }
   }
 
+  /** Goes to the result of a deploy whose sends are all made. */
+  function showFinished(finished: DeployJournal) {
+    journal.value = finished
+    phase.value = 'submitted'
+    step.value = 5
+  }
+
+  /** Goes back to the review with a new plan, and says why. When none can be built, the old one stays for another retry. */
+  async function reviewAgain(r: ReviewedPlan, why: string) {
+    await buildPlan(r.domainId)
+    if (reviewed.value && step.value === 3) {
+      phase.value = 'idle'
+      error.value = why
+    } else if (!reviewed.value && step.value === 4) {
+      reviewed.value = r
+    }
+  }
+
   /**
    * Retries from the first step that is not published. When the
    * domain's limits or the payload price changed since the review, it
-   * returns to the review step with a new plan instead.
+   * returns to the review step with a new plan instead. It goes on with
+   * the same deploy and begins no other, which would cost its fee again:
+   * one that another tab has finished shows its result.
    */
   async function retry() {
     const r = reviewed.value
+    if (isRetrying.value || phase.value === 'sending') return
     if (!r) {
       await send()
       return
     }
+    isRetrying.value = true
     try {
+      const mine = journal.value
+      const svc = deployService()
+      const stored = mine && (await svc.journal(mine.id))
+      if (mine && stored && stored.createdAt !== mine.createdAt) {
+        return await reviewAgain(r, 'This deploy was begun again in another tab. Check the new plan, then send.')
+      }
+      if (stored && isFinished(stored)) return showFinished(stored)
+      // Dropped in another tab. Its sends are made all the same.
+      if (mine && !stored && mine.steps.some((s) => s.hash)) await svc.save(mine)
+
       const reads = SettlementService.getInstance()
       const [domain, periphery] = await Promise.all([reads.getDomain(r.domainId), reads.getPeripheryConfig()])
+      // The user has discarded the deploy meanwhile.
+      if (reviewed.value !== r) return
       const config = domain ? settlement.decodeRuntimeConfig(domain.runtimeConfig) : null
       const fee = r.plan.totalSize * (periphery?.znnPerByteOfPayload ?? 0n)
       const changed =
@@ -342,17 +380,14 @@ export function useDeploy() {
         BigInt(config.maxChunkedPayload) < r.plan.totalSize ||
         fee !== r.plan.fee
       if (changed) {
-        await buildPlan(r.domainId)
-        if (reviewed.value) {
-          phase.value = 'idle'
-          error.value = "The payload price or the domain's limits changed since your review. Check the new plan, then send."
-        }
-        return
+        return await reviewAgain(r, "The payload price or the domain's limits changed since your review. Check the new plan, then send.")
       }
     } catch (err) {
       phase.value = 'failed'
       error.value = err instanceof Error ? err.message : 'The deploy could not be checked.'
       return
+    } finally {
+      isRetrying.value = false
     }
     await send()
   }
@@ -445,6 +480,7 @@ export function useDeploy() {
     journal,
     pending,
     phase,
+    isRetrying,
     error,
     isBuilding,
     stepItems,

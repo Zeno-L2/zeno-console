@@ -280,6 +280,7 @@ describe('useDeploy', () => {
           calls.resumed.push(j)
           return 'submitted'
         },
+        rest: async () => null,
       }
       setDeployService(svc as unknown as DeployService)
       return calls
@@ -556,6 +557,14 @@ describe('useDeploy', () => {
         tell()
         await built
         expect([d.blocked.value, d.continues.value]).toEqual([false, rest])
+      })
+
+      it('offers no send when it cannot read how much is left', async () => {
+        const { svc } = await interrupted()
+        const d = await review()
+        vi.spyOn(svc, 'rest').mockRejectedValue(new Error('The node does not answer.'))
+        await d.buildPlan(1)
+        expect([d.reviewed.value, d.error.value]).toEqual([null, 'The node does not answer.'])
       })
 
       it('says nothing of it once the plan is dropped', async () => {
