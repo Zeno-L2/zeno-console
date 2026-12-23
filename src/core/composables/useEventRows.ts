@@ -21,15 +21,19 @@ export function useEventRows(domainId: Ref<number>, items: Ref<EventItem[]>): Re
       const known = new Map(rows.value.filter((row) => !row.isReading).map((row) => [keyOf(row), row.iface]))
       rows.value = events.map((event) => ({ ...event, iface: known.get(keyOf(event)), isReading: !known.has(keyOf(event)) }))
       if (events.length === 0) return
+      const domain = domainId.value
       const tell = (told: EventItem[], iface: EventRow['iface']) => {
-        if (items.value !== events) return
+        // A new batch can come before each look-up is through. The rows that still wait take the answer for an earlier list.
+        const isLate = items.value !== events
+        if (isLate && (iface === undefined || domainId.value !== domain)) return
         const keys = new Set(told.map(keyOf))
-        rows.value = rows.value.map((row) =>
-          keys.has(keyOf(row)) ? { ...row, iface: iface === undefined ? known.get(keyOf(row)) : iface, isReading: false } : row
-        )
+        rows.value = rows.value.map((row) => {
+          if (!keys.has(keyOf(row)) || (isLate && !row.isReading)) return row
+          return { ...row, iface: iface === undefined ? row.iface : iface, isReading: false }
+        })
       }
       try {
-        await InterfaceResolver.getInstance().forEvents(domainId.value, events, tell)
+        await InterfaceResolver.getInstance().forEvents(domain, events, tell)
       } catch {
         // The registry could not be read, so no code is told.
         tell(events, undefined)

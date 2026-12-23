@@ -19,8 +19,8 @@ export function useReceiptInterface(receipt: Ref<ReceiptResult | null | undefine
       const found = await InterfaceResolver.getInstance().forContract(r.domainId, r.receipt.contractId, r.receipt)
       if (found && wrote === now) iface.value = found
     } catch {
-      // A final receipt is not read again, so this has to try again by itself.
-      if (receipt.value === r) retry = setTimeout(() => look(r), LOOKUP_RETRY_MS)
+      // A final receipt is not read again, so its look-up has to be made again from here.
+      if (receipt.value === r && r.tag === 'finalized') retry = setTimeout(() => look(r), LOOKUP_RETRY_MS)
     }
   }
 

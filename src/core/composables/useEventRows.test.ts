@@ -42,7 +42,7 @@ describe('useEventRows', () => {
     expect(rows.value[2]).toMatchObject({ contractId: 'a', eventIndex: 1, batchId: 1n })
   })
 
-  it('keeps what a row has while the list is read again, and drops an answer for the list before', async () => {
+  it('keeps what a row has while the list is read again', async () => {
     const asked = lookups()
     const items = shallowRef<EventItem[]>([event('a', 5n), event('b', 5n)])
     const rows = scope.run(() => useEventRows(ref(1), items))!
@@ -51,10 +51,34 @@ describe('useEventRows', () => {
     items.value = [event('a', 7n), event('a', 5n, { batchId: 2n }), event('b', 5n)]
     await flushPromises()
     expect(shown(rows)).toEqual([[7n, 'reading'], [5n, iface], [5n, 'reading']])
-    asked[0].tell([event('b', 5n)], iface)
-    expect(shown(rows)).toEqual([[7n, 'reading'], [5n, iface], [5n, 'reading']])
     asked[1].tell(items.value, null)
     expect(shown(rows)).toEqual([[7n, null], [5n, null], [5n, null]])
+  })
+
+  it('gives the rows that still wait the answer for an earlier list', async () => {
+    const asked = lookups()
+    const domain = ref(1)
+    const [a, b, c] = [event('a', 5n), event('b', 5n), event('c', 5n)]
+    const items = shallowRef<EventItem[]>([a, b, c])
+    const rows = scope.run(() => useEventRows(domain, items))!
+    items.value = [event('a', 7n), a, b, c]
+    await flushPromises()
+    asked[1].tell([b], null)
+    asked[0].tell([a, b], iface)
+    asked[0].tell([c], undefined)
+    expect(shown(rows)).toEqual([[7n, 'reading'], [5n, iface], [5n, null], [5n, 'reading']])
+    // What it gave stays when the later one tells nothing.
+    asked[1].tell([a, c], undefined)
+    expect(shown(rows)).toEqual([[7n, 'reading'], [5n, iface], [5n, null], [5n, undefined]])
+
+    // The same id in another domain is another contract.
+    domain.value = 2
+    items.value = []
+    await flushPromises()
+    items.value = [event('a', 7n)]
+    await flushPromises()
+    asked[1].tell([event('a', 7n)], iface)
+    expect(shown(rows)).toEqual([[7n, 'reading']])
   })
 
   it('keeps the interface of a row when a later lookup tells nothing', async () => {
