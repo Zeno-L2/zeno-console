@@ -33,6 +33,7 @@ import { formatValue, useTxTracker } from '@/core'
 import { TriangleAlertIcon } from '@lucide/vue'
 import PayloadForm from '@/components/PayloadForm.vue'
 import { useContractCall } from '@/core/composables/useContractCall'
+import { useReceiptInterface } from '@/core/composables/useReceiptInterface'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 
 const props = defineProps<{
@@ -71,6 +72,8 @@ watch(call.sentHash, (hash) => {
 const showArgErrors = computed(() => call.simulation.value !== null || call.error.value !== null)
 const sim = computed(() => call.details.value)
 const receipt = computed(() => tracker.state.value?.receipt)
+/** The contract can be upgraded while the card stays, so `iface` does not do for it. */
+const receiptIface = useReceiptInterface(receipt)
 </script>
 
 <template>
@@ -224,7 +227,7 @@ const receipt = computed(() => tracker.state.value?.receipt)
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <ReceiptView v-if="receipt" :receipt="receipt" :iface="iface" :proof="tracker.state.value?.proof" />
+        <ReceiptView v-if="receipt" :receipt="receipt" :iface="receiptIface" :proof="tracker.state.value?.proof" />
         <p v-else class="text-sm text-muted-foreground">Waiting for the receipt.</p>
       </CardContent>
     </Card>

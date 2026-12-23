@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { Alert, AlertDescription, AlertTitle, Card, CardContent, CardDescription, CardHeader, CardTitle } from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
-import type { ContractInterface } from 'zeno-client'
-import { InterfaceResolver, bindingsChecked, fieldsChecked, useTxTracker } from '@/core'
+import { bindingsChecked, fieldsChecked, useReceiptInterface, useTxTracker } from '@/core'
 import { ReceiptView, SendStages } from '@/components'
 import { useLiveHead } from '@/core'
 import InconsistentBanner from '@/components/InconsistentBanner.vue'
@@ -12,7 +11,6 @@ import RpcJson from '@/components/RpcJson.vue'
 
 const route = useRoute()
 const { state, track } = useTxTracker()
-const iface = ref<ContractInterface | null>(null)
 
 const sendHash = computed(() => String(route.params.sendHash ?? '').toLowerCase())
 const valid = computed(() => /^[0-9a-f]{64}$/.test(sendHash.value))
@@ -22,25 +20,7 @@ const bound = computed(() => bindingsChecked(state.value?.proof))
 
 watch(sendHash, (hash) => track(hash), { immediate: true })
 
-// The interface known for the code that ran, which an upgrade since then does not change.
-watch(
-  () => (receipt.value ? ([receipt.value.domainId, receipt.value.receipt.contractId, receipt.value.receipt.codeHash] as const) : null),
-  async (key) => {
-    if (!key) {
-      iface.value = null
-      return
-    }
-    let found: ContractInterface | null = null
-    try {
-      found = await InterfaceResolver.getInstance().forContract(...key)
-    } catch {
-      // The registry could not be read; the receipt stays raw.
-    }
-    const now = receipt.value
-    if (now?.domainId === key[0] && now.receipt.contractId === key[1] && now.receipt.codeHash === key[2]) iface.value = found
-  },
-  { immediate: true }
-)
+const iface = useReceiptInterface(receipt)
 
 const head = useLiveHead(computed(() => receipt.value?.domainId ?? null))
 </script>

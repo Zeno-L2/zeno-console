@@ -4,7 +4,7 @@ import type { ReceiptResult } from 'zeno-client'
 import { h } from 'vue'
 import { TooltipProvider } from 'nom-ui-vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { setTrackerFactory } from '@/core'
+import { InterfaceResolver, setTrackerFactory } from '@/core'
 import type { TxTrackerService } from '@/core'
 import { CONTRACT_ID, connectWallet, disconnectWallet, iface, simulation, useSimulateGateway } from '@/core/composables/call-test-helpers'
 import { useSettings } from '@/core/composables/useSettings'
@@ -136,5 +136,28 @@ describe('CallTab', () => {
     await vi.waitFor(() => expect(sent.find('[data-slot="receipt-check-failed"]').exists()).toBe(true))
     expect(sent.find('[data-slot="verification-badge"]').attributes('data-state')).toBe('inconsistent')
     expect(sent.text()).toContain('Gas used (unchecked)')
+  })
+
+  it('reads the receipt of the sent call with the interface of the code that ran, not of the code since an upgrade', async () => {
+    const ran = { ...iface, events: [{ ...iface.events[0], fields: [{ name: 'height', type: 'u64', indexed: false }] }] }
+    const forContract = vi.spyOn(InterfaceResolver.prototype, 'forContract').mockResolvedValue(ran)
+    const recorded = result<ReceiptResult>('getReceipt success')
+    const event = { contractId: CONTRACT_ID, inputIndex: 1n, eventIndex: 0, topics: [iface.events[0].topic], data: '0000000000000005' }
+    setTrackerFactory(
+      () =>
+        ({
+          follow: (_hash: string, onUpdate: (state: unknown) => void) => {
+            onUpdate({ sendHash: 'ab'.repeat(32), stage: 'received', receipt: { ...recorded, events: [event] }, proof: { state: 'verified' } })
+            return () => undefined
+          },
+        }) as unknown as TxTrackerService
+    )
+    await connectWallet()
+    const w = await render()
+    await w.find('#arg-amount').setValue('5')
+    await w.findAll('button').find((b) => b.text() === 'Send')?.trigger('click')
+    await vi.waitFor(() => expect(w.find('[data-slot="sent"]').text()).toMatch(/Added.*height/))
+    expect(w.find('[data-slot="sent"]').text()).not.toMatch(/Added.*amount/)
+    expect(forContract).toHaveBeenCalledWith(recorded.domainId, recorded.receipt.contractId, recorded.receipt.codeHash)
   })
 })

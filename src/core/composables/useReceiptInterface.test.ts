@@ -1,0 +1,55 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
+import { effectScope, shallowRef } from 'vue'
+import type { ContractInterface, ReceiptResult } from 'zeno-client'
+import { InterfaceResolver } from '../interface-resolver'
+import { iface } from './call-test-helpers'
+import { useReceiptInterface } from './useReceiptInterface'
+
+const receiptOf = (codeHash: string, over: Record<string, unknown> = {}) =>
+  ({ domainId: 1, receipt: { contractId: 'c1', codeHash }, ...over }) as unknown as ReceiptResult
+
+describe('useReceiptInterface', () => {
+  const scope = effectScope()
+  afterEach(() => vi.restoreAllMocks())
+
+  /** Every lookup, answered by hand. */
+  function lookups() {
+    const asked: { key: unknown[]; answer: (iface: ContractInterface | null) => void; fail: () => void }[] = []
+    vi.spyOn(InterfaceResolver.prototype, 'forContract').mockImplementation(
+      (...key) => new Promise((answer, reject) => asked.push({ key, answer, fail: () => reject(new Error('down')) }))
+    )
+    return asked
+  }
+
+  it('looks up the code of the receipt, once while the receipt only moves to another batch or tag', async () => {
+    const asked = lookups()
+    const receipt = shallowRef<ReceiptResult | null>(null)
+    const found = scope.run(() => useReceiptInterface(receipt))!
+    expect(asked).toHaveLength(0)
+    receipt.value = receiptOf('a1')
+    await flushPromises()
+    expect(asked.map((a) => a.key)).toEqual([[1, 'c1', 'a1']])
+    asked[0].answer(iface)
+    await flushPromises()
+    expect(found.value).toBe(iface)
+    receipt.value = receiptOf('a1', { batchId: 4n, tag: 'finalized' })
+    await flushPromises()
+    expect([asked.length, found.value]).toEqual([1, iface])
+    receipt.value = null
+    await flushPromises()
+    expect(found.value).toBeNull()
+  })
+
+  it('drops an answer for another receipt, and gives none when the lookup fails', async () => {
+    const asked = lookups()
+    const receipt = shallowRef<ReceiptResult | null>(receiptOf('a1'))
+    const found = scope.run(() => useReceiptInterface(receipt))!
+    receipt.value = receiptOf('b2')
+    await flushPromises()
+    asked[1].fail()
+    asked[0].answer(iface)
+    await flushPromises()
+    expect(found.value).toBeNull()
+  })
+})
