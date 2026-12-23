@@ -1,9 +1,9 @@
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { SettlementService } from '../settlement-service'
 import type { SettlementDomainInfo } from 'znn-typescript-sdk'
 import { useNetwork } from './useNetwork'
 import { useSettlement } from './useSettlement'
-import { effectOf, evaluateProposal, executeProblem } from '../admin-actions'
+import { effectOf, evaluateProposal, executeProblem, registerProblem } from '../admin-actions'
 import type { AdminAction, ProposalState, SendEffect, TimedMethod } from '../admin-actions'
 import type { NetworkRules } from '../../config'
 import { isAdminAddress } from '../admin-gate'
@@ -19,9 +19,11 @@ const lastRefused = ref(false)
 /** What the last send was: a pause, or a change by its method. Its outcome belongs there. */
 const lastSender = ref<TimedMethod | 'pause' | null>(null)
 
-/** Domain records for the due-call check, replaced on each write. */
+/** Domain records for the checks of a RegisterDomain, replaced on each write. */
 const records = shallowRef<Map<number, SettlementDomainInfo | null>>(new Map())
-const loading = new Map<number, Promise<void>>()
+/** The node they are from. */
+let recordsFrom = ''
+const loading = new Map<string, Promise<void>>()
 
 let service: AdminService | null = null
 
@@ -41,7 +43,7 @@ export interface Evaluation {
   key: string | null
   hash: string | null
   state: ProposalState | null
-  /** What a send of the values does; null until the domain's record is read. */
+  /** What a send of the values does; null until what Settlement stores of the domain is read. */
   effect: SendEffect | null
   /** Why a send would fail or do more than the form says, or null. */
   blocked: string | null
@@ -56,13 +58,27 @@ export function useAdmin() {
   const administrator = computed(() => network.rules.value?.administrator ?? null)
   const isAdmin = computed(() => isAdminAddress(wallet.address.value, administrator.value))
 
+  // Another network can have another domain under the same id.
+  watch(
+    network.currentNode,
+    (node) => {
+      if (node === recordsFrom) return
+      recordsFrom = node
+      records.value = new Map()
+    },
+    { immediate: true }
+  )
+
   /** Reads the domain's record into the cache; an error adds none. */
-  function loadDomain(domainId: number): Promise<void> {
-    const running = loading.get(domainId)
+  function loadRecord(domainId: number): Promise<void> {
+    const node = network.currentNode.value
+    const key = `${node} ${domainId}`
+    const running = loading.get(key)
     if (running) return running
     const read = (async () => {
       try {
         const record = await SettlementService.getInstance().getDomain(domainId)
+        if (network.currentNode.value !== node) return
         records.value = new Map(records.value).set(domainId, record)
       } catch {
         // No entry: the evaluation says the record was not read.
@@ -72,11 +88,17 @@ export function useAdmin() {
           records.value = next
         }
       } finally {
-        loading.delete(domainId)
+        loading.delete(key)
       }
     })()
-    loading.set(domainId, read)
+    loading.set(key, read)
     return read
+  }
+
+  /** Reads what a RegisterDomain send depends on. For a new domain that is also whether the one before it exists. */
+  async function loadDomain(domainId: number): Promise<void> {
+    await loadRecord(domainId)
+    if (records.value.get(domainId) === null && domainId > 1) await loadRecord(domainId - 1)
   }
 
   /** Parses the typed values and matches them to the challenge pending under their key. */
@@ -87,15 +109,19 @@ export function useAdmin() {
       const state = settlement.frontierHeight.value === 0 ? null : evaluateProposal(hashed, settlement.challenges.value, settlement.frontierHeight.value)
       const domainId = (params as { domainId?: number }).domainId
       const record = domainId === undefined ? undefined : records.value.get(domainId)
-      const unread = action.method === 'RegisterDomain' && record === undefined
+      const previous = domainId === undefined || domainId === 1 ? null : records.value.get(domainId - 1)
+      const unread = action.method === 'RegisterDomain' && (record === undefined || (record === null && previous === undefined))
       const effect = unread ? null : effectOf(action.method, params, record ?? null)
       let blocked: string | null = null
       if (state?.kind === 'ready') {
         blocked = executeProblem(action.method, params, record ?? null, settlement.challenges.value, settlement.frontierHeight.value)
       } else if (effect === null) {
-        blocked = `The console has not read domain ${domainId}'s record, so it cannot tell what this send does.`
-      } else if (!effect.registers && effect.status === null && !effect.challenge) {
-        blocked = `Domain ${domainId} already has this runtime config and status, so Settlement refuses the send.`
+        blocked =
+          record === null
+            ? `The console has not read whether domain ${(domainId as number) - 1} is registered, so it cannot tell whether Settlement takes a new one.`
+            : `The console has not read domain ${domainId}'s record, so it cannot tell what this send does.`
+      } else if (action.method === 'RegisterDomain') {
+        blocked = registerProblem(params, record ?? null, !!previous, settlement.challenges.value, settlement.frontierHeight.value)
       }
       return { problem: null, key: hashed.key, hash: hashed.hash, state, effect, blocked }
     } catch (err) {
@@ -189,5 +215,5 @@ export function useAdmin() {
   const pause = (request: PauseRequest) => run('pause', (rules) => adminService().pause(request, rules))
   const saved = (key: string): Promise<SavedProposal | null> => adminService().saved(key)
 
-  return { administrator, records, loadDomain, isAdmin, isSending, error, lastHash, lastRefused, lastSender, challenges: settlement.challenges, frontierHeight: settlement.frontierHeight, evaluate, send, pause, saved, loadOverview: settlement.loadOverview }
+  return { administrator, records, loadRecord, loadDomain, isAdmin, isSending, error, lastHash, lastRefused, lastSender, executors: settlement.executors, challenges: settlement.challenges, frontierHeight: settlement.frontierHeight, evaluate, send, pause, saved, loadOverview: settlement.loadOverview }
 }

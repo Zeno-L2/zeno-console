@@ -48,15 +48,22 @@ const executable = computed(() => state.value !== null && canExecute(state.value
 const waiting = computed(() => state.value === null || state.value.kind === 'pending' || blocked.value !== null)
 const different = computed(() => state.value?.kind === 'different')
 
+/** The executors that keep Settlement from taking a new domain with one proposer. Those of inactive pillars do not count there. */
+const activeExecutors = computed(() => admin.executors.value.filter((e) => e.status === settlement.ExecutorStatus.ACTIVE).length)
+const singleRefused = computed(
+  () => effect.value?.registers === true && texts.proposerPolicy === String(settlement.ProposerPolicy.SINGLE) && activeExecutors.value > 1
+)
+
 // What a RegisterDomain send does depends on the domain's stored
-// record. The watch reads it when the cache has none, and again after
-// a send empties the cache.
+// record, and for a new domain on the one before it. The watch reads
+// what the cache lacks, and again after a send empties the cache.
 watch(
   () => [evaluation.value, admin.records.value] as const,
   () => {
-    if (props.action.method !== 'RegisterDomain' || state.value === null) return
+    if (props.action.method !== 'RegisterDomain' || state.value === null || evaluation.value.effect !== null) return
     const domainId = Number(texts.domainId)
-    if (!admin.records.value.has(domainId)) void admin.loadDomain(domainId)
+    // A read that fails changes no record, so it is not made again at once.
+    void admin.loadRecord(admin.records.value.has(domainId) ? domainId - 1 : domainId)
   },
   { immediate: true }
 )
@@ -151,18 +158,22 @@ const label = computed(() => {
         <Badge v-else-if="state.kind === 'lapsed'" variant="warning">Lapsed at height {{ state.expiresAtHeight }}</Badge>
         <Badge v-else variant="warning">A different proposal is pending</Badge>
 
-        <Alert v-if="effect?.registers" variant="destructive" data-slot="admin-at-once">
+        <Alert v-if="effect?.registers && blocked === null" variant="destructive" data-slot="admin-at-once">
           <TriangleAlertIcon />
           <div>
             <AlertTitle>This send registers the domain at once</AlertTitle>
             <AlertDescription>
               There is no delay and no second send. The domain's runtime kind, genesis state root and
               proposer policy can never change afterwards.
+              <template v-if="singleRefused">
+                Settlement refuses the policy {{ settlement.ProposerPolicy.SINGLE }}, a single proposer, while more than one
+                executor is active. {{ activeExecutors }} are registered as active.
+              </template>
             </AlertDescription>
           </div>
         </Alert>
         <Alert
-          v-else-if="effect && effect.status !== null && state.kind !== 'pending' && state.kind !== 'ready'"
+          v-else-if="effect && effect.status !== null && blocked === null && state.kind !== 'pending' && state.kind !== 'ready'"
           variant="destructive"
           data-slot="admin-at-once"
         >
@@ -176,7 +187,7 @@ const label = computed(() => {
             </AlertDescription>
           </div>
         </Alert>
-        <Alert v-if="state.kind === 'none' && effect?.challenge && effect.status === null">
+        <Alert v-if="state.kind === 'none' && effect?.challenge && effect.status === null && blocked === null">
           <AlertTitle>The send succeeds with no visible change</AlertTitle>
           <AlertDescription>
             A first send only records the proposal's hash. The change applies when you send the same

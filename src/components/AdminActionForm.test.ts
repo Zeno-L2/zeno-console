@@ -3,7 +3,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { h, shallowRef } from 'vue'
 import { TooltipProvider } from 'nom-ui-vue'
 import { Hash, SettlementTimeChallenge, settlement } from 'znn-typescript-sdk'
-import { SettlementService, useSettings, useSettlement } from '@/core'
+import { SettlementService, useNetwork, useSettings, useSettlement } from '@/core'
 import { fakeZenonService } from '../../test/rpc-fixture'
 import { DEVNET_ADMIN, connectWallet, disconnectWallet, setNodeChain } from '@/core/composables/call-test-helpers'
 import { NETWORK_RULES } from '@/config'
@@ -413,10 +413,12 @@ describe('AdminActionForm', () => {
         maxReturnData: 2048,
       })
     )
-    const recordOf = (t: Record<string, string>, over: Record<string, number | Buffer> = {}) => {
+    const recordOf = (t: Record<string, string>, over: Record<string, number | bigint | Buffer> = {}) => {
       const p = paramsOf(t)
       return {
         runtimeConfig: STORED_CONFIG,
+        runtimeKind: p.runtimeKind,
+        genesisStateRoot: p.genesisStateRoot,
         proposerPolicy: p.proposerPolicy as number,
         finalityModel: p.finalityModel as number,
         status: p.status as number,
@@ -441,14 +443,18 @@ describe('AdminActionForm', () => {
       challenges?: SettlementTimeChallenge[]
       /** When true, the challenge list read rejects. */
       failOverview?: boolean
+      /** What is stored for the domain before it. By default it is registered. */
+      previous?: null
+      /** When true, the read of the domain before it rejects. */
+      failPrevious?: boolean
     }) {
       const svc = new SettlementService(fakeZenonService(1000).service)
       const reads: number[] = []
       vi.spyOn(svc, 'getDomain').mockImplementation(async (id: number) => {
         reads.push(id)
         await box.hold
-        if (box.failRead) throw new Error('node down')
-        return box.record as never
+        if (box.failRead || (box.failPrevious && id !== 30)) throw new Error('node down')
+        return (id === 30 ? box.record : 'previous' in box ? box.previous : { domainId: id }) as never
       })
       // The overview read after a send keeps the due challenge in view.
       vi.spyOn(svc, 'getTimeChallenges').mockImplementation(async () => {
@@ -785,6 +791,96 @@ describe('AdminActionForm', () => {
       await vi.waitFor(() => expect(submit(w).attributes('disabled')).toBeDefined())
       expect(w.find('[data-slot="admin-blocked"]').exists()).toBe(false)
       expect(w.find('[data-slot="admin-state"]').exists()).toBe(pending !== 'nothing')
+    })
+
+    const { SINGLE, ROUND_ROBIN } = settlement.ProposerPolicy
+    it.each<[string, Record<string, string>, Record<string, number | Buffer> | null, string]>([
+      ['other delays', { withdrawalDelay: '100801' }, { withdrawalDelay: 100800 }, "withdrawalDelay 100801 differs from the domain's 100800."],
+      ['other delays and the stored status', { withdrawalDelay: '100801', status: '0' }, { withdrawalDelay: 100800 }, 'withdrawalDelay 100801 differs'],
+      ['another proposer policy', { proposerPolicy: String(ROUND_ROBIN) }, { proposerPolicy: SINGLE }, `proposerPolicy ${ROUND_ROBIN} differs from the stored ${SINGLE}.`],
+      ['an id that is not the next', {}, null, 'Domain 29 is not registered.'],
+    ])('promises nothing of a send with %s, which Settlement refuses', async (_what, over, stored, reason) => {
+      const t = rtexts({ status: '1', ...over })
+      nodeWith({ record: stored && recordOf(t, { status: 0, ...stored }), previous: null })
+      const sends = liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = []
+      const w = await render(register)
+      await fill(w, t)
+      await vi.waitFor(() => expect(w.find('[data-slot="admin-blocked"]').text()).toContain(reason))
+      expect(atOnce(w).exists()).toBe(false)
+      expect(w.text()).not.toContain(PROPOSES)
+      expect(w.findAll('button').at(-1)!.attributes('disabled')).toBeDefined()
+      await useAdmin().send(register, t)
+      expect(sends).toEqual([])
+      expect(useAdmin().error.value).toContain(reason)
+    })
+
+    it('does not ask again at once for a record that cannot be read', async () => {
+      const t = rtexts()
+      const box = { record: null as ReturnType<typeof recordOf> | null, failPrevious: true }
+      const reads = nodeWith(box)
+      liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = []
+      const w = await render(register)
+      await fill(w, t)
+      await vi.waitFor(() => expect(reads).toContain(29))
+      for (let i = 0; i < 5; i++) await flushPromises()
+      expect(reads).toEqual([30, 29])
+      expect(w.find('[data-slot="admin-blocked"]').text()).toContain('has not read whether domain 29 is registered')
+      box.failPrevious = false
+      s.frontierHeight.value++
+      await vi.waitFor(() => expect(atOnce(w).text()).toContain('This send registers the domain at once'))
+      expect(reads).toEqual([30, 29, 29])
+    })
+
+    it('says that a single proposer is refused while more than one executor is active', async () => {
+      const t = rtexts()
+      nodeWith({ record: null })
+      liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = []
+      const [active, leaving] = [settlement.ExecutorStatus.ACTIVE, settlement.ExecutorStatus.ACTIVE + 1]
+      const w = await render(register)
+      await fill(w, t)
+      await vi.waitFor(() => expect(atOnce(w).exists()).toBe(true))
+      const note = async (statuses: number[], proposerPolicy: number) => {
+        s.executors.value = statuses.map((status) => ({ status })) as never
+        await fill(w, { proposerPolicy: String(proposerPolicy) })
+        return atOnce(w).text().replace(/\s+/g, ' ')
+      }
+      expect(await note([active, active], SINGLE)).toContain(`Settlement refuses the policy ${SINGLE}, a single proposer, while more than one executor is active. 2 are registered as active.`)
+      expect(await note([active, leaving], SINGLE)).not.toContain('single proposer')
+      expect(await note([active, active], ROUND_ROBIN)).not.toContain('single proposer')
+      s.executors.value = []
+    })
+
+    it('asks another node anew, and drops the late answer of the one before', async () => {
+      const t = rtexts()
+      const { currentNode } = useNetwork()
+      const before = currentNode.value
+      const stored = recordOf(t, { runtimeConfig: DEFAULT_CONFIG })
+      const box = { record: stored as ReturnType<typeof recordOf> | null, hold: undefined as Promise<void> | undefined }
+      const reads = nodeWith(box)
+      liveService(async () => 'cd'.repeat(32))
+      s.challenges.value = []
+      const w = await render(register)
+      await fill(w, t)
+      await vi.waitFor(() => expect(w.find('[data-slot="admin-blocked"]').text()).toContain('Domain 30 already has'))
+
+      let release: () => void = () => undefined
+      box.hold = new Promise<void>((resolve) => (release = resolve))
+      const admin = useAdmin()
+      const late = admin.loadDomain(30)
+      const asked = reads.length
+      Object.assign(box, { record: null, hold: undefined })
+      currentNode.value = 'ws://other'
+      await vi.waitFor(() => expect(atOnce(w).text()).toContain('This send registers the domain at once'))
+      expect(reads.slice(asked)).toEqual([30, 29])
+      box.record = stored
+      release()
+      await late
+      expect(admin.records.value.get(30)).toBeNull()
+      currentNode.value = before
+      await flushPromises()
     })
 
     it('says that only the runtime config waits when a send changes the status too', async () => {

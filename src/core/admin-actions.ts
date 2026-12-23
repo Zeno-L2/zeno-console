@@ -478,6 +478,64 @@ export function effectOf(
   }
 }
 
+/** The params a RegisterDomain call is checked by. */
+type RegisterDomainParams = settlement.SettlementChallengeParams['RegisterDomain'] & {
+  proposerPolicy: number
+  finalityModel: number
+  status: number
+}
+
+/** The fields no call can change once the domain is registered. */
+const IDENTITY_FIELDS = ['proposerPolicy', 'finalityModel', 'runtimeKind', 'genesisStateRoot'] as const
+
+/** The field that differs from the stored one although no call can change it, or null. */
+function identityProblem(
+  p: RegisterDomainParams,
+  record: Partial<Pick<SettlementDomainInfo, (typeof IDENTITY_FIELDS)[number]>>
+): string | null {
+  const field = IDENTITY_FIELDS.find((f) => String(p[f]) !== String(record[f]))
+  return field ? `${field} ${p[field]} differs from the stored ${record[field]}. Settlement refuses the call.` : null
+}
+
+/** Settlement takes no runtime change while the domain's delays are about to change. */
+const delaysPending = (domainId: number, challenges: SettlementTimeChallenge[], frontierHeight: number): string | null =>
+  challenges.some((c) => c.methodName === `SetDomainConfig/${domainId}` && !c.isExpired && frontierHeight < c.expiresAtHeight)
+    ? 'A SetDomainConfig change is pending for this domain, so Settlement refuses a runtime change until it completes or lapses.'
+    : null
+
+/**
+ * Why Settlement would refuse a RegisterDomain call of which none is due,
+ * or null when it takes the call. `record` is what it stores for the
+ * domain, null when that is not registered. `previous` says whether the
+ * domain with the id before it is.
+ */
+export function registerProblem(
+  params: unknown,
+  record: SettlementDomainInfo | null,
+  previous: boolean,
+  challenges: SettlementTimeChallenge[],
+  frontierHeight: number
+): string | null {
+  const p = params as RegisterDomainParams
+  if (record === null) {
+    return previous || p.domainId === 1
+      ? null
+      : `Domain ${p.domainId - 1} is not registered. Settlement takes new domains only in the order of their ids.`
+  }
+  const identity = identityProblem(p, record)
+  if (identity) return identity
+  for (const field of ['withdrawalDelay', 'runtimeUpgradeDelay'] as const) {
+    if (p[field] !== BigInt(record[field])) {
+      return `${field} ${p[field]} differs from the domain's ${record[field]}. Settlement refuses the call. "${actionFor('SetDomainConfig').title}" changes the delays.`
+    }
+  }
+  const [now, next] = [record.runtimeConfig, p.runtimeConfig].map((c) => settlement.decodeRuntimeConfig(c).maxStateValueSize)
+  if (next < now) return `maxStateValueSize ${next} is below the domain's ${now}. Settlement refuses the call, because a stored value can be that large.`
+  const { status, challenge } = effectOf('RegisterDomain', params, record)
+  if (status === null && !challenge) return `Domain ${p.domainId} already has this runtime config and status, so Settlement refuses the send.`
+  return challenge ? delaysPending(p.domainId, challenges, frontierHeight) : null
+}
+
 /**
  * Why Settlement would refuse, or do more than, a due RegisterDomain
  * call, read from the domain's record and the pending challenges; null
@@ -494,14 +552,11 @@ export function executeProblem(
   frontierHeight: number
 ): string | null {
   if (method !== 'RegisterDomain') return null
-  const p = params as settlement.SettlementChallengeParams['RegisterDomain'] & {
-    proposerPolicy: number
-    finalityModel: number
-    status: number
-  }
+  const p = params as RegisterDomainParams
   if (record === null) {
     return `The console has not read domain ${p.domainId}'s record, so it cannot check what Settlement compares.`
   }
+  // The hash of a due proposal covers the rest of the identity.
   for (const field of ['proposerPolicy', 'finalityModel'] as const) {
     if (p[field] !== record[field]) {
       return `${field} ${p[field]} differs from the stored ${record[field]}. Settlement refuses the call.`
@@ -512,10 +567,8 @@ export function executeProblem(
       return `${field} ${p[field]} differs from the domain's ${record[field]}. Settlement refuses the call; the domain's delays changed since the proposal.`
     }
   }
-  const key = `SetDomainConfig/${p.domainId}`
-  if (challenges.some((c) => c.methodName === key && !c.isExpired && frontierHeight < c.expiresAtHeight)) {
-    return 'A SetDomainConfig change is pending for this domain, so Settlement refuses a runtime change until it completes or lapses.'
-  }
+  const pending = delaysPending(p.domainId, challenges, frontierHeight)
+  if (pending) return pending
   if (p.status !== record.status) {
     return `Status ${p.status} differs from the domain's status ${record.status}. Settlement applies a status change at once, outside the challenge. Enter ${record.status} to execute only the pending change, and send the status change on its own.`
   }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Hash, SettlementTimeChallenge, settlement } from 'znn-typescript-sdk'
+import { registerProblem } from './admin-actions'
 import { NETWORK_RULES } from '../config'
 import { TIMED_ACTIONS, actionFor, canExecute, delayText, evaluateProposal, executeProblem, hashOf, runtimeConfigProblem } from './admin-actions'
 
@@ -403,6 +404,61 @@ describe('admin actions', () => {
       const state = evaluateProposal(hashed, [challenge(hashed.key, other, 1800)], 5000)
       expect(state).toEqual({ kind: 'different', dueHeight: 1800, pendingHash: other })
       expect(canExecute(state)).toBe(false)
+    })
+  })
+
+  describe('registerProblem', () => {
+    const a = actionFor('RegisterDomain')
+    const { SINGLE, ROUND_ROBIN } = settlement.ProposerPolicy
+    const texts = (over: Record<string, string> = {}) => ({
+      ...Object.fromEntries(a.fields.map((f) => [f.key, f.default ?? ''])),
+      domainId: '3', genesisStateRoot: 'ab'.repeat(32), withdrawalDelay: '100800', runtimeUpgradeDelay: '110000', ...over,
+    })
+    const params = (over: Record<string, string> = {}) => a.parse(texts(over) as never, R1) as unknown as Record<string, unknown>
+    const config = (maxStateValueSize: number) =>
+      Buffer.from(settlement.encodeRuntimeConfig({ ...settlement.decodeRuntimeConfig(params().runtimeConfig as Uint8Array), maxStateValueSize }))
+    /** What Settlement stores when it registered the default params. */
+    const stored = (over: Record<string, unknown> = {}) =>
+      ({ ...params(), runtimeConfig: Buffer.from(params().runtimeConfig as Uint8Array), withdrawalDelay: 100800, runtimeUpgradeDelay: 110000, ...over }) as never
+    const pending = [challenge('SetDomainConfig/3', 'cd'.repeat(32), 500, 2000)]
+    const check = (over: Record<string, string>, record: never | null = stored(), previous = false, challenges: SettlementTimeChallenge[] = []) =>
+      registerProblem(params(over), record, previous, challenges, 1000)
+    const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex')
+
+    it('takes a new domain only with the next id', () => {
+      expect(check({}, null, true)).toBeNull()
+      expect(check({}, null)).toBe('Domain 2 is not registered. Settlement takes new domains only in the order of their ids.')
+      expect(check({ domainId: '1' }, null)).toBeNull()
+    })
+
+    it('takes another status, another runtime config, and both', () => {
+      const larger = hex(config(16385))
+      expect(check({ status: '1' })).toBeNull()
+      expect(check({ runtimeConfig: larger })).toBeNull()
+      expect(check({ status: '1', runtimeConfig: larger })).toBeNull()
+    })
+
+    it.each<[string, Record<string, string>, string]>([
+      ['the proposer policy', { proposerPolicy: String(ROUND_ROBIN) }, `proposerPolicy ${ROUND_ROBIN} differs from the stored ${SINGLE}. Settlement refuses the call.`],
+      ['the runtime kind', { runtimeKind: '1' }, 'runtimeKind 1 differs from the stored 0. Settlement refuses the call.'],
+      ['the genesis state root', { genesisStateRoot: 'cd'.repeat(32) }, `genesisStateRoot ${'cd'.repeat(32)} differs from the stored ${'ab'.repeat(32)}. Settlement refuses the call.`],
+      ['the withdrawal delay', { withdrawalDelay: '100801' }, 'withdrawalDelay 100801 differs from the domain\'s 100800. Settlement refuses the call. "Set domain delays" changes the delays.'],
+      ['the upgrade delay', { runtimeUpgradeDelay: '110001' }, 'runtimeUpgradeDelay 110001 differs from the domain\'s 110000. Settlement refuses the call. "Set domain delays" changes the delays.'],
+    ])('names %s, which no such call can change', (_field, over, text) => {
+      expect(check({ status: '1', ...over })).toBe(text)
+    })
+
+    it('names a maxStateValueSize that goes down', () => {
+      expect(check({ runtimeConfig: hex(config(16383)) })).toBe("maxStateValueSize 16383 is below the domain's 16384. Settlement refuses the call, because a stored value can be that large.")
+    })
+
+    it('says that nothing would change', () => {
+      expect(check({})).toBe('Domain 3 already has this runtime config and status, so Settlement refuses the send.')
+    })
+
+    it('refuses only a runtime change while the delays are about to change', () => {
+      expect(check({ runtimeConfig: hex(config(16385)) }, stored(), false, pending)).toMatch(/^A SetDomainConfig change is pending/)
+      expect(check({ status: '1' }, stored(), false, pending)).toBeNull()
     })
   })
 
