@@ -3,6 +3,7 @@ import { Hash, QSR_ZTS, SETTLEMENT_ADDRESS, TokenStandard, ZNN_ZTS, settlement }
 import { AccountService } from '../account-service'
 import { SettlementService } from '../settlement-service'
 import { CUSTODY_TOKEN_LIMIT, useCustody } from './useCustody'
+import { useNetwork } from './useNetwork'
 
 const znnId = settlement.assetIdFromZts(ZNN_ZTS)
 const qsrId = settlement.assetIdFromZts(QSR_ZTS)
@@ -127,5 +128,28 @@ describe('useCustody', () => {
     serve([], [])
     await custody.load([3])
     expect([custody.rows.value, custody.isLoaded.value]).toEqual([[], true])
+  })
+
+  it('counts as read only for the domains and the node it was read from', async () => {
+    const { getAssetInfo } = serve([], [znnId])
+    const custody = useCustody()
+    /** Whether the rows count as read while a load runs, and after it. */
+    const during = async (domainIds: number[]) => {
+      const loading = custody.load(domainIds)
+      const before = custody.isLoaded.value
+      await loading
+      return [before, custody.isLoaded.value]
+    }
+    expect(await during([3])).toEqual([false, true])
+    expect(await during([3])).toEqual([true, true])
+    expect(await during([4])).toEqual([false, true])
+    expect(await during([3, 4])).toEqual([false, true])
+    useNetwork().currentNode.value = 'ws://another.example:35998'
+    expect(await during([3, 4])).toEqual([false, true])
+
+    // A read that fails leaves the rows of another domain unread.
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    getAssetInfo.mockRejectedValue(new Error('node unreachable'))
+    expect(await during([4])).toEqual([false, false])
   })
 })

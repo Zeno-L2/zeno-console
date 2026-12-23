@@ -3,6 +3,7 @@ import { AccountService } from '../account-service'
 import { settlement, QSR_ZTS, SETTLEMENT_ADDRESS, TokenStandard, ZNN_ZTS } from 'znn-typescript-sdk'
 import type { Hash, SettlementAssetInfo } from 'znn-typescript-sdk'
 import { SettlementService } from '../settlement-service'
+import { useNetwork } from './useNetwork'
 
 const QUEUE_PAGE_SIZE = 100
 
@@ -84,15 +85,20 @@ export function useCustody() {
   const rows = ref<CustodyRow[]>([])
   /** Settlement has held more tokens than were looked up. */
   const more = ref(false)
-  /** The rows have been read. Before that an empty list says nothing. */
+  /** The rows have been read for the domains asked for, from the node in use. Before that they say nothing. */
   const isLoaded = ref(false)
   const isLoading = ref(false)
   const error = ref<string | null>(null)
   // Only the latest load may write state.
   let requestId = 0
+  const { currentNode } = useNetwork()
+  const sourceOf = (domainIds: number[]) => `${currentNode.value} ${domainIds.join()}`
+  /** The source of the rows. */
+  let readFrom: string | null = null
 
   async function load(domainIds: number[]) {
     const id = ++requestId
+    if (sourceOf(domainIds) !== readFrom) isLoaded.value = false
     isLoading.value = true
     error.value = null
     try {
@@ -103,6 +109,7 @@ export function useCustody() {
       rows.value = perDomain.flat()
       more.value = held.more
       isLoaded.value = true
+      readFrom = sourceOf(domainIds)
     } catch (err) {
       if (id !== requestId) return
       error.value = err instanceof Error ? err.message : 'Failed to load custody'

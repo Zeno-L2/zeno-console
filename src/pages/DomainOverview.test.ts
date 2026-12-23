@@ -101,6 +101,21 @@ describe('DomainOverview', () => {
     expect(unread.find('[data-slot="custody-table"]').exists()).toBe(false)
     unread.unmount()
   })
+
+  it('does not say of one domain what it has read of another', async () => {
+    useFakeNode()
+    useRecordedGateway([3, 4].map((domainId) => emptyPage('zeno_getInputs', { domainId, toBatch: 'latest', limit: 10 })))
+    const { settlement } = useRecordedSettlement({ 'embedded.settlement.getReleaseQueue': emptyQueue })
+    vi.spyOn(settlement, 'getAssetInfo').mockImplementation(async (domainId) => (domainId === 3 ? null : new Promise(() => undefined)))
+    await useDomains().load()
+    const { wrapper, router } = await mountAt('/domains/3', routes)
+    await vi.waitFor(() => expect(wrapper.find('[data-slot="custody-table"]').text()).toBe('Settlement holds no custody for these domains.'))
+    await router.push('/domains/4')
+    await flushPromises()
+    expect(wrapper.find('[data-slot="custody-table"]').exists()).toBe(false)
+    expect(wrapper.find('[data-slot="custody-unread"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
 })
 
 const headOf = (batchId: bigint): Head => {
