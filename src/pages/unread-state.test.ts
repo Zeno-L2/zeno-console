@@ -81,6 +81,8 @@ describe('a page whose reads have not worked', () => {
     const challenges = vi.spyOn(settlement, 'getTimeChallenges').mockRejectedValue(unreachable)
     useNetwork().currentNode.value = 'ws://a-third.example'
     await setNodeChain(69)
+    // It leaves the real node service behind, which a page that follows the chain would ask.
+    useFakeNode()
     await connectWallet(DEVNET_ADMIN)
     page = (await mountAt('/admin', routes)).wrapper
     await vi.waitFor(() => expect(shown('settlement-error')).toBe(true))
