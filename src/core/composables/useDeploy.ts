@@ -418,7 +418,7 @@ export function useDeploy() {
     }))
   )
 
-  const blocked = computed(() => problems.value.length > 0)
+  const blocked = computed(() => isBuilding.value || problems.value.length > 0)
 
   return {
     step,

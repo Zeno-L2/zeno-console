@@ -515,6 +515,7 @@ describe('useDeploy', () => {
       async function interrupted() {
         mockReads()
         const svc = live()
+        for (const { id } of await svc.journals()) await svc.remove(id)
         const d = await review()
         const stub = window.zenon as StubProvider
         const send = stub.sendAccountBlock.bind(stub)
@@ -541,6 +542,20 @@ describe('useDeploy', () => {
         // The list the page read before still holds it as unfinished.
         await review()
         expect(d.continues.value).toBeNull()
+      })
+
+      it('offers no send before it knows how much is left', async () => {
+        const { svc } = await interrupted()
+        const d = await review()
+        const rest = await svc.rest((await svc.journals())[0])
+        let tell: () => void = () => undefined
+        vi.spyOn(svc, 'rest').mockImplementation(() => new Promise((resolve) => (tell = () => resolve(rest))))
+        const built = d.buildPlan(1)
+        await vi.waitFor(() => expect(d.plan.value).not.toBeNull())
+        expect([d.blocked.value, d.continues.value]).toEqual([true, null])
+        tell()
+        await built
+        expect([d.blocked.value, d.continues.value]).toEqual([false, rest])
       })
 
       it('says nothing of it once the plan is dropped', async () => {

@@ -535,6 +535,20 @@ describe('Deploy page domain', () => {
     })
   })
 
+  it('lists the unfinished deploys again for another deploy', async () => {
+    const w = await render('/deploy?domain=2')
+    await toReview(w)
+    await button(w, 'Send')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().step.value).toBe(5))
+    const journals = vi.fn(async () => [])
+    setDeployService({ journals } as unknown as DeployService)
+    await flushPromises()
+    await button(w, 'Deploy another')!.trigger('click')
+    await flushPromises()
+    expect([useDeploy().step.value, journals.mock.calls.length]).toEqual([1, 1])
+    w.unmount()
+  })
+
   it('says at the review how much of an unfinished deploy is left', async () => {
     const w = await render('/deploy?domain=2')
     await toReview(w)

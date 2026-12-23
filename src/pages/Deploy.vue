@@ -146,6 +146,12 @@ function toReview() {
   deploy.buildPlan(domainId.value)
 }
 
+/** The list of unfinished deploys can still hold one that has finished since. */
+function deployAnother() {
+  deploy.reset()
+  void deploy.loadPending()
+}
+
 const planRows = computed(() => {
   const p = deploy.plan.value
   if (!p) return null
@@ -539,7 +545,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
         </Alert>
       </CardContent>
       <CardFooter class="justify-end">
-        <Button variant="outline" @click="deploy.reset()">Deploy another</Button>
+        <Button variant="outline" @click="deployAnother">Deploy another</Button>
       </CardFooter>
     </Card>
   </div>
