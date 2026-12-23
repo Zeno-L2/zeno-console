@@ -9,6 +9,7 @@ import { ReceiptView, SendStages } from '@/components'
 import { useLiveHead } from '@/core'
 import InconsistentBanner from '@/components/InconsistentBanner.vue'
 import RpcJson from '@/components/RpcJson.vue'
+import { useNavPageDomain } from '@/nav'
 
 const route = useRoute()
 const { state, track } = useTxTracker()
@@ -42,6 +43,7 @@ watch(
 )
 
 const head = useLiveHead(computed(() => receipt.value?.domainId ?? null))
+useNavPageDomain(() => receipt.value?.domainId ?? null)
 </script>
 
 <template>

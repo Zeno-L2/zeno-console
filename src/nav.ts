@@ -1,4 +1,4 @@
-import { computed, inject } from 'vue'
+import { computed, inject, onScopeDispose, shallowRef } from 'vue'
 import type { Component } from 'vue'
 import { routeLocationKey, useRoute } from 'vue-router'
 import {
@@ -32,16 +32,28 @@ export interface NavItem {
   requires?: 'wallet' | 'admin'
 }
 
+const pageDomain = shallowRef<(() => number | null) | null>(null)
+
+/** Tells the sidebar the domain of a page whose address names none, while the caller is mounted. */
+export function useNavPageDomain(domainId: () => number | null) {
+  pageDomain.value = domainId
+  onScopeDispose(() => {
+    if (pageDomain.value === domainId) pageDomain.value = null
+  })
+}
+
 /**
  * The domain the sidebar points at: the one the current page is about, which its path names or
- * its `?domain=`, otherwise the default domain. Outside a router it is the default domain.
+ * its `?domain=`, or which the page told through useNavPageDomain. Otherwise, and outside a
+ * router, it is the default domain.
  */
 export function useNavDomain() {
   const route = inject(routeLocationKey, null)
   const { defaultDomainId } = useDomains()
   return computed(() => {
     const id = route?.params.domainId ?? route?.query.domain
-    return typeof id === 'string' && /^\d+$/.test(id) ? Number(id) : defaultDomainId.value
+    if (typeof id === 'string' && /^\d+$/.test(id)) return Number(id)
+    return pageDomain.value?.() ?? defaultDomainId.value
   })
 }
 
