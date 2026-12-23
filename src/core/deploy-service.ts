@@ -316,6 +316,15 @@ export class DeployService {
   async resume(journal: DeployJournal, reviewed: ReviewedPlan, options: RunOptions = {}): Promise<DeployPhase> {
     this.requireMatch(journal, reviewed)
     const last = journal.steps[journal.steps.length - 1]
+    const lastFailed = last.status === 'failed'
+    // A failure belongs to the last attempt, and the reads below can take a while.
+    for (const step of journal.steps) {
+      if (step.status !== 'failed') continue
+      step.status = 'waiting'
+      step.error = undefined
+    }
+    options.onUpdate?.(journal)
+
     let record = await this.record(journal)
     if (!record && last.status !== 'published' && journal.steps[0].status === 'published') {
       for (let i = 0; i < this.deps.recordWaitPolls && !record; i++) {
@@ -337,7 +346,7 @@ export class DeployService {
       }
       const chunks = journal.steps.filter((s) => s.kind === 'chunk')
       const resendChunks =
-        last.status === 'failed' &&
+        lastFailed &&
         record.receivedCount < journal.chunkCount &&
         chunks.every((s) => s.status === 'published')
       for (const step of journal.steps) {

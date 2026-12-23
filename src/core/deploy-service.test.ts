@@ -584,6 +584,22 @@ describe('DeployService', () => {
       expect(sendNames(r.sent)).toHaveLength(5)
     })
 
+    it('drops the failure of the last attempt before it waits for the record', async () => {
+      const r = rig()
+      const { plan, journal } = await journalWith(r, 4)
+      const last = journal.steps[4]
+      last.status = 'failed'
+      last.error = 'Settlement did not report every chunk as received in time.'
+      r.state.onPoll = (polls) => {
+        if (polls > 4) r.state.record = record(plan.payloadHash, 3)
+      }
+      const shown: [number, string, string | undefined][] = []
+      const onUpdate = () => shown.push([r.state.polls, last.status, last.error])
+      expect(await r.service.resume(journal, rvOf(journal, plan), { onUpdate })).toBe('submitted')
+      expect(shown[0]).toEqual([0, 'waiting', undefined])
+      expect(shown.some(([, status]) => status === 'failed')).toBe(false)
+    })
+
     it('starts over when the start and two chunks were published but no record shows for every wait read', async () => {
       const r = rig()
       const { plan, journal } = await journalWith(r, 3)
