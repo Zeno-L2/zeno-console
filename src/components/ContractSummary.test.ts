@@ -30,6 +30,15 @@ describe('ContractSummary', () => {
     expect(third.findComponent(Progress).props('modelValue')).toBe(33.33)
   })
 
+  it.each([
+    ['none is bought', 0n, 0n, true],
+    ['all of it is used', 10n, 10n, true],
+    ['some is left', 9n, 10n, false],
+  ])('says what a contract without storage cannot do when %s: %s of %s bytes', (_name, used, purchased, said) => {
+    const w = mount(ContractSummary, { props: { view: view({ used, purchased }), answeredTag: 'latest' } })
+    expect(w.find('[data-slot="no-storage-left"]').exists()).toBe(said)
+  })
+
   it('omits the quota when the contract has none', () => {
     const w = mount(ContractSummary, { props: { view: view(null), answeredTag: 'pending' } })
     expect(w.text()).not.toContain('Storage quota')

@@ -51,6 +51,9 @@ const quotaPercent = computed(() => {
           <p class="font-mono text-xs tabular-nums">
             {{ result.quota.used }} / {{ result.quota.purchased }} bytes
           </p>
+          <p v-if="result.quota.used >= result.quota.purchased" class="text-xs text-muted-foreground" data-slot="no-storage-left">
+            A call or a deposit that stores more fails until more storage is bought, on the Manage tab.
+          </p>
         </div>
       </DescriptionItem>
     </CardContent>
