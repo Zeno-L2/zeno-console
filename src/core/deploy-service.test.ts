@@ -179,6 +179,22 @@ describe('DeployService', () => {
       expect(problems.map((p) => p.kind)).toEqual(['peripheryUnset'])
     })
 
+    it.each([
+      ['while its inputs are paused', 'ACTIVE', 499, ['Inputs are paused for domain 1, until height 500 at the latest.']],
+      ['while its inputs and its status are paused', 'PAUSED', 499, ['Inputs are paused for domain 1, until height 500 at the latest.']],
+      ['while its status is paused, the pause of its inputs being over', 'PAUSED', 500, ['Domain 1 is paused.']],
+      ['no more once the pause of its inputs is over', 'ACTIVE', 500, []],
+    ] as const)('blocks a domain %s', async (_name, name, frontier, messages) => {
+      const r = rig()
+      const status = settlement.DomainStatus[name]
+      const own = { domainId: 1, status, submitPaused: true, submitEndHeight: 500 }
+      r.state.domain = { status, runtimeConfig: DOMAIN_CONFIG }
+      r.state.pause = { global: null, domains: [own] }
+      r.state.frontier = frontier
+      const problems = await r.service.preflight({ domainId: 1, deployer: DEPLOYER, fee: 1n })
+      expect(problems).toEqual(messages.map((message) => ({ kind: 'domainPaused', message })))
+    })
+
     it('blocks a paused domain, an unknown domain and a short balance', async () => {
       const r = rig()
       r.state.domain = { status: settlement.DomainStatus.PAUSED, runtimeConfig: DOMAIN_CONFIG }
@@ -760,9 +776,9 @@ describe('DeployService', () => {
       const { r, reviewed } = await setup()
       r.state.domain = { status: settlement.DomainStatus.PAUSED, runtimeConfig: DOMAIN_CONFIG }
       r.state.pause = { global: { submitPaused: true, submitEndHeight: 500 }, domains: [] }
-      expect(await r.service.refusalReason(reviewed)).toBe(`${prefix}Batch submission is paused for this domain.`)
+      expect(await r.service.refusalReason(reviewed)).toBe(`${prefix}Inputs and batches are paused for this domain.`)
       r.state.pause = { global: null, domains: [{ domainId: 1, submitPaused: true, submitEndHeight: 500 }] }
-      expect(await r.service.refusalReason(reviewed)).toBe(`${prefix}Batch submission is paused for this domain.`)
+      expect(await r.service.refusalReason(reviewed)).toBe(`${prefix}Inputs and batches are paused for this domain.`)
     })
 
     it('lets a lapsed domain submit pause fall through to the paused status', async () => {

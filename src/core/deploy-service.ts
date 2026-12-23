@@ -2,6 +2,7 @@ import { Hash, settlement } from 'znn-typescript-sdk'
 import type { SettlementChunkedInputRecord, SettlementPauseInfo } from 'znn-typescript-sdk'
 import { storageService } from './storage/storage-service'
 import type { StorageAdapter } from '../types/index'
+import { refusedInputs } from './refused-inputs'
 import { SettlementWriteService } from './settlement-write-service'
 import { inForce } from './pause'
 import { WalletError } from './wallet-provider'
@@ -140,13 +141,21 @@ export class DeployService {
   /** What blocks a deploy before any send. An empty list means go. */
   async preflight(input: { domainId: number; deployer: string; fee: bigint }): Promise<PreflightProblem[]> {
     const problems: PreflightProblem[] = []
-    const [domain, periphery, balance] = await Promise.all([
+    const [domain, periphery, balance, pause, frontier] = await Promise.all([
       this.deps.reads.getDomain(input.domainId),
       this.deps.reads.getPeripheryConfig(),
       this.deps.accounts.getBalance(input.deployer),
+      this.deps.reads.getPauseState(),
+      this.deps.reads.getFrontierHeight(),
     ])
+    const refused = refusedInputs(input.domainId, pause, frontier)
     if (!domain) {
       problems.push({ kind: 'unknownDomain', message: `Domain ${input.domainId} is not registered.` })
+    } else if (refused?.kind === 'all') {
+      problems.push({
+        kind: 'domainPaused',
+        message: `Inputs are paused for domain ${input.domainId}, until height ${refused.until} at the latest.`,
+      })
     } else if (domain.status === settlement.DomainStatus.PAUSED) {
       problems.push({ kind: 'domainPaused', message: `Domain ${input.domainId} is paused.` })
     }
@@ -421,7 +430,7 @@ export class DeployService {
       (pause.global && inForce(pause.global.submitPaused, pause.global.submitEndHeight, frontier)) ||
       (own && inForce(own.submitPaused, own.submitEndHeight, frontier))
     ) {
-      return `${prefix}Batch submission is paused for this domain.`
+      return `${prefix}Inputs and batches are paused for this domain.`
     }
     if (domain.status === settlement.DomainStatus.PAUSED) return `${prefix}Domain ${domainId} is paused.`
     if (!record || record.isExpired) return `${prefix}The L1 record of this deploy expired.`
