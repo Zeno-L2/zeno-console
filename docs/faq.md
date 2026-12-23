@@ -164,7 +164,7 @@ The console holds no keys. It builds each transaction and asks a browser wallet 
 4. In the wallet, open Settings, then Network. Set the node URL, the Chain ID and the Network ID.
 5. In the console, open the network indicator in the header and set the same node, Chain ID and Network ID. Settings holds the gateway URL and the default domain.
 
-The wallet and the console must agree on the chain id and the node. When the chain ids differ, the console shows "The wallet is on a different network". When only the nodes differ, it shows "The wallet uses another node". Either message names both values. The console sends nothing while the wallet's chain differs from its node's chain. Both default to chain id 1 and network id 1, so a devnet needs both changed.
+The wallet and the console must agree on the chain id and the node. When the wallet signs for another chain than the console is set to or its node is on, the console shows "The wallet is on a different network". When only the nodes differ, it shows "The wallet uses another node". Either message names both values. The console sends nothing while the wallet's chain differs from its node's chain. Both default to chain id 1 and network id 1, so a devnet needs both changed.
 
 After Connect, the console reconnects on its own when the page reloads. After Disconnect, it waits for a click.
 

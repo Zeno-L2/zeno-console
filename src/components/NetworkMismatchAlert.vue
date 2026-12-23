@@ -8,11 +8,16 @@ import { useWalletProvider } from '@/core/composables/useWalletProvider'
 const wallet = useWalletProvider()
 const network = useNetwork()
 
-const show = computed(
-  () => wallet.isConnected.value && (wallet.mismatch.value.chainMismatch || wallet.mismatch.value.nodeMismatch)
-)
-/** Another node alone does not make another network. */
-const otherChain = computed(() => wallet.mismatch.value.chainMismatch)
+/**
+ * The wallet signs for another chain than the console is set to, or than
+ * its node is on, which is what a send meets. Another node alone does not
+ * make another network.
+ */
+const otherChain = computed(() => {
+  const [signs, serves] = [wallet.walletChainId.value, network.nodeChainId.value]
+  return wallet.mismatch.value.chainMismatch || (signs !== null && serves !== null && signs !== serves)
+})
+const show = computed(() => wallet.isConnected.value && (otherChain.value || wallet.mismatch.value.nodeMismatch))
 </script>
 
 <template>
@@ -21,7 +26,7 @@ const otherChain = computed(() => wallet.mismatch.value.chainMismatch)
     <div>
       <AlertTitle>{{ otherChain ? 'The wallet is on a different network' : 'The wallet uses another node' }}</AlertTitle>
       <AlertDescription>
-        <p v-if="otherChain">
+        <p v-if="wallet.mismatch.value.chainMismatch">
           The wallet signs for chain id
           <span class="font-mono tabular-nums">{{ wallet.walletChainId.value }}</span>, but the
           console is set to
@@ -33,6 +38,12 @@ const otherChain = computed(() => wallet.mismatch.value.chainMismatch)
           <template v-else-if="network.nodeChainId.value === network.chainId.value">
             Your node is on the console's chain, so switch the wallet.
           </template>
+        </p>
+        <p v-else-if="otherChain">
+          The wallet signs for chain id
+          <span class="font-mono tabular-nums">{{ wallet.walletChainId.value }}</span>, but the console's node is on
+          chain <span class="font-mono tabular-nums">{{ network.nodeChainId.value }}</span>, so the console sends
+          nothing. Switch the wallet to that chain, or select a node on the wallet's chain in the top bar.
         </p>
         <p v-if="wallet.mismatch.value.nodeMismatch">
           The wallet's node is <span class="font-mono break-all">{{ wallet.walletNodeUrl.value }}</span>,

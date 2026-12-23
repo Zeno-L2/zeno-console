@@ -46,9 +46,28 @@ describe('NetworkMismatchAlert', () => {
     expect(alert.classes()).toContain('text-destructive')
   })
 
-  it('does not call another node another network', async () => {
+  it.each([
+    ['the same node', 'ws://localhost:35998'],
+    ['another node', 'wss://wallet.example:35998'],
+  ])("compares the wallet's chain with the node's own, over %s", async (_, walletNode) => {
+    // The wallet and the console both still hold chain 1, what they start with.
+    stub.results.getAccounts = [ACCOUNT]
+    stub.results.getNodeUrl = walletNode
+    useNetwork().nodeChainId.value = 69
+    await useWalletProvider().connect()
+    const alert = mount(NetworkMismatchAlert).find('[data-slot="network-mismatch"]')
+    const text = alert.text().replace(/\s+/g, ' ')
+    expect(text).toMatch(/^The wallet is on a different network/)
+    expect(text).toContain("The wallet signs for chain id 1, but the console's node is on chain 69, so the console sends nothing.")
+    expect(text.includes("The wallet's node is")).toBe(walletNode !== 'ws://localhost:35998')
+    expect(alert.classes()).toContain('text-destructive')
+    useNetwork().nodeChainId.value = null
+  })
+
+  it.each([1, null])('does not call another node another network, on chain %s', async (nodeChain) => {
     stub.results.getAccounts = [ACCOUNT]
     stub.results.getNodeUrl = 'wss://wallet.example:35998'
+    useNetwork().nodeChainId.value = nodeChain
     await useWalletProvider().connect()
     const alert = mount(NetworkMismatchAlert).find('[data-slot="network-mismatch"]')
     const text = alert.text().replace(/\s+/g, ' ')
@@ -56,6 +75,7 @@ describe('NetworkMismatchAlert', () => {
     expect(text).toContain("The wallet's node is wss://wallet.example:35998, but the console reads from ws://localhost:35998.")
     expect(text).not.toContain('different network')
     expect(alert.classes()).not.toContain('text-destructive')
+    useNetwork().nodeChainId.value = null
   })
 
   it.each([
