@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { settlement } from 'znn-typescript-sdk'
 import type { SettlementPauseInfo } from 'znn-typescript-sdk'
 import { Badge, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui-vue'
 import { RouterLink } from 'vue-router'
@@ -19,6 +20,8 @@ interface Row {
   domainId?: number
   submit: PausePhase
   relay: PausePhase
+  /** The domain's status is paused, so of its inputs only calls without a value are taken. */
+  statusPaused?: boolean
 }
 
 // A domain is paused while its own or the global scope is in force.
@@ -36,6 +39,7 @@ const rows = computed<Row[]>(() => {
         domainId,
         submit: domainPhase(globalSubmit, phaseOf(own?.submitPaused ?? false, own?.submitEndHeight ?? 0, at, props.cooldown)),
         relay: domainPhase(globalRelay, phaseOf(own?.relayPaused ?? false, own?.relayEndHeight ?? 0, at, props.cooldown)),
+        statusPaused: own?.status === settlement.DomainStatus.PAUSED,
       }
     }),
   ]
@@ -57,7 +61,7 @@ const variant = (phase: PausePhase) =>
     <TableHeader>
       <TableRow>
         <TableHead>Scope</TableHead>
-        <TableHead>Batch submission</TableHead>
+        <TableHead>Inputs and batches</TableHead>
         <TableHead>Relay</TableHead>
       </TableRow>
     </TableHeader>
@@ -73,8 +77,9 @@ const variant = (phase: PausePhase) =>
           </RouterLink>
           <span v-else>{{ row.label }}</span>
         </TableCell>
-        <TableCell>
-          <Badge :variant="variant(row.submit)">{{ text(row.submit) }}</Badge>
+        <TableCell class="space-x-2">
+          <Badge v-if="!row.statusPaused || row.submit.kind !== 'active'" :variant="variant(row.submit)">{{ text(row.submit) }}</Badge>
+          <Badge v-if="row.statusPaused && row.submit.kind !== 'paused'" variant="warning">Domain paused</Badge>
         </TableCell>
         <TableCell>
           <Badge :variant="variant(row.relay)">{{ text(row.relay) }}</Badge>

@@ -48,7 +48,7 @@ const active = computed<Active[]>(() => {
           <li v-for="entry in active" :key="entry.scope" class="flex flex-wrap items-center gap-2">
             <span class="font-medium">{{ entry.scope }}</span>
             <Badge v-if="entry.submit !== null" variant="warning">
-              Batch submission paused, ends at height {{ entry.submit }}
+              Inputs and batches paused, ends at height {{ entry.submit }}
             </Badge>
             <Badge v-if="entry.relay !== null" variant="warning">Relay paused, ends at height {{ entry.relay }}</Badge>
           </li>

@@ -17,6 +17,7 @@ export function liveLedger(): TrackerLedger {
         refused: paired && block.toAddress.toString() === SETTLEMENT_ADDRESS.toString() ? isRefusedStatus(paired.data) : false,
         confirmedAt: block.confirmationDetail?.momentumHeight,
         createsInput: createsDomainInput(block.toAddress.toString(), block.data),
+        carriesAmount: BigInt(block.amount) > 0n,
       }
     },
   }

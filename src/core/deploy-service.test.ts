@@ -179,6 +179,22 @@ describe('DeployService', () => {
       expect(problems.map((p) => p.kind)).toEqual(['peripheryUnset'])
     })
 
+    it.each([
+      ['while its inputs are paused', 'ACTIVE', 499, ['Inputs are paused for domain 1, until height 500 at the latest.']],
+      ['while its inputs and its status are paused', 'PAUSED', 499, ['Inputs are paused for domain 1, until height 500 at the latest.']],
+      ['while its status is paused, the pause of its inputs being over', 'PAUSED', 500, ['Domain 1 is paused.']],
+      ['no more once the pause of its inputs is over', 'ACTIVE', 500, []],
+    ] as const)('blocks a domain %s', async (_name, name, frontier, messages) => {
+      const r = rig()
+      const status = settlement.DomainStatus[name]
+      const own = { domainId: 1, status, submitPaused: true, submitEndHeight: 500 }
+      r.state.domain = { status, runtimeConfig: DOMAIN_CONFIG }
+      r.state.pause = { global: null, domains: [own] }
+      r.state.frontier = frontier
+      const problems = await r.service.preflight({ domainId: 1, deployer: DEPLOYER, fee: 1n })
+      expect(problems).toEqual(messages.map((message) => ({ kind: 'domainPaused', message })))
+    })
+
     it('blocks a paused domain, an unknown domain and a short balance', async () => {
       const r = rig()
       r.state.domain = { status: settlement.DomainStatus.PAUSED, runtimeConfig: DOMAIN_CONFIG }
@@ -456,6 +472,89 @@ describe('DeployService', () => {
         'ChunkedInputChunk',
         'ChunkedInputFinalize',
       ])
+    })
+
+    it.each([
+      ['inputs', { submitPaused: true, submitEndHeight: 500 }, 'Inputs are paused for domain 1, until height 500 at the latest.'],
+      ['status', { status: settlement.DomainStatus.PAUSED, submitPaused: false, submitEndHeight: 0 }, 'Domain 1 is paused.'],
+    ])('asks the wallet for nothing more once a pause of the %s begins, and continues after it', async (_what, pause, message) => {
+      const r = rig()
+      const { plan, journal } = await start(r)
+      r.state.record = record(plan.payloadHash, 3)
+      const send = r.deps.wallet.send
+      r.deps.wallet.send = async (template, signer) => {
+        const reply = await send(template, signer)
+        if (r.sent.length === 2) r.state.pause = { global: null, domains: [{ domainId: 1, ...pause }] }
+        return reply
+      }
+      expect(await r.service.run(journal, rvOf(journal, plan))).toBe('failed')
+      expect(r.sent).toHaveLength(2)
+      const [stored] = await r.service.journals()
+      expect(stored.steps.map((s) => s.status)).toEqual(['published', 'published', 'failed', 'waiting', 'waiting'])
+      expect(stored.steps[2].error).toBe(message)
+
+      r.state.pause = { global: null, domains: [] }
+      expect(await r.service.run(journal, rvOf(journal, plan))).toBe('submitted')
+      expect(r.sent).toHaveLength(5)
+    })
+
+    describe('when a pause begins while chunks are on their way', () => {
+      const PAUSE = { global: { submitPaused: true, submitEndHeight: 500 }, domains: [] }
+      const steps = (journal: DeployJournal) => journal.steps.map((s) => s.status)
+
+      it('sends the chunks again that Settlement refused under it, with the first retry', async () => {
+        const r = rig()
+        const { plan, journal } = await start(r)
+        // Settlement has the first chunk when the pause begins, and not the second.
+        r.state.record = record(plan.payloadHash, 1)
+        const send = r.deps.wallet.send
+        r.deps.wallet.send = async (template, signer) => {
+          const reply = await send(template, signer)
+          if (r.sent.length === 3) r.state.pause = PAUSE
+          if (r.sent.length === 5) r.state.record = record(plan.payloadHash, 3)
+          return reply
+        }
+        expect(await r.service.run(journal, rvOf(journal, plan))).toBe('failed')
+        expect(r.sent).toHaveLength(3)
+        const [stored] = await r.service.journals()
+        expect(steps(stored)).toEqual(['published', 'published', 'failed', 'waiting', 'waiting'])
+        expect(stored.steps[2]).toMatchObject({ error: expect.stringContaining('Inputs are paused') })
+        expect(stored.steps[2].hash).toBeUndefined()
+
+        r.state.pause = { global: null, domains: [] }
+        expect(await r.service.resume(journal, rvOf(journal, plan))).toBe('submitted')
+        expect(sendNames(r.sent.slice(3))).toEqual(['ChunkedInputChunk', 'ChunkedInputChunk', 'ChunkedInputFinalize'])
+        expect(r.state.sleeps).toBe(0)
+      })
+
+      it('names it instead of waiting for them', async () => {
+        const r = rig()
+        const { plan, journal } = await start(r)
+        for (const step of journal.steps.slice(0, 4)) step.status = 'published'
+        r.state.record = record(plan.payloadHash, 2)
+        r.deps.sleep = async () => {
+          r.state.sleeps++
+          r.state.pause = PAUSE
+        }
+        expect(await r.service.run(journal, rvOf(journal, plan))).toBe('failed')
+        expect(r.state.sleeps).toBe(1)
+        expect(steps(journal)).toEqual(['published', 'published', 'published', 'failed', 'waiting'])
+        expect(journal.steps[3].error).toContain('Inputs are paused')
+      })
+
+      it('takes none back that Settlement has, and none of them before it has the start', async () => {
+        const r = rig()
+        const { plan, journal } = await start(r)
+        for (const step of journal.steps.slice(0, 4)) step.status = 'published'
+        r.state.pause = PAUSE
+        r.state.record = record(plan.payloadHash, 3)
+        expect(await r.service.run(structuredClone(journal), rvOf(journal, plan))).toBe('failed')
+        expect(steps((await r.service.journals())[0])).toEqual(['published', 'published', 'published', 'published', 'failed'])
+        r.state.record = null
+        expect(await r.service.run(journal, rvOf(journal, plan))).toBe('failed')
+        expect(steps(journal)).toEqual(['published', 'failed', 'waiting', 'waiting', 'waiting'])
+        expect(r.state.sleeps).toBe(0)
+      })
     })
 
     it('persists the journal after every step', async () => {
@@ -760,9 +859,9 @@ describe('DeployService', () => {
       const { r, reviewed } = await setup()
       r.state.domain = { status: settlement.DomainStatus.PAUSED, runtimeConfig: DOMAIN_CONFIG }
       r.state.pause = { global: { submitPaused: true, submitEndHeight: 500 }, domains: [] }
-      expect(await r.service.refusalReason(reviewed)).toBe(`${prefix}Batch submission is paused for this domain.`)
+      expect(await r.service.refusalReason(reviewed)).toBe(`${prefix}Inputs and batches are paused for this domain.`)
       r.state.pause = { global: null, domains: [{ domainId: 1, submitPaused: true, submitEndHeight: 500 }] }
-      expect(await r.service.refusalReason(reviewed)).toBe(`${prefix}Batch submission is paused for this domain.`)
+      expect(await r.service.refusalReason(reviewed)).toBe(`${prefix}Inputs and batches are paused for this domain.`)
     })
 
     it('lets a lapsed domain submit pause fall through to the paused status', async () => {

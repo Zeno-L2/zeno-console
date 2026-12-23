@@ -12,6 +12,7 @@ import {
   CardTitle,
   Checkbox,
   Field,
+  FieldDescription,
   FieldLabel,
   Input,
   Label,
@@ -58,7 +59,10 @@ async function apply(active: boolean) {
   <Card data-slot="pause-panel">
     <CardHeader>
       <CardTitle>Pause and resume</CardTitle>
-      <CardDescription>Applies at once. It is not time-challenged.</CardDescription>
+      <CardDescription>
+        Applies at once. It is not time-challenged. A pending administrator change for what is paused waits too: its delay
+        starts over when the pause ends.
+      </CardDescription>
     </CardHeader>
     <CardContent class="space-y-6">
       <Field>
@@ -83,19 +87,25 @@ async function apply(active: boolean) {
         <RadioGroup v-model="scope">
           <div class="flex items-center gap-2">
             <RadioGroupItem id="s-submit" value="submit" />
-            <Label for="s-submit">Batch submission</Label>
+            <Label for="s-submit">Inputs and batches</Label>
           </div>
           <div class="flex items-center gap-2">
             <RadioGroupItem id="s-relay" value="relay" />
             <Label for="s-relay">Relay</Label>
           </div>
         </RadioGroup>
+        <FieldDescription v-if="scope === 'submit'" data-slot="submit-scope">
+          Settlement then refuses every deposit, call, storage purchase and deploy, and every batch. Nobody can ask for a
+          withdrawal while it lasts.
+        </FieldDescription>
       </Field>
 
       <Alert v-if="scope === 'relay'" variant="destructive" data-slot="relay-warning">
         <TriangleAlertIcon />
         <div>
-          <AlertTitle>Pausing relay halts withdrawal release and fee settlement</AlertTitle>
+          <AlertTitle>
+            Pausing relay halts withdrawal release{{ target === 'global' ? ', fee settlement and the collection of rewards' : '' }}
+          </AlertTitle>
           <AlertDescription>Reserve it for an active asset-safety exploit.</AlertDescription>
           <div class="mt-3 flex items-center gap-2">
             <Checkbox id="relay-confirm" v-model="confirmed" />

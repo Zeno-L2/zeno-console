@@ -112,6 +112,31 @@ describe('CallTab', () => {
     expect(w.text()).toContain('Attach a deposit')
   })
 
+  it('says that Settlement refused the call instead of waiting for a receipt', async () => {
+    let tell: (state: unknown) => void = () => undefined
+    setTrackerFactory(
+      () => ({ follow: (_hash: string, onUpdate: typeof tell) => ((tell = onUpdate), () => undefined) }) as unknown as TxTrackerService
+    )
+    await connectWallet()
+    const w = await render()
+    await w.find('#arg-amount').setValue('5')
+    await w.findAll('button').find((b) => b.text() === 'Send')?.trigger('click')
+    await vi.waitFor(() => expect(w.find('[data-slot="sent"]').exists()).toBe(true))
+    tell({ stage: 'published', error: 'The node could not be read.' })
+    await flushPromises()
+    expect(w.find('[data-slot="sent"]').text()).toContain('Waiting for the receipt.')
+    tell({ stage: 'received', refused: true, error: 'Settlement refused this send. It had no effect.' })
+    await flushPromises()
+    expect(w.find('[data-slot="sent"]').exists()).toBe(false)
+    const refused = w.find('[data-slot="call-refused"]')
+    expect(refused.text()).toMatch(/^Refused.*Settlement refused this send\. It had no effect\.$/)
+    expect(refused.find('a').attributes('href')).toBe(`/tx/${'ab'.repeat(32)}`)
+    // The form is on to another call.
+    await w.findAllComponents({ name: 'Select' })[0].vm.$emit('update:modelValue', 'get')
+    await flushPromises()
+    expect(w.find('[data-slot="call-refused"]').exists()).toBe(false)
+  })
+
   it('shows the receipt check next to the sent call', async () => {
     setTrackerFactory(
       () =>

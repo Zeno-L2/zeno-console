@@ -214,7 +214,22 @@ const receipt = computed(() => tracker.state.value?.receipt)
       </CardContent>
     </Card>
 
-    <Card v-if="call.sentHash.value" data-slot="sent">
+    <!-- No receipt follows a refused send. -->
+    <Card v-if="call.sentHash.value && tracker.state.value?.refused" data-slot="call-refused">
+      <CardHeader>
+        <CardTitle>Refused</CardTitle>
+        <CardDescription>
+          <RouterLink :to="`/tx/${call.sentHash.value}`" class="font-mono text-xs break-all underline">
+            {{ call.sentHash.value }}
+          </RouterLink>
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <p role="alert" class="text-sm text-destructive">{{ tracker.state.value.error }}</p>
+      </CardContent>
+    </Card>
+
+    <Card v-else-if="call.sentHash.value" data-slot="sent">
       <CardHeader>
         <CardTitle>Sent</CardTitle>
         <CardDescription>

@@ -8,7 +8,7 @@ import { ContractRegistryService, STALE_NOTE, useSettings } from '@/core'
 import { knownInterfaces } from '@/core/interface-resolver'
 import { useDomainHeads } from '@/core'
 import { altered, call, calls, decoded, emptyPage, entryOf, result, settlementOf } from '../../test/replay-client'
-import { mountAt, useFakeClient, useRecordedGateway } from '../../test/helpers'
+import { mountAt, useFakeClient, useFakeNode, useRecordedGateway, useRecordedSettlement } from '../../test/helpers'
 import { advanceHead, button, pageOf } from '../../test/lists'
 import { ADDRESS, connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
 import ContractDetail from './ContractDetail.vue'
@@ -92,6 +92,9 @@ describe('ContractDetail', () => {
 
   beforeEach(() => {
     useRegistry()
+    // The Call and Manage tabs ask the node which inputs a pause refuses.
+    useFakeNode()
+    useRecordedSettlement({ 'embedded.settlement.getPauseState': { global: null, domains: [] } })
   })
   afterEach(() => {
     vi.restoreAllMocks()
@@ -481,6 +484,22 @@ describe('ContractDetail', () => {
       useRecordedGateway()
       const { wrapper } = await render(`/contracts/1/${CONTRACT_ID}#manage`)
       expect(activeTab(wrapper)).toBe('Manage')
+      wrapper.unmount()
+    })
+
+    it.each([
+      ['#call', true],
+      ['#manage', true],
+      ['', false],
+      ['#state', false],
+    ])('says on a tab that sends, and only there, that the domain is paused: "%s"', async (hash, said) => {
+      useRecordedSettlement({
+        'embedded.settlement.getPauseState': { global: null, domains: [{ domainId: 1, status: 1, submitPaused: false, relayPaused: false }] },
+      })
+      await connectWallet()
+      useRecordedGateway()
+      const { wrapper } = await render(`/contracts/1/${CONTRACT_ID}${hash}`)
+      expect(wrapper.find('[data-slot="refused-inputs"]').exists()).toBe(said)
       wrapper.unmount()
     })
 

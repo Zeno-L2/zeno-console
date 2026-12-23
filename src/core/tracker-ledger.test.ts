@@ -28,6 +28,13 @@ describe('liveLedger on recorded pause sends', () => {
     expect(read).toMatchObject({ received: true, refused: true })
   })
 
+  it('reads whether the send carried an amount', async () => {
+    await useLedger(refused)
+    expect(await liveLedger().getSend(refused.result.hash)).toMatchObject({ carriesAmount: false })
+    await useLedger({ result: { ...refused.result, amount: '1' } })
+    expect(await liveLedger().getSend(refused.result.hash)).toMatchObject({ carriesAmount: true })
+  })
+
   it('does not read a send to another account as refused', async () => {
     const other = { result: { ...refused.result, toAddress: PILLAR_ADDRESS.toString() } }
     await useLedger(other)
