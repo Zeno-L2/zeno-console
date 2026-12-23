@@ -375,7 +375,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
           <AlertTitle>This continues an unfinished {{ isUpgrade ? 'upgrade' : 'deploy' }}</AlertTitle>
           <AlertDescription>
             {{ deploy.sentBefore.value }} of its {{ planRows.sendCount }} sends are made already. They are repeated only
-            if its L1 record has expired.
+            if Settlement does not hold them.
           </AlertDescription>
         </Alert>
         <div class="grid gap-6 sm:grid-cols-2">
