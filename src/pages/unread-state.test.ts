@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import { useDomains, useNetwork } from '@/core'
+import { StaleAnswerError } from 'zeno-client'
+import { ContractRegistryService, useDomains, useNetwork } from '@/core'
 import { DEVNET_ADMIN, connectWallet, disconnectWallet, setNodeChain } from '@/core/composables/call-test-helpers'
-import { emptyPage } from '../../test/replay-client'
-import { mountAt, useFakeNode, useRecordedGateway, useRecordedSettlement } from '../../test/helpers'
+import { call, decoded, emptyPage, result } from '../../test/replay-client'
+import { mountAt, useFakeClient, useFakeNode, useRecordedGateway, useRecordedSettlement } from '../../test/helpers'
 import Admin from './Admin.vue'
+import ContractDetail from './ContractDetail.vue'
 import DomainOverview from './DomainOverview.vue'
 import Network from './Network.vue'
 
@@ -12,6 +14,7 @@ const routes = [
   { path: '/network', component: Network },
   { path: '/admin', component: Admin },
   { path: '/domains/:domainId(\\d+)', component: DomainOverview },
+  { path: '/contracts/:domainId(\\d+)/:contractId', component: ContractDetail },
 ]
 const emptyQueue = { head: 0, tail: 0, count: 0, list: [] }
 const nothing = { count: 0, list: [] }
@@ -112,5 +115,47 @@ describe('a page whose reads have not worked', () => {
     await flushPromises()
     expect(page.text()).toContain('node unreachable')
     expect([shown('batches-unread'), shown('batch-table')]).toEqual([false, false])
+  })
+
+  describe('of a contract', () => {
+    const path = `/contracts/1/${(call('read contract').params as [number, string, { contractId: string }])[2].contractId}`
+    let answer: () => void
+    let fail: (reason: Error) => void
+
+    beforeEach(() => {
+      const view = { ...decoded<object>(result('read contract')), check: { proofs: 1, rootChecked: true, pathsChecked: true } }
+      const contract = () =>
+        new Promise((resolve, reject) => {
+          answer = () => resolve(view)
+          fail = reject
+        })
+      useFakeClient({ contracts: async () => ({ features: {}, interfaceEncodings: [], contract }) })
+      const storage = { get: async () => null, set: async () => undefined, remove: async () => undefined }
+      vi.spyOn(ContractRegistryService, 'getInstance').mockReturnValue(new ContractRegistryService(storage as never, () => 1))
+    })
+
+    const activeTab = () => page!.find('[role="tab"][data-state="active"]').text()
+
+    it('says that it has no interface only once it has been read', async () => {
+      page = (await mountAt(`${path}#state`, routes)).wrapper
+      expect([shown('contract-unread'), shown('no-interface')]).toEqual([true, false])
+      answer()
+      await flushPromises()
+      expect([shown('contract-unread'), shown('no-interface')]).toEqual([false, true])
+    })
+
+    it('leaves no tab empty while it loads, nor when the first answer cannot be checked yet', async () => {
+      page = (await mountAt(`${path}#call`, routes)).wrapper
+      expect(shown('contract-unread')).toBe(true)
+      answer()
+      await vi.waitFor(() => expect(activeTab()).toBe('Call'))
+      expect(shown('contract-unread')).toBe(false)
+      page.unmount()
+
+      page = (await mountAt(`${path}#call`, routes)).wrapper
+      fail(new StaleAnswerError('zeno_read', 'Settlement has not finalized batch 3'))
+      await vi.waitFor(() => expect(activeTab()).toBe('Overview'))
+      expect([shown('contract-unread'), shown('stale-answer')]).toEqual([false, true])
+    })
   })
 })
