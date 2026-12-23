@@ -114,8 +114,11 @@ async function handleNetworkConfigChange() {
   emit('update-network-config', chainId.value, networkId.value)
 }
 
+/** Rises with each pick. Only the last one says how it went. */
+let picks = 0
+
 async function handleSelect(nodeUrl: string) {
-  const previousNode = selectedNode.value
+  const pick = ++picks
   selectedNode.value = nodeUrl
   const host = nodeUrl.replace(/^wss?:\/\//, '').split(':')[0]
   // The connection check can take up to CONNECT_TIMEOUT_MS, so show a loading
@@ -126,7 +129,11 @@ async function handleSelect(nodeUrl: string) {
     await network.changeNode(nodeUrl)
     sonner.success(`Connected to ${host}`, { id: toastId })
   } catch (err) {
-    selectedNode.value = previousNode
+    if (pick !== picks) {
+      sonner.dismiss(toastId)
+      return
+    }
+    selectedNode.value = network.currentNode.value
     const message = err instanceof Error ? err.message : 'Failed to connect to node'
     sonner.error(message, { id: toastId })
     return

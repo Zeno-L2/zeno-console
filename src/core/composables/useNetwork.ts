@@ -25,6 +25,10 @@ const isInitialized = ref(false)
 /** Rises when the node first answers after a failed start. A page opened before that has loaded nothing. */
 const lateStarts = ref(0)
 let startFailed = false
+/** Rises with each pick of a node. Only the last one counts. */
+let picks = 0
+/** Where a pick that fails goes back to: the node in use before the first of the picks under way. */
+let fallback: string | null = null
 
 /** Takes over what a read of the frontier says: the node answers. */
 function answered(momentum: { height: number; chainIdentifier?: unknown }) {
@@ -59,19 +63,23 @@ export function useNetwork() {
       nodeChainId.value = null
       console.error('Failed to check connection:', err)
     } finally {
-      isChecking.value = false
+      // A pick under way ends with more than this check.
+      if (fallback === null) isChecking.value = false
     }
   }
 
-  // Change node and persist
+  // Change node and persist. A pick rejects when another one follows before it is over.
   async function changeNode(nodeUrl: string) {
+    const pick = ++picks
+    fallback ??= zenonService.getNodeUrl()
     isChecking.value = true
     error.value = null
 
-    const previousNode = currentNode.value
     try {
       await zenonService.changeNode(nodeUrl)
-      await checkConnection()
+      if (pick === picks) await checkConnection()
+      // The connection is the later pick's by now, and so is what a check says about it.
+      if (pick !== picks) throw new Error('Another node was picked meanwhile')
       if (!isConnected.value) {
         // checkConnection() swallows its error but records the reason in
         // error.value, so surface it for the caller to report the failure.
@@ -84,23 +92,29 @@ export function useNetwork() {
       // during the switch that read would meet the old node or no connection.
       currentNode.value = nodeUrl
     } catch (err) {
+      if (pick !== picks) throw err
       isConnected.value = false
       error.value = err instanceof Error ? err.message : 'Failed to change node'
       // The service may have connected to the new (unverified) node before the
       // verification call failed. Restore the previous node so the service and UI
       // don't disagree, and so the next operation doesn't silently reuse the bad
       // node. Best-effort: never mask the original failure.
-      if (zenonService.getNodeUrl() !== previousNode) {
+      if (zenonService.getNodeUrl() !== fallback) {
         try {
-          await zenonService.changeNode(previousNode)
-          isConnected.value = zenonService.isConnected()
+          await zenonService.changeNode(fallback)
+          if (pick === picks) isConnected.value = zenonService.isConnected()
         } catch {
           // ignore: surfacing the original error is what matters
         }
       }
+      // The name follows the connection, also when the app had not named its first node yet.
+      if (pick === picks) currentNode.value = zenonService.getNodeUrl()
       throw err
     } finally {
-      isChecking.value = false
+      if (pick === picks) {
+        isChecking.value = false
+        fallback = null
+      }
     }
   }
 
@@ -138,7 +152,8 @@ export function useNetwork() {
   // resolved values into reactive state for the UI.
   async function initialize() {
     await checkConnection()
-    currentNode.value = zenonService.getNodeUrl()
+    // A node picked meanwhile is named once it answers.
+    if (fallback === null) currentNode.value = zenonService.getNodeUrl()
     chainId.value = zenonService.getChainId()
     networkId.value = zenonService.getNetworkId()
     isInitialized.value = true
