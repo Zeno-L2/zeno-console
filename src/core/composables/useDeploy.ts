@@ -16,6 +16,7 @@ import { DeployService, createDeployService, journalId } from '../deploy-service
 import type {
   DeployJournal,
   DeployPhase,
+  DeployRest,
   PreflightProblem,
   ReviewedPlan,
   UpgradePolicyName,
@@ -48,6 +49,8 @@ const owner = ref('')
 /** What the user reviewed. `send()` builds every block from it. */
 const reviewed = shallowRef<ReviewedPlan | null>(null)
 const plan = computed(() => reviewed.value?.plan ?? null)
+/** What is left of the unfinished deploy that the plan continues. Null when it continues none. */
+const continues = shallowRef<DeployRest | null>(null)
 /** The domain the plan was checked against. */
 const plannedDomainId = computed(() => reviewed.value?.domainId ?? null)
 const records = shallowRef<SettlementChunkedInputRecord[]>([])
@@ -126,14 +129,12 @@ export function useDeploy() {
   /** A journal is finished when its last step is published. */
   const isFinished = (j: DeployJournal) => j.steps[j.steps.length - 1].status === 'published'
 
-  /** How many sends of the reviewed plan are made already, by an unfinished journal it continues. */
-  const sentBefore = computed(() => {
-    const r = reviewed.value
-    if (!r) return 0
-    const id = journalId(r.domainId, r.deployer, r.plan.payloadHash.toString())
-    const j = [journal.value, ...pending.value].find((found) => found?.id === id && !isFinished(found))
-    return j && deployService().matches(j, r) ? j.steps.filter((s) => s.status === 'published').length : 0
-  })
+  /** The stored journal of the plan, when it has one that did not finish. */
+  async function unfinished(r: ReviewedPlan): Promise<DeployJournal | null> {
+    const svc = deployService()
+    const stored = await svc.journal(journalId(r.domainId, r.deployer, r.plan.payloadHash.toString()))
+    return stored && !isFinished(stored) && svc.matches(stored, r) ? stored : null
+  }
 
   /** Lists the journals that did not finish, so the page can offer to resume them. */
   async function loadPending() {
@@ -165,6 +166,7 @@ export function useDeploy() {
     planRequest++
     isBuilding.value = false
     reviewed.value = null
+    continues.value = null
   }
 
   /**
@@ -271,6 +273,10 @@ export function useDeploy() {
         plan: built,
       }
       problems.value = found
+      const before = await unfinished(reviewed.value)
+      const rest = before && (await deployService().rest(before))
+      if (request !== planRequest) return
+      continues.value = rest && rest.made > 0 ? rest : null
       step.value = 3
     } catch (err) {
       if (request !== planRequest) return
@@ -296,8 +302,15 @@ export function useDeploy() {
     phase.value = 'sending'
     try {
       const svc = deployService()
-      const stored = await svc.journal(journalId(r.domainId, r.deployer, r.plan.payloadHash.toString()))
-      const existing = stored && !isFinished(stored) && svc.matches(stored, r) ? stored : null
+      const existing = await unfinished(r)
+      if (continues.value && !existing) {
+        // Another deploy would be sent than the one reviewed, with a fee of its own.
+        phase.value = 'idle'
+        step.value = r.mode === 'upgrade' ? 1 : 2
+        await buildPlan(r.domainId)
+        if (reviewed.value) error.value = 'The unfinished deploy was finished or dropped since your review. Check the new plan, then send.'
+        return
+      }
       journal.value = existing ?? (await svc.begin(r))
       phase.value = await svc.resume(journal.value, r, { onUpdate: (j) => (journal.value = { ...j }) })
       if (phase.value === 'submitted') step.value = 5
@@ -423,7 +436,7 @@ export function useDeploy() {
     owner,
     reviewed,
     plan,
-    sentBefore,
+    continues,
     plannedDomainId,
     records,
     availablePlasma,

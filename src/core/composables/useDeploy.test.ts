@@ -502,6 +502,81 @@ describe('useDeploy', () => {
       d.phase.value = 'idle'
     })
 
+    describe('of a deploy that did not finish', () => {
+      /** Reviews the module, as a user who drops it again does. */
+      async function review() {
+        const d = useDeploy()
+        d.reset()
+        await d.loadModule(file(MODULE))
+        await d.buildPlan(1)
+        return d
+      }
+      /** Sends until the wallet refuses the third time it is asked. */
+      async function interrupted() {
+        mockReads()
+        const svc = live()
+        const d = await review()
+        const stub = window.zenon as StubProvider
+        const send = stub.sendAccountBlock.bind(stub)
+        let asked = 0
+        const refusing = vi.spyOn(stub, 'sendAccountBlock').mockImplementation(async (block) => {
+          if (++asked === 3) throw { code: 4001, message: 'rejected' }
+          return send(block)
+        })
+        await d.send()
+        refusing.mockRestore()
+        expect(d.phase.value).toBe('failed')
+        await d.loadPending()
+        return { svc, all: d.plan.value!.sendCount }
+      }
+
+      it('says how much is left, and counts from the start again once it is finished', async () => {
+        const { all } = await interrupted()
+        const d = await review()
+        expect(d.continues.value).toEqual({ made: 2, left: all - 2, why: 'rest' })
+        const before = sends().length
+        await d.send()
+        expect([d.phase.value, sends().length - before]).toEqual(['submitted', all - 2])
+
+        // The list the page read before still holds it as unfinished.
+        await review()
+        expect(d.continues.value).toBeNull()
+      })
+
+      it('says nothing of it once the plan is dropped', async () => {
+        await interrupted()
+        const d = await review()
+        expect(d.continues.value).not.toBeNull()
+        d.reset()
+        expect(d.continues.value).toBeNull()
+      })
+
+      it('sends nothing when it was finished elsewhere after the review, and shows the plan of a new one', async () => {
+        const { svc } = await interrupted()
+        const d = await review()
+        expect(d.continues.value).not.toBeNull()
+        const [stored] = await svc.journals()
+        stored.steps[stored.steps.length - 1].status = 'published'
+        await svc.save(stored)
+        const before = sends().length
+        await d.send()
+        expect(sends()).toHaveLength(before)
+        expect([d.step.value, d.phase.value, d.continues.value]).toEqual([3, 'idle', null])
+        expect(d.error.value).toBe('The unfinished deploy was finished or dropped since your review. Check the new plan, then send.')
+        await d.send()
+        expect(d.phase.value).toBe('submitted')
+      })
+
+      it('starts a new one for a journal that made nothing yet', async () => {
+        mockReads()
+        const svc = live()
+        const d = await review()
+        await svc.begin(d.reviewed.value!)
+        await review()
+        expect(d.continues.value).toBeNull()
+      })
+    })
+
     it('sends nothing and asks for a new review when the wallet account changed', async () => {
       mockReads()
       live()

@@ -161,8 +161,9 @@ const planRows = computed(() => {
 })
 
 const sendLabel = computed(() => {
-  const left = (planRows.value?.sendCount ?? 0) - deploy.sentBefore.value
-  return left === 1 ? 'Send 1 transaction' : `Send ${left} transactions`
+  const rest = deploy.continues.value
+  const left = rest?.left ?? planRows.value?.sendCount
+  return `Send ${rest?.why === 'unseen' ? 'up to ' : ''}${left} transaction${left === 1 ? '' : 's'}`
 })
 
 const expiryMinutes = Math.round((settlement.ChunkedInputExpiryWindow * 10) / 60)
@@ -371,11 +372,19 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
             </AlertDescription>
           </div>
         </Alert>
-        <Alert v-if="deploy.sentBefore.value > 0" data-slot="continues">
+        <Alert v-if="deploy.continues.value" data-slot="continues">
           <AlertTitle>This continues an unfinished {{ isUpgrade ? 'upgrade' : 'deploy' }}</AlertTitle>
           <AlertDescription>
-            {{ deploy.sentBefore.value }} of its {{ planRows.sendCount }} sends are made already. They are repeated only
-            if Settlement does not hold them.
+            {{ deploy.continues.value.made }} of its {{ planRows.sendCount }} sends are made already.
+            <template v-if="deploy.continues.value.why === 'chunks'">
+              Settlement lacks a chunk and does not say which, so all chunks are sent again. It refuses those it has.
+            </template>
+            <template v-else-if="deploy.continues.value.why === 'expired'">
+              Their record on L1 has expired, so all of them are made again.
+            </template>
+            <template v-else-if="deploy.continues.value.why === 'unseen'">
+              The node shows no record of them. If it still shows none after a short wait, all of them are made again.
+            </template>
           </AlertDescription>
         </Alert>
         <div class="grid gap-6 sm:grid-cols-2">

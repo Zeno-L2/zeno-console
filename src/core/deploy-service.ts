@@ -114,6 +114,20 @@ export interface DeployDeps {
   recordWaitPolls: number
 }
 
+/** What is left of an unfinished deploy. */
+export interface DeployRest {
+  /** Its sends that are published. */
+  made: number
+  /** The sends that `resume` makes, and with an `unseen` record the most it can make. */
+  left: number
+  /**
+   * `rest`: those not published. `chunks`: every chunk again too, because Settlement lacks one.
+   * `expired`: all of them, because the L1 record has expired. `unseen`: the node shows no
+   * record, so all of them unless it does after a short wait.
+   */
+  why: 'rest' | 'chunks' | 'expired' | 'unseen'
+}
+
 export interface RunOptions {
   /** Called with the journal after every step change. */
   onUpdate?: (journal: DeployJournal) => void
@@ -121,6 +135,10 @@ export interface RunOptions {
 
 export const journalId = (domainId: number, deployer: string, payloadHash: string) =>
   `${domainId}:${deployer}:${payloadHash}`
+
+/** Every chunk is published, but Settlement has not received them all. The record does not say which one it lacks. */
+const lacksChunk = (journal: DeployJournal, record: SettlementChunkedInputRecord): boolean =>
+  record.receivedCount < journal.chunkCount && journal.steps.every((s) => s.kind !== 'chunk' || s.status === 'published')
 
 /** The send steps of a plan, in order. */
 function stepsFor(chunkCount: number): DeployStep[] {
@@ -249,6 +267,18 @@ export class DeployService {
 
   // --- Running ---
 
+  /** What `resume` would send of a journal, by the L1 record the node shows now. */
+  async rest(journal: DeployJournal): Promise<DeployRest> {
+    const record = await this.record(journal)
+    const made = journal.steps.filter((s) => s.status === 'published').length
+    const all = journal.steps.length
+    const lastFailed = journal.steps[all - 1].status === 'failed'
+    if (!record && made > 0) return { made, left: all, why: 'unseen' }
+    if (record?.isExpired) return { made, left: all, why: 'expired' }
+    if (record && lastFailed && lacksChunk(journal, record)) return { made, left: all - made + journal.chunkCount, why: 'chunks' }
+    return { made, left: all - made, why: 'rest' }
+  }
+
   /**
    * Sends every step that is not yet published, in order, one wallet prompt
    * at a time. Before the last step it waits until Settlement has received
@@ -345,14 +375,10 @@ export class DeployService {
         )
       }
       const chunks = journal.steps.filter((s) => s.kind === 'chunk')
-      const resendChunks =
-        lastFailed &&
-        record.receivedCount < journal.chunkCount &&
-        chunks.every((s) => s.status === 'published')
       for (const step of journal.steps) {
         if (step.status !== 'published') step.status = 'waiting'
       }
-      if (resendChunks) {
+      if (lastFailed && lacksChunk(journal, record)) {
         for (const step of chunks) {
           step.status = 'waiting'
           step.hash = undefined

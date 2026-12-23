@@ -542,20 +542,17 @@ describe('Deploy page domain', () => {
     const all = useDeploy().plan.value!.sendCount
     expect(button(w, 'Send')!.text()).toBe(`Send ${all} transactions`)
 
-    const { domainId, deployer, plan } = useDeploy().reviewed.value!
-    const id = `${domainId}:${deployer}:${plan.payloadHash.toString()}`
-    const steps = (published: number) => Array.from({ length: all }, (_, i) => ({ status: i < published ? 'published' : 'waiting' }))
-    const show = async (published: number, over: Record<string, unknown> = {}, matches = true) => {
-      setDeployService({ journals: async () => [{ id, domainId, steps: steps(published), ...over }], matches: () => matches } as unknown as DeployService)
-      await useDeploy().loadPending()
+    const show = async (rest: ReturnType<typeof useDeploy>['continues']['value']) => {
+      useDeploy().continues.value = rest
       await flushPromises()
-      return [w.find('[data-slot="continues"]').exists(), button(w, 'Send')!.text()]
+      return [button(w, 'Send')!.text(), w.find('[data-slot="continues"]').text().replace(/\s+/g, ' ')]
     }
-    expect(await show(all - 1)).toEqual([true, 'Send 1 transaction'])
-    expect(w.find('[data-slot="continues"]').text()).toContain(`${all - 1} of its ${all} sends are made already.`)
-    expect(await show(0)).toEqual([false, `Send ${all} transactions`])
-    expect(await show(1, { id: 'another' })).toEqual([false, `Send ${all} transactions`])
-    expect(await show(1, {}, false)).toEqual([false, `Send ${all} transactions`])
+    const made = `${all - 1} of its ${all} sends are made already.`
+    expect(await show({ made: all - 1, left: 1, why: 'rest' })).toEqual(['Send 1 transaction', expect.stringMatching(new RegExp(`${made}$`))])
+    const [chunks, whyChunks] = await show({ made: all - 1, left: 6, why: 'chunks' })
+    expect([chunks, whyChunks]).toEqual(['Send 6 transactions', expect.stringMatching(/Settlement lacks a chunk .* It refuses those it has\.$/)])
+    expect(await show({ made: 2, left: all, why: 'expired' })).toEqual([`Send ${all} transactions`, expect.stringContaining('has expired, so all of them are made again.')])
+    expect(await show({ made: 2, left: all, why: 'unseen' })).toEqual([`Send up to ${all} transactions`, expect.stringContaining('The node shows no record of them.')])
     w.unmount()
   })
 

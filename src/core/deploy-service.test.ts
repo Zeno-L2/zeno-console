@@ -584,6 +584,52 @@ describe('DeployService', () => {
       expect(sendNames(r.sent)).toHaveLength(5)
     })
 
+    describe('what is left before it runs', () => {
+      /** The journal after `published` sends, with the record Settlement shows then. */
+      async function left(published: number, finalizeFailed: boolean, received: number | null, expired = false) {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, published)
+        if (finalizeFailed) journal.steps[4].status = 'failed'
+        r.state.record = received === null ? null : record(plan.payloadHash, received, expired)
+        return { r, plan, journal, rest: await r.service.rest(journal) }
+      }
+
+      it('counts the sends it will make, whatever Settlement holds', async () => {
+        for (const published of [0, 1, 2, 3, 4]) {
+          for (const failed of published === 4 ? [false, true] : [false]) {
+            for (const [received, expired] of [[null, false], [0, false], [2, false], [3, false], [2, true]] as const) {
+              const { r, plan, journal, rest } = await left(published, failed, received, expired)
+              // Settlement receives what is sent, and what was on its way before.
+              const full = record(plan.payloadHash, 3)
+              const send = r.deps.wallet.send
+              r.deps.wallet.send = async (template, signer) => {
+                r.state.record = full
+                return send(template, signer)
+              }
+              r.state.onPoll = (polls) => {
+                if (polls > 3 && r.state.record && !r.state.record.isExpired) r.state.record = full
+              }
+              await r.service.resume(journal, rvOf(journal, plan))
+              expect([published, failed, received, expired, rest.left]).toEqual([published, failed, received, expired, r.sent.length])
+              expect(rest.made).toBe(published)
+            }
+          }
+        }
+      })
+
+      it.each([
+        ['the ones not published', 4, false, 3, false, 'rest'],
+        ['the ones not published, when nothing was sent and the node shows no record', 0, false, null, false, 'rest'],
+        ['every chunk too, when Settlement lacks one', 4, true, 2, false, 'chunks'],
+        ['only the finalize, when it failed for another reason', 4, true, 3, false, 'rest'],
+        ['only the finalize, while the last chunks are on their way', 4, false, 2, false, 'rest'],
+        ['all, when the record expired', 3, false, 2, true, 'expired'],
+        ['all at most, when the node shows no record', 3, false, null, false, 'unseen'],
+      ] as const)('says why: %s', async (_what, published, failed, received, expired, why) => {
+        expect((await left(published, failed, received, expired)).rest.why).toBe(why)
+      })
+    })
+
     it('drops the failure of the last attempt before it waits for the record', async () => {
       const r = rig()
       const { plan, journal } = await journalWith(r, 4)
