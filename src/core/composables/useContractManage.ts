@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import type { Ref } from 'vue'
 import { Address, Hash, ZNN_ZTS, settlement } from 'znn-typescript-sdk'
+import type { TokenStandard } from 'znn-typescript-sdk'
 import type { ContractFeatures, ContractView } from 'zeno-client'
 import { verificationState } from '../verification'
 import type { Check } from '../verification'
@@ -19,7 +20,21 @@ export interface ManageContext {
   /** The view's check; null when the view has not been checked. */
   check: Ref<Check | null>
   features: Ref<ContractFeatures | null>
+  /** Asked before the wallet is. False holds the deposit back. */
+  beforeDeposit?: (deposit: DepositRequest) => Promise<boolean>
 }
+
+/** A deposit without a call, with its amount in base units. */
+export interface DepositRequest {
+  domainId: number
+  contractId: string
+  token: TokenStandard
+  amount: bigint
+  plasmaLimit: bigint
+}
+
+/** Ends a send that was held back. It is no error to show. */
+class HeldBack extends Error {}
 
 /** The contract's own actions: deposit, buy storage, change owner and upgrade. */
 export function useContractManage(ctx: ManageContext) {
@@ -65,6 +80,7 @@ export function useContractManage(ctx: ManageContext) {
       const hash = (published as { hash?: unknown } | null)?.hash
       lastHash.value = typeof hash === 'string' ? hash : null
     } catch (err) {
+      if (err instanceof HeldBack) return
       error.value = err instanceof Error ? err.message : 'The send failed.'
     } finally {
       isSending.value = false
@@ -79,6 +95,7 @@ export function useContractManage(ctx: ManageContext) {
         throw new Error(`The plasma limit is above MaxInputGas ${settlement.MaxInputGas}.`)
       }
       const typed = await readDeposit(token, amount)
+      if (ctx.beforeDeposit && !(await ctx.beforeDeposit({ domainId, contractId, ...typed, plasmaLimit }))) throw new HeldBack()
       return writer.deposit(domainId, Hash.parse(contractId), plasmaLimit, typed.token, typed.amount)
     })
   }

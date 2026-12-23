@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, toRef } from 'vue'
+import { computed, ref, toRef, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
   Alert,
@@ -26,6 +26,7 @@ import { formatZnn } from '@/core'
 import { TriangleAlertIcon } from '@lucide/vue'
 import { DEFAULT_PLASMA_LIMIT } from '@/core/composables/useContractCall'
 import { useContractManage } from '@/core/composables/useContractManage'
+import { useDepositCheck } from '@/core/composables/useDepositCheck'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 
 const props = defineProps<{
@@ -39,12 +40,14 @@ const props = defineProps<{
 }>()
 
 const wallet = useWalletProvider()
+const depositCheck = useDepositCheck(toRef(props, 'iface'))
 const manage = useContractManage({
   domainId: toRef(props, 'domainId'),
   contractId: toRef(props, 'contractId'),
   view: toRef(props, 'view'),
   check: toRef(props, 'check'),
   features: toRef(props, 'features'),
+  beforeDeposit: depositCheck.allows,
 })
 
 const depositToken = ref(manage.ZNN)
@@ -59,6 +62,13 @@ const nothing = computed(() => !Object.values(manage.available.value).some(Boole
 
 const noDepositHandler = computed(() => !!props.iface && props.iface.on_deposit === null)
 const payableMethods = computed(() => (props.iface?.methods ?? []).filter((m) => m.payable).map((m) => m.name))
+
+watch([depositToken, depositAmount, depositPlasma, () => props.contractId], depositCheck.reset)
+
+function depositAnyway() {
+  depositCheck.accept()
+  submitDeposit()
+}
 
 async function previewFee() {
   storageFee.value = /^\d+$/.test(storageBytes.value) ? await manage.storageFee(BigInt(storageBytes.value)) : null
@@ -109,6 +119,23 @@ function submitStorage() {
         </p>
       </CardContent>
       <CardContent v-else class="grid gap-4 sm:grid-cols-3">
+        <Alert v-if="depositCheck.expected.value" variant="warning" class="sm:col-span-3" data-slot="deposit-held-back">
+          <TriangleAlertIcon />
+          <div>
+            <AlertTitle>The gateway expects this deposit to fail</AlertTitle>
+            <AlertDescription class="space-y-2">
+              <p>
+                <span class="font-mono">{{ depositCheck.expected.value.error?.name ?? depositCheck.expected.value.status }}</span>:
+                {{ depositCheck.expected.value.explanation }}
+              </p>
+              <p>
+                Nothing was sent. A deposit that fails comes back only as a withdrawal. A send you just made, such as a
+                storage purchase, counts once it is in a batch.
+              </p>
+              <Button size="sm" variant="outline" :disabled="manage.isSending.value" @click="depositAnyway">Deposit anyway</Button>
+            </AlertDescription>
+          </div>
+        </Alert>
         <Field>
           <FieldLabel for="m-token">Token standard</FieldLabel>
           <Input id="m-token" v-model="depositToken" class="font-mono" />
