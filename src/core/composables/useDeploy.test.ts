@@ -319,6 +319,7 @@ describe('useDeploy', () => {
           return []
         },
         matches: () => true,
+        finishedLate: async () => null,
         journal: async (id: string) => {
           calls.journal.push(id)
           return stored ? ({ id, domainId: 2, steps: stored }) as never : null
@@ -537,7 +538,8 @@ describe('useDeploy', () => {
       expect(sends()).toEqual([])
     })
 
-    it('goes to the result instead of a review when the finalize is on L1 after all', async () => {
+    /** A stored deploy whose finalize the journal takes for failed. `arrive` puts that finalize on L1. */
+    async function lateFinalize() {
       let blocks: unknown[] = []
       mockReads({ blocks: () => blocks })
       const svc = live()
@@ -548,18 +550,66 @@ describe('useDeploy', () => {
       stored.steps.forEach((s, i) => Object.assign(s, { status: 'published', hash: String(i).padStart(64, '0') }))
       Object.assign(stored.steps[stored.steps.length - 1], { status: 'failed', hash: undefined, error: 'late' })
       await svc.save(stored)
+      const { data } = SettlementWriteService.getInstance().finalize(1, d.plan.value!)
+      const arrive = () => (blocks = [{ hash: Hash.parse('fe'.repeat(32)), toAddress: SETTLEMENT_ADDRESS, data }])
+      return { d, svc, stored, arrive, blocks: () => blocks }
+    }
+
+    it('leaves a finalize that a replaced review found for the next review to find', async () => {
+      const { d, svc, arrive } = await lateFinalize()
+      arrive()
+      const find = svc.finishedLate.bind(svc)
+      let go: () => void = () => undefined
+      vi.spyOn(svc, 'finishedLate').mockImplementationOnce(async (...args) => {
+        await new Promise<void>((resolve) => (go = resolve))
+        return find(...args)
+      })
+      const first = d.buildPlan(1)
+      await vi.waitFor(() => expect(svc.finishedLate).toHaveBeenCalled())
+      d.clearPlan()
+      go()
+      await first
+      expect((await svc.journals())[0].steps.at(-1)?.status).toBe('failed')
+      await d.buildPlan(1)
+      expect([d.step.value, (await svc.journals())[0].steps.at(-1)?.status]).toEqual([5, 'published'])
+      expect(sends()).toEqual([])
+      d.reset()
+    })
+
+    it('says nothing of a new plan when a retry finds the finalize, though the price has changed', async () => {
+      const { d, stored, arrive, blocks } = await lateFinalize()
+      Object.assign(d.journal, { value: stored })
+      d.step.value = 4
+      d.phase.value = 'failed'
+      arrive()
+      mockReads({ blocks, periphery: { znnPerByteOfPayload: 200n } })
+      await d.retry()
+      expect([d.step.value, d.phase.value, d.error.value]).toEqual([5, 'submitted', null])
+      d.reset()
+    })
+
+    it('offers no send when it cannot look for the finalize', async () => {
+      const { d, svc } = await lateFinalize()
+      vi.spyOn(svc, 'finishedLate').mockRejectedValue(new Error('The node does not answer.'))
+      await d.buildPlan(1)
+      expect([d.reviewed.value, d.error.value]).toEqual([null, 'The node does not answer.'])
+      await d.send()
+      expect(sends()).toEqual([])
+      d.reset()
+    })
+
+    it('goes to the result instead of a review when the finalize is on L1 after all', async () => {
+      const { d, svc, stored, arrive, blocks } = await lateFinalize()
       await d.buildPlan(1)
       expect([d.step.value, d.journal.value]).toEqual([3, null])
-
-      const { data } = SettlementWriteService.getInstance().finalize(1, d.plan.value!)
-      blocks = [{ hash: Hash.parse('fe'.repeat(32)), toAddress: SETTLEMENT_ADDRESS, data }]
+      arrive()
       // A journal that is not this plan's says nothing about it.
       await svc.save({ ...stored, domainId: 2 })
       await d.buildPlan(1)
       expect(d.step.value).toBe(3)
       await svc.save(stored)
       // It holds for an account that could not pay for another deploy, too.
-      mockReads({ balance: 1n, blocks: () => blocks })
+      mockReads({ balance: 1n, blocks })
       await d.buildPlan(1)
       expect([d.step.value, d.phase.value, d.problems.value]).toEqual([5, 'submitted', []])
       expect(d.journal.value?.steps[stored.steps.length - 1]).toMatchObject({ status: 'published', hash: 'fe'.repeat(32), foundAs: 'fe'.repeat(32) })

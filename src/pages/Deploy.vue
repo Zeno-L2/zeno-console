@@ -466,7 +466,7 @@ const foundLate = computed(() => {
       </CardContent>
       <CardFooter v-if="phaseFailed" class="justify-between">
         <Button variant="outline" @click="deploy.discard()">Discard</Button>
-        <Button @click="deploy.retry()">Retry from the failed send</Button>
+        <Button :disabled="deploy.isRetrying.value" @click="deploy.retry()">Retry from the failed send</Button>
       </CardFooter>
     </Card>
 

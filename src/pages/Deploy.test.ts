@@ -411,6 +411,22 @@ describe('Deploy page domain', () => {
     w.unmount()
   })
 
+  it('offers no second retry while one reads what it needs', async () => {
+    const w = await render('/deploy?domain=1')
+    await toReview(w)
+    await button(w, 'Send')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().step.value).toBe(5))
+    useDeploy().step.value = 4
+    useDeploy().phase.value = 'failed'
+    await flushPromises()
+    expect(button(w, 'Retry')!.attributes('disabled')).toBeUndefined()
+    useDeploy().isRetrying.value = true
+    await flushPromises()
+    expect(button(w, 'Retry')!.attributes('disabled')).toBeDefined()
+    useDeploy().isRetrying.value = false
+    w.unmount()
+  })
+
   it('says why an upgrade would be rejected and offers no send', async () => {
     const problem = { kind: 'sameModule', message: 'The contract already runs this module.' }
     setDeployService({ journals: async () => [], journal: async () => null, preflight: async () => [problem] } as unknown as DeployService)
