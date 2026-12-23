@@ -61,7 +61,7 @@ const mark = (label: string, checked: boolean) => (checked ? label : `${label} (
         <p>{{ details.explanation }}</p>
         <p v-if="details.refund">
           Your deposit was refunded to <Address :address="details.refund.recipient" />:
-          <AssetAmount :asset="describeAsset(details.refund.assetId, details.refund.amount)" />
+          <AssetAmount :asset="describeAsset(details.refund.assetId, details.refund.amount)" inline />
           <span v-if="!checked"> (unchecked)</span>
         </p>
         <p v-else-if="details.refundsDeposit">Any deposit is refunded when a call fails.</p>
@@ -93,7 +93,7 @@ const mark = (label: string, checked: boolean) => (checked ? label : `${label} (
         <span class="font-mono">{{ details.method }}</span>
       </DescriptionItem>
       <DescriptionItem v-if="details.deposit" :label="mark('Deposit', checked)" data-slot="receipt-deposit">
-        <AssetAmount :asset="describeAsset(details.deposit.assetId, details.deposit.amount)" />
+        <AssetAmount :asset="describeAsset(details.deposit.assetId, details.deposit.amount)" inline />
       </DescriptionItem>
       <DescriptionItem v-if="receipt.input?.kind === 'BuyStorage'" :label="mark('Bytes bought', checked)">
         <span class="font-mono tabular-nums">{{ receipt.input.bytes }}</span>

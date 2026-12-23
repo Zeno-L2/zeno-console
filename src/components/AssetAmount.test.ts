@@ -57,6 +57,17 @@ describe('AssetAmount', () => {
     expect(getToken).not.toHaveBeenCalled()
   })
 
+  it('keeps the space that lines amounts up only in a table', async () => {
+    node(null)
+    const space = async (props: Record<string, unknown>) => {
+      const w = mount({ render: () => h(TooltipProvider, null, () => h(AssetAmount, { asset: describeAsset(QSR_ASSET, '250000000'), ...props })) })
+      await flushPromises()
+      return w.find('.invisible').exists()
+    }
+    expect(await space({})).toBe(true)
+    expect(await space({ inline: true })).toBe(false)
+  })
+
   it('shows an asset that is no token, and a malformed amount, with what names the asset', async () => {
     const getToken = node(null)
     const id = '11'.repeat(32)

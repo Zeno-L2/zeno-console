@@ -10,6 +10,8 @@ const props = defineProps<{
   asset: ReturnType<typeof describeAsset>
   /** Leave out the token's address, where another column shows it. */
   hideAddress?: boolean
+  /** For an amount outside a table, which needs no space to line up with others. */
+  inline?: boolean
 }>()
 
 const native = computed(() => props.asset.symbol !== undefined)
@@ -18,7 +20,13 @@ const isAmount = computed(() => /^\d+$/.test(props.asset.value))
 </script>
 
 <template>
-  <Amount v-if="native" :value="asset.value" :symbol="asset.symbol" data-slot="asset-amount" />
+  <Amount
+    v-if="native"
+    :value="asset.value"
+    :symbol="asset.symbol"
+    :trailing-zeros="inline ? 'hide' : undefined"
+    data-slot="asset-amount"
+  />
   <span v-else class="inline-flex flex-wrap items-baseline gap-x-2" data-slot="asset-amount">
     <span v-if="!isAmount">{{ asset.value }}</span>
     <Amount

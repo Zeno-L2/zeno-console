@@ -157,6 +157,11 @@ describe('ReceiptView unchecked marks', () => {
       expect(w.find('[data-slot="receipt-args"]').text()).toBe(`Arguments${mark}amount5`)
       w.unmount()
     }
+    const znn = '00'.repeat(22) + '14e66318c6318c6318c6'
+    const alone = view({ ...revert(), input: { ...call().input, depositAsset: znn, depositAmount: '100000000' }, outbox: [{ ...withdrawal, assetId: znn, amount: '100000000' }] } as unknown as ReceiptResult, { state: 'verified' })
+    expect(alone.findAll('[data-slot="asset-amount"]')).toHaveLength(2)
+    expect(alone.find('[data-slot="asset-amount"] .invisible').exists()).toBe(false)
+    alone.unmount()
     const bought = { ...base(), input: { kind: 'BuyStorage', inputKind: 2, sourceAccountBlockHash: source, bytes: '1024' } } as unknown as ReceiptResult
     const w = view(bought, { state: 'verified' })
     expect(w.text()).toContain('Bytes bought1024')
