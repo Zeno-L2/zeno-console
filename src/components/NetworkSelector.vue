@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import {
   Button,
   Field,
+  FieldError,
   FieldLabel,
   InputGroup,
   InputGroupAddon,
@@ -37,6 +38,8 @@ const network = useNetwork()
 const defaultNodes = DEFAULT_NODES
 
 const customNode = ref('')
+/** The typed address was submitted and is none the console connects to. */
+const refused = ref(false)
 const selectedNode = ref(props.currentNode)
 const customNodes = ref<string[]>([])
 const chainId = ref<number>(network.chainId.value)
@@ -135,14 +138,15 @@ async function handleSelect(nodeUrl: string) {
 }
 
 async function handleCustomNodeSubmit() {
-  if (isNodeUrl(customNode.value)) {
-    if (!customNodes.value.includes(customNode.value) && !defaultNodes.includes(customNode.value)) {
-      customNodes.value.push(customNode.value)
-      await saveCustomNodes()
-    }
-    await handleSelect(customNode.value)
-    customNode.value = ''
+  const url = customNode.value.trim()
+  refused.value = url !== '' && !isNodeUrl(url)
+  if (!isNodeUrl(url)) return
+  if (!customNodes.value.includes(url) && !defaultNodes.includes(url)) {
+    customNodes.value.push(url)
+    await saveCustomNodes()
   }
+  await handleSelect(url)
+  customNode.value = ''
 }
 
 async function handleDeleteCustomNode(nodeUrl: string) {
@@ -168,13 +172,20 @@ onMounted(async () => {
         v-for="node in allNodes"
         :key="node.url"
         :class="[
-          'transition-colors',
+          'relative transition-colors',
           selectedNode === node.url ? 'border-primary/50 bg-primary/10' : '',
         ]"
         variant="hover"
         size="sm"
-        @click="handleSelect(node.url)"
       >
+        <!-- Covers the row, so that all of it can be clicked and the keyboard reaches it. -->
+        <button
+          type="button"
+          class="absolute inset-0 cursor-pointer rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          :aria-label="`${node.isCustom ? 'Custom Node' : 'Default Node'} ${node.url}`"
+          :aria-pressed="selectedNode === node.url"
+          @click="handleSelect(node.url)"
+        />
         <ItemContent class="min-w-0 flex-1">
           <ItemTitle>{{ node.isCustom ? 'Custom Node' : `Default Node` }}</ItemTitle>
           <ItemDescription class="font-mono break-all">
@@ -185,8 +196,9 @@ onMounted(async () => {
           v-if="node.isCustom"
           type="button"
           variant="ghost"
-          @click.stop="handleDeleteCustomNode(node.url)"
-          class="text-muted-foreground hover:text-destructive"
+          :aria-label="`Remove ${node.url}`"
+          @click="handleDeleteCustomNode(node.url)"
+          class="relative text-muted-foreground hover:text-destructive"
         >
           <TrashIcon class="h-3.5 w-3.5" />
         </Button>
@@ -199,6 +211,8 @@ onMounted(async () => {
         <InputGroupInput
           v-model="customNode"
           placeholder="wss://..."
+          :aria-invalid="refused ? true : undefined"
+          @update:model-value="refused = false"
           @keyup.enter="handleCustomNodeSubmit"
           id="custom-node"
           class="bg-background"
@@ -207,6 +221,7 @@ onMounted(async () => {
           <InputGroupButton
             type="button"
             size="icon-xs"
+            aria-label="Use this node"
             @click="handleCustomNodeSubmit"
             :disabled="!customNode"
           >
@@ -214,6 +229,7 @@ onMounted(async () => {
           </InputGroupButton>
         </InputGroupAddon>
       </InputGroup>
+      <FieldError v-if="refused">Enter an address that starts with ws:// or wss://</FieldError>
     </Field>
 
     <div class="mt-4 text-lg font-semibold">Network Configuration</div>
