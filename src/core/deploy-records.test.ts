@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ContractInterface } from 'zeno-client'
 import { setTrackerFactory } from './composables/useTxTracker'
 import { ContractRegistryService } from './contract-registry-service'
-import { DEPLOY_LOOKUP_LIMIT, recordDeploy, recordDeploys } from './deploy-records'
+import { DEPLOY_LOOKUP_LIMIT, isRecorded, markRecorded, recordDeploy, recordDeploys } from './deploy-records'
 import { STORAGE_KEY_DEPLOY_JOURNALS } from './deploy-service'
 import type { DeployJournal } from './deploy-service'
 import { knownInterfaces } from './interface-resolver'
@@ -73,7 +73,6 @@ describe('recordDeploy', () => {
   it.each<[string, DeployJournal, TrackState]>([
     ['an unchecked receipt', journal(1), checked(1, { proof: { state: 'bound' } })],
     ['no receipt', journal(1), checked(1, { receipt: undefined })],
-    ['a deploy that failed', journal(1), checked(1, {}, 'STORAGE_QUOTA_EXCEEDED')],
     ['the send of someone else', journal(1), checked(2)],
     ['an upgrade', journal(1, { kind: 'upgrade' }), checked(1)],
     [
@@ -86,6 +85,51 @@ describe('recordDeploy', () => {
     expect(await recordDeploy(state)).toBe(false)
     expect(await saved()).toEqual([])
     expect(stored('j1').deployedId).toBeUndefined()
+  })
+
+  it('does not look up a deploy again that failed, or that Settlement refused', async () => {
+    store(journal(1), journal(2), journal(3))
+    const refusal = 'Settlement refused this send. It had no effect.'
+    const states: Record<string, TrackState> = {
+      [send(1)]: checked(1, {}, 'STORAGE_QUOTA_EXCEEDED'),
+      [send(2)]: checked(2, { receipt: undefined, proof: undefined, refused: true, error: refusal }),
+      [send(3)]: checked(3, { proof: { state: 'bound' } }, 'STORAGE_QUOTA_EXCEEDED'),
+    }
+    const snapshot = vi.fn(async (hash: string) => states[hash])
+    setTrackerFactory(() => ({ snapshot }) as never)
+    expect(await recordDeploys(1)).toBe(false)
+    expect(await saved()).toEqual([])
+    expect(stored('j1').deployedId).toBeNull()
+    // This one can be continued on the Deploy page.
+    expect(stored('j2').steps.map((s) => [s.status, s.error])).toEqual([['published', undefined], ['failed', refusal]])
+    snapshot.mockClear()
+    await recordDeploys(1)
+    // The receipt of the third was not checked.
+    expect(snapshot.mock.calls).toEqual([[send(3)]])
+  })
+
+  it('leaves a contract out that the user removes while its deploy is looked up', async () => {
+    store(journal(1))
+    const registry = new ContractRegistryService()
+    await registry.add({ contractId: CONTRACT, domainId: 1, name: 'poll' })
+    const snapshot = async () => {
+      await registry.remove(1, CONTRACT)
+      return checked(1)
+    }
+    setTrackerFactory(() => ({ snapshot }) as never)
+    expect(await recordDeploys(1)).toBe(false)
+    expect(await saved()).toEqual([])
+    expect(stored('j1').deployedId).toBe(CONTRACT)
+  })
+
+  it('knows a deploy whose contract was saved, and marks no journal that is gone', async () => {
+    store(journal(1))
+    expect(await isRecorded('j1')).toBe(false)
+    await markRecorded('j1', CONTRACT)
+    await markRecorded('gone', CONTRACT)
+    expect(await isRecorded('j1')).toBe(true)
+    expect(stored('gone')).toBeUndefined()
+    expect(await isRecorded('gone')).toBe(false)
   })
 
   it('leaves a contract alone that is saved with its interface, which an upgrade can have changed', async () => {

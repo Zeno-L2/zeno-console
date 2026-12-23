@@ -39,6 +39,7 @@ import { TriangleAlertIcon } from '@lucide/vue'
 import DomainSelect from '@/components/DomainSelect.vue'
 import DryRunPanel from '@/components/DryRunPanel.vue'
 import { MAX_MODULE_BYTES, useDeploy } from '@/core/composables/useDeploy'
+import { isRecorded, markRecorded } from '@/core/deploy-records'
 import { TRACK_STAGES } from '@/core/tx-tracker-service'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -96,12 +97,13 @@ const outcome = computed(() => {
 const deployedId = computed(() => (outcome.value?.status === 'SUCCESS' ? tracker.state.value?.receipt?.receipt.contractId : null))
 
 // A successful deploy goes into the local registry with the module's name and hash, and with the
-// interface file when the one loaded belongs to that module.
+// interface file when the one loaded belongs to that module. The page can show it again later.
 watch(deployedId, async (id) => {
   const journal = deploy.journal.value
   if (!id || !journal || journal.kind !== 'deploy') return
   if (tracker.state.value?.sendHash !== journal.steps[journal.steps.length - 1]?.hash?.toLowerCase()) return
   const iface = deploy.iface.value
+  if (await isRecorded(journal.id)) return
   await ContractRegistryService.getInstance().add({
     contractId: id,
     domainId: journal.domainId,
@@ -110,6 +112,7 @@ watch(deployedId, async (id) => {
     sourceCodeHash: journal.codeHash,
     iface: iface?.code_hash.toLowerCase() === journal.codeHash.toLowerCase() ? iface : undefined,
   })
+  await markRecorded(journal.id, id)
 })
 
 const domainId = computed(() => {

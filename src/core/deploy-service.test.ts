@@ -210,6 +210,29 @@ describe('DeployService', () => {
       expect(await r.service.journals()).toEqual([])
     })
 
+    it('keeps the journal of the same deploy before it, until its contract is saved', async () => {
+      const r = rig()
+      const plan = planOf(r.deps.writer as SettlementWriteService)
+      const ids = async () => (await r.service.journals()).map((j) => j.id).sort()
+      const id = journalId(1, DEPLOYER, plan.payloadHash.toString())
+      const first = await r.service.begin(rv(plan))
+      // One that did not finish gives way.
+      const second = await r.service.begin(rv(plan))
+      expect(await ids()).toEqual([id])
+      Object.assign(second, { createdAt: 5 }).steps[4] = { ...second.steps[4], status: 'published', hash: 'fe'.repeat(32) }
+      await r.service.save(second)
+      const third = await r.service.begin(rv(plan))
+      expect(await ids()).toEqual([id, `${id}:5`])
+      expect((await r.service.journal(`${id}:5`))?.steps[4].hash).toBe('fe'.repeat(32))
+      expect((await r.service.journal(id))?.steps[4].status).toBe('waiting')
+
+      third.steps[4].status = 'published'
+      await r.service.save({ ...third, deployedId: 'ab'.repeat(32) })
+      await r.service.begin(rv(plan))
+      expect(await ids()).toEqual([id, `${id}:5`])
+      expect(first.id).toBe(id)
+    })
+
     it('ends an upgrade journal with a finalize step', async () => {
       const r = rig()
       const plan = planOf(r.deps.writer as SettlementWriteService, true)

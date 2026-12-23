@@ -57,8 +57,8 @@ export interface DeployJournal {
   owner?: string
   createdAt: number
   steps: DeployStep[]
-  /** The contract a deploy made, once it is saved in the registry from the checked receipt. */
-  deployedId?: string
+  /** The contract a deploy made, once it is saved in the registry from the checked receipt. Null when it made none. */
+  deployedId?: string | null
 }
 
 /** What the user reviewed. Every deploy block is built from it. */
@@ -216,6 +216,11 @@ export class DeployService {
       createdAt: Date.now(),
       steps: stepsFor(reviewed.plan.chunkCount),
     }
+    // The same module can be deployed again with the same owner. The contract of the one before
+    // may not be saved yet, which takes its receipt.
+    const before = await this.journal(journal.id)
+    const isOpen = before?.steps[before.steps.length - 1].status === 'published' && before.deployedId === undefined
+    if (before && isOpen) await this.save({ ...before, id: `${before.id}:${before.createdAt}` })
     await this.save(journal)
     return journal
   }

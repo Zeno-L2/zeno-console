@@ -10,6 +10,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { AccountService, ContractRegistryService, SettlementService, ZenonService } from '@/core'
 import { DOMAIN_RUNTIME_CONFIG, connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
 import { useNetwork } from '@/core/composables/useNetwork'
+import { STORAGE_KEY_DEPLOY_JOURNALS } from '@/core/deploy-service'
 import { loadedInterfaces } from '@/core/loaded-interfaces'
 import { setTrackerFactory } from '@/core/composables/useTxTracker'
 import { setDeployService, useDeploy } from '@/core/composables/useDeploy'
@@ -300,6 +301,34 @@ describe('Deploy page domain', () => {
     await flushPromises()
     expect(add).not.toHaveBeenCalled()
     w.unmount()
+  })
+
+  it('saves the contract once, so a later visit does not undo what the user made of it', async () => {
+    localStorage.setItem(STORAGE_KEY_DEPLOY_JOURNALS, JSON.stringify({ j: { id: 'j', kind: 'deploy' } }))
+    // The receipt comes after the page has opened.
+    const receipt = { receipt: { status: 'SUCCESS', contractId: DEPLOYED, gasUsed: 1n, abortCode: 0 }, events: [], outbox: [], returnData: '' }
+    setTrackerFactory(
+      () =>
+        ({
+          follow: (_hash: string, onUpdate: (state: unknown) => void) => {
+            setTimeout(() => onUpdate({ sendHash, stage, proof, receipt }))
+            return () => undefined
+          },
+        }) as unknown as TxTrackerService
+    )
+    const w = await render('/deploy?domain=2')
+    await toReview(w)
+    await button(w, 'Send')!.trigger('click')
+    await vi.waitFor(() => expect(localStorage.getItem(STORAGE_KEY_DEPLOY_JOURNALS)).toContain(DEPLOYED))
+    expect(add).toHaveBeenCalledTimes(1)
+    w.unmount()
+
+    const again = await render('/deploy?domain=2')
+    await vi.waitFor(() => expect(again.find('[data-slot="deploy-success"]').exists()).toBe(true))
+    await flushPromises()
+    expect(add).toHaveBeenCalledTimes(1)
+    again.unmount()
+    localStorage.clear()
   })
 
   it.each([
