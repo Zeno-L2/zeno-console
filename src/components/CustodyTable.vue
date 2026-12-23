@@ -6,7 +6,11 @@ import { describeAsset } from '@/core'
 import type { CustodyRow } from '@/core'
 import AssetAmount from './AssetAmount.vue'
 
-defineProps<{ rows: CustodyRow[] }>()
+defineProps<{
+  rows: CustodyRow[]
+  /** Settlement has held more tokens than the rows cover. */
+  more?: boolean
+}>()
 
 const SYMBOLS: Record<string, string> = { [ZNN_ZTS.toString()]: 'ZNN', [QSR_ZTS.toString()]: 'QSR' }
 </script>
@@ -42,4 +46,7 @@ const SYMBOLS: Record<string, string> = { [ZNN_ZTS.toString()]: 'ZNN', [QSR_ZTS.
       </TableRow>
     </TableBody>
   </Table>
+  <p v-if="more" class="mt-3 text-sm text-muted-foreground" data-slot="custody-more">
+    Settlement holds more tokens than are listed here.
+  </p>
 </template>

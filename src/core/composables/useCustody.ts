@@ -1,5 +1,6 @@
 import { ref } from 'vue'
-import { settlement, QSR_ZTS, ZNN_ZTS } from 'znn-typescript-sdk'
+import { AccountService } from '../account-service'
+import { settlement, QSR_ZTS, SETTLEMENT_ADDRESS, TokenStandard, ZNN_ZTS } from 'znn-typescript-sdk'
 import type { Hash, SettlementAssetInfo } from 'znn-typescript-sdk'
 import { SettlementService } from '../settlement-service'
 
@@ -29,7 +30,30 @@ async function queueCounts(service: SettlementService, domainId: number) {
   }
 }
 
-async function domainRows(service: SettlementService, domainId: number): Promise<CustodyRow[]> {
+/** At most this many tokens are looked up in each domain, besides ZNN, QSR and those in its release queue. */
+export const CUSTODY_TOKEN_LIMIT = 20
+
+/**
+ * The other tokens Settlement's own account has held, those it holds now
+ * first. The node lists no domain's assets, so each domain is asked for
+ * each token.
+ */
+async function heldTokens(): Promise<{ ids: Hash[]; more: boolean }> {
+  try {
+    const info = await AccountService.getInstance().getAccountInfo(SETTLEMENT_ADDRESS.toString())
+    const others = Object.entries(info?.balanceInfoMap ?? {})
+      .filter(([zts]) => zts !== ZNN_ZTS.toString() && zts !== QSR_ZTS.toString())
+      .sort(([, a], [, b]) => Number(b.balance > 0n) - Number(a.balance > 0n))
+    const ids = others.slice(0, CUSTODY_TOKEN_LIMIT).map(([zts]) => settlement.assetIdFromZts(TokenStandard.parse(zts)))
+    return { ids, more: others.length > CUSTODY_TOKEN_LIMIT }
+  } catch (err) {
+    // The other rows do not need it.
+    console.error("Failed to read Settlement's account:", err)
+    return { ids: [], more: false }
+  }
+}
+
+async function domainRows(service: SettlementService, domainId: number, held: Hash[]): Promise<CustodyRow[]> {
   const counts = await queueCounts(service, domainId)
   const wanted = new Map<string, Hash>()
   for (const zts of [ZNN_ZTS, QSR_ZTS]) {
@@ -37,6 +61,7 @@ async function domainRows(service: SettlementService, domainId: number): Promise
     wanted.set(id.toString(), id)
   }
   for (const [key, { id }] of counts) wanted.set(key, id)
+  for (const id of held) wanted.set(id.toString(), id)
 
   const rows = await Promise.all(
     [...wanted].map(async ([key, id]): Promise<CustodyRow | null> => {
@@ -57,6 +82,8 @@ async function domainRows(service: SettlementService, domainId: number): Promise
 /** The custody Settlement holds per domain and asset, with the release queue depth. */
 export function useCustody() {
   const rows = ref<CustodyRow[]>([])
+  /** Settlement has held more tokens than were looked up. */
+  const more = ref(false)
   const isLoading = ref(false)
   const error = ref<string | null>(null)
   // Only the latest load may write state.
@@ -68,9 +95,11 @@ export function useCustody() {
     error.value = null
     try {
       const service = SettlementService.getInstance()
-      const perDomain = await Promise.all(domainIds.map((d) => domainRows(service, d)))
+      const held = await heldTokens()
+      const perDomain = await Promise.all(domainIds.map((d) => domainRows(service, d, held.ids)))
       if (id !== requestId) return
       rows.value = perDomain.flat()
+      more.value = held.more
     } catch (err) {
       if (id !== requestId) return
       error.value = err instanceof Error ? err.message : 'Failed to load custody'
@@ -80,5 +109,5 @@ export function useCustody() {
     }
   }
 
-  return { rows, isLoading, error, load }
+  return { rows, more, isLoading, error, load }
 }

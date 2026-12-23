@@ -7,7 +7,8 @@ import { RouterView, createMemoryHistory, createRouter } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
 import { GatewayClient } from 'zeno-client'
 import type { SendSource, SettlementSource } from 'zeno-client'
-import { GatewayService, SettlementService, ZenonService } from '@/core'
+import { TokenStandard } from 'znn-typescript-sdk'
+import { AccountService, GatewayService, SettlementService, ZenonService } from '@/core'
 import { call, decoded, recordedSends, replayClient, settlementFromGateway } from './replay-client'
 import type { RecordedCall } from './replay-client'
 import { fakeZenonService } from './rpc-fixture'
@@ -59,6 +60,13 @@ export async function mountAt(url: string, routes: RouteRecordRaw[], root?: Comp
   )
   await flushPromises()
   return { wrapper, router }
+}
+
+/** Settlement's own account with a balance of `count` tokens. */
+export function holdTokens(count: number) {
+  const zts = (i: number) => TokenStandard.fromCore(Buffer.from((i + 1).toString(16).padStart(20, '0'), 'hex')).toString()
+  const balanceInfoMap = Object.fromEntries(Array.from({ length: count }, (_, i) => [zts(i), { balance: 1n }]))
+  vi.spyOn(AccountService.prototype, 'getAccountInfo').mockResolvedValue({ balanceInfoMap } as never)
 }
 
 /** A ZenonService that answers the node checks the shell makes, without a connection. */

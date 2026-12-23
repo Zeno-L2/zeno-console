@@ -3,7 +3,8 @@ import { flushPromises } from '@vue/test-utils'
 import { useNetwork } from '@/core'
 import { useDomains } from '@/core'
 import { fixture } from '../../test/rpc-fixture'
-import { mountAt, useFakeNode, useRecordedSettlement } from '../../test/helpers'
+import { holdTokens, mountAt, useFakeNode, useRecordedSettlement } from '../../test/helpers'
+import { CUSTODY_TOKEN_LIMIT } from '@/core/composables/useCustody'
 import Network from './Network.vue'
 
 const routes = [{ path: '/network', component: Network }]
@@ -24,6 +25,7 @@ const cells = (w: Awaited<ReturnType<typeof render>>, slot: string) =>
 
 describe('Network', () => {
   beforeEach(() => {
+    holdTokens(0)
     useNetwork().isConnected.value = true
   })
   afterEach(() => {
@@ -85,6 +87,18 @@ describe('Network', () => {
     expect(w.find('[data-slot="custody-table"]').text()).toContain('QSR')
     expect(fixture.allDomains.count).toBe(2)
     w.unmount()
+  })
+
+  it('says when Settlement holds more tokens than the custody table lists', async () => {
+    holdTokens(CUSTODY_TOKEN_LIMIT + 1)
+    const w = await render()
+    await vi.waitFor(() => expect(w.find('[data-slot="custody-more"]').exists()).toBe(true))
+    w.unmount()
+    holdTokens(CUSTODY_TOKEN_LIMIT)
+    const all = await render()
+    await vi.waitFor(() => expect(all.find('[data-slot="custody-table"]').text()).toContain('ZNN'))
+    expect(all.find('[data-slot="custody-more"]').exists()).toBe(false)
+    all.unmount()
   })
 
   it('shows a custody error instead of the table when the queue read fails', async () => {

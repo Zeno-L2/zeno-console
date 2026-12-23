@@ -1,11 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import type { Head } from 'zeno-client'
 import { BLOCK_TIME_SECONDS } from '@/config'
 import { GatewayService, useDomainHeads, useDomains } from '@/core'
 import { call, decoded, emptyPage } from '../../test/replay-client'
 import type { RecordedCall } from '../../test/replay-client'
-import { gatewayService, mountAt, useFakeNode, useRecordedGateway, useRecordedSettlement } from '../../test/helpers'
+import { gatewayService, holdTokens, mountAt, useFakeNode, useRecordedGateway, useRecordedSettlement } from '../../test/helpers'
+import { CUSTODY_TOKEN_LIMIT } from '@/core/composables/useCustody'
 import DomainOverview from './DomainOverview.vue'
 
 const routes = [{ path: '/domains/:domainId(\\d+)', component: DomainOverview }]
@@ -28,6 +29,8 @@ async function render(domainId: number, extra: RecordedCall[] = []) {
   await flushPromises()
   return wrapper
 }
+
+beforeEach(() => holdTokens(0))
 
 describe('DomainOverview', () => {
   afterEach(() => {
@@ -85,7 +88,13 @@ describe('DomainOverview', () => {
     const w = await render(3)
     expect(w.find('[data-slot="domain-card"]').exists()).toBe(true)
     await vi.waitFor(() => expect(w.find('[data-slot="custody-table"]').text()).toContain('ZNN'))
+    expect(w.find('[data-slot="custody-more"]').exists()).toBe(false)
     w.unmount()
+
+    holdTokens(CUSTODY_TOKEN_LIMIT + 1)
+    const full = await render(3)
+    await vi.waitFor(() => expect(full.find('[data-slot="custody-more"]').exists()).toBe(true))
+    full.unmount()
   })
 })
 

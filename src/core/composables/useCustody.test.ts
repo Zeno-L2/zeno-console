@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Hash, QSR_ZTS, ZNN_ZTS, settlement } from 'znn-typescript-sdk'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Hash, QSR_ZTS, SETTLEMENT_ADDRESS, TokenStandard, ZNN_ZTS, settlement } from 'znn-typescript-sdk'
+import { AccountService } from '../account-service'
 import { SettlementService } from '../settlement-service'
-import { useCustody } from './useCustody'
+import { CUSTODY_TOKEN_LIMIT, useCustody } from './useCustody'
 
 const znnId = settlement.assetIdFromZts(ZNN_ZTS)
 const qsrId = settlement.assetIdFromZts(QSR_ZTS)
@@ -21,8 +22,63 @@ function serve(queue: Hash[], knownAssets: Hash[]) {
   return { getReleaseQueue, getAssetInfo }
 }
 
+/** Settlement's own account on L1, with a balance of each token. */
+function hold(balances: [TokenStandard, bigint][]) {
+  const balanceInfoMap = Object.fromEntries(balances.map(([zts, balance]) => [zts.toString(), { balance }]))
+  const getAccountInfo = vi.fn(async () => ({ balanceInfoMap }))
+  vi.spyOn(AccountService, 'getInstance').mockReturnValue({ getAccountInfo } as never)
+  return getAccountInfo
+}
+
 describe('useCustody', () => {
+  beforeEach(() => void hold([]))
   afterEach(() => vi.restoreAllMocks())
+
+  it('lists a token Settlement holds in the domains that have an entry for it, though none waits for release', async () => {
+    const other = settlement.ztsFromAssetId(otherId)
+    const { getAssetInfo } = serve([], [znnId, otherId])
+    const known = getAssetInfo.getMockImplementation()!
+    getAssetInfo.mockImplementation(async (domainId, assetId) => (domainId === 4 && assetId.toString() === otherId.toString() ? null : known(domainId, assetId)))
+    const getAccountInfo = hold([[ZNN_ZTS, 5n], [QSR_ZTS, 0n], [other, 5n]])
+    const custody = useCustody()
+    await custody.load([3, 4])
+    expect(getAccountInfo).toHaveBeenCalledWith(SETTLEMENT_ADDRESS.toString())
+    expect(custody.rows.value.map((r) => [r.domainId, r.zts])).toEqual([
+      [3, ZNN_ZTS.toString()],
+      [3, other.toString()],
+      [4, ZNN_ZTS.toString()],
+    ])
+    expect(getAssetInfo).toHaveBeenCalledTimes(6)
+    expect(custody.more.value).toBe(false)
+  })
+
+  it('looks up a limited number of tokens, those held now first, and says when there are more', async () => {
+    const tokens = Array.from({ length: CUSTODY_TOKEN_LIMIT + 1 }, (_, i) => TokenStandard.fromCore(Buffer.from((i + 1).toString(16).padStart(20, '0'), 'hex')))
+    const { getAssetInfo } = serve([], [])
+    hold(tokens.map((zts, i) => [zts, i === CUSTODY_TOKEN_LIMIT ? 5n : 0n]))
+    const custody = useCustody()
+    await custody.load([3])
+    const asked = getAssetInfo.mock.calls.slice(2).map(([, id]) => settlement.ztsFromAssetId(id).toString())
+    expect(asked).toEqual([tokens[CUSTODY_TOKEN_LIMIT], ...tokens.slice(0, CUSTODY_TOKEN_LIMIT - 1)].map(String))
+    expect(custody.more.value).toBe(true)
+
+    // ZNN and QSR take none of these places.
+    hold([[ZNN_ZTS, 5n], [QSR_ZTS, 5n], ...tokens.slice(1).map((zts): [TokenStandard, bigint] => [zts, 5n])])
+    getAssetInfo.mockClear()
+    await custody.load([3])
+    expect(getAssetInfo).toHaveBeenCalledTimes(2 + CUSTODY_TOKEN_LIMIT)
+    expect(custody.more.value).toBe(false)
+  })
+
+  it("keeps the other rows when Settlement's account cannot be read", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    serve([otherId], [znnId, otherId])
+    vi.spyOn(AccountService, 'getInstance').mockReturnValue({ getAccountInfo: vi.fn().mockRejectedValue(new Error('no answer')) } as never)
+    const custody = useCustody()
+    await custody.load([3])
+    expect(custody.rows.value.map((r) => r.assetId)).toEqual([znnId.toString(), otherId.toString()])
+    expect(custody.error.value).toBeNull()
+  })
 
   it('counts release queue entries per asset across pages of 100', async () => {
     const queue = [...entries(otherId, 120), ...entries(znnId, 30)].map((e) => e.assetId)
