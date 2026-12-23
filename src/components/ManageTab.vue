@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, toRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, toRef, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
   Alert,
@@ -78,11 +78,13 @@ const ownerProblem = computed(() => {
 const noDepositHandler = computed(() => !!props.iface && props.iface.on_deposit === null)
 const payableMethods = computed(() => (props.iface?.methods ?? []).filter((m) => m.payable).map((m) => m.name))
 
-// What the gateway expects is about one deposit from one account to one contract.
+// What the gateway expects is about one deposit from one account to one contract. A deposit whose
+// tab is left before the answer is not sent: nobody would see what became of it.
 watch(
   [depositToken, depositAmount, depositPlasma, () => props.domainId, () => props.contractId, wallet.address],
   depositCheck.reset
 )
+onBeforeUnmount(depositCheck.reset)
 
 async function previewFee() {
   storageFee.value = /^\d+$/.test(storageBytes.value) ? await manage.storageFee(BigInt(storageBytes.value)) : null
@@ -141,13 +143,6 @@ function submitStorage() {
       </CardContent>
       <!-- In place of CardContent, because a fieldset can lock all of its fields. -->
       <fieldset v-else :disabled="isDepositing" class="grid min-w-0 gap-4 p-6 pt-0 sm:grid-cols-3" data-slot="deposit-form">
-        <DepositHeldBack
-          v-if="depositCheck.expected.value"
-          class="sm:col-span-3"
-          :details="depositCheck.expected.value"
-          :disabled="manage.isSending.value"
-          @anyway="sendDeposit(true)"
-        />
         <Field>
           <FieldLabel for="m-token">Token standard</FieldLabel>
           <Input id="m-token" v-model="depositToken" class="font-mono" />
@@ -163,9 +158,17 @@ function submitStorage() {
         <div class="sm:col-span-3">
           <Button :disabled="manage.isSending.value || !wallet.isConnected.value" @click="submitDeposit">Deposit</Button>
         </div>
-        <p v-if="depositCheck.isAsking.value" class="text-sm text-muted-foreground sm:col-span-3" data-slot="deposit-checking">
-          Asking the gateway what this deposit would do.
+        <p role="status" class="text-sm text-muted-foreground empty:sr-only sm:col-span-3" data-slot="deposit-checking">
+          <template v-if="depositCheck.isAsking.value">Asking the gateway what this deposit would do.</template>
         </p>
+        <!-- Below the button: above it, it would move its own button to where the second click of a double click lands. -->
+        <DepositHeldBack
+          v-if="depositCheck.expected.value"
+          class="sm:col-span-3"
+          :details="depositCheck.expected.value"
+          :disabled="manage.isSending.value"
+          @anyway="sendDeposit(true)"
+        />
       </fieldset>
     </Card>
 

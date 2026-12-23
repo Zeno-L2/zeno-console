@@ -36,6 +36,10 @@ const NO_DEPOSIT_HANDLER = -3
               : 'The contract\'s interface file, which the Overview tab takes, says what the code means.'
           }}
         </p>
+        <!-- The usual text of UNAUTHORIZED is about an owner's action, which a deposit is not. -->
+        <p v-else-if="details.status === 'UNAUTHORIZED'">
+          <span class="font-mono">{{ details.status }}</span>: The contract tried to write state that only the runtime may write.
+        </p>
         <p v-else><span class="font-mono">{{ details.status }}</span>: {{ details.explanation }}</p>
         <p>
           Nothing was sent. A deposit that fails comes back only as a withdrawal. A send you just made, such as a

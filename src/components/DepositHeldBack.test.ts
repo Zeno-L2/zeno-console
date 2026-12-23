@@ -35,6 +35,8 @@ describe('DepositHeldBack', () => {
   it('explains every other status', () => {
     const { text } = render({ status: 'STORAGE_QUOTA_EXCEEDED' })
     expect(text).toContain('STORAGE_QUOTA_EXCEEDED: The contract had no storage left')
+    // The runtime gives it to a deposit for what the contract does, not for who sends it.
+    expect(render({ status: 'UNAUTHORIZED' }).text).toContain('UNAUTHORIZED: The contract tried to write state that only the runtime may write.')
   })
 
   it('offers the deposit all the same, but not during another send', async () => {

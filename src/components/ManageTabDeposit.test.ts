@@ -91,12 +91,16 @@ describe('a deposit from the Manage tab', () => {
     expect(locked()).toBe(false)
     await press('Deposit')
     expect(locked()).toBe(true)
-    expect(w.find('[data-slot="deposit-checking"]').text()).toBe('Asking the gateway what this deposit would do.')
+    const status = w.find('[role="status"]')
+    expect(status.text()).toBe('Asking the gateway what this deposit would do.')
 
     answer()
     await vi.waitFor(() => expect(heldBack().exists()).toBe(true))
     expect(locked()).toBe(false)
-    expect(w.find('[data-slot="deposit-checking"]').exists()).toBe(false)
+    expect(status.text()).toBe('')
+    // The second click of a double click meets the same button again, not "Deposit anyway".
+    const deposit = w.findAll('button').find((b) => b.text() === 'Deposit')!
+    expect(deposit.element.compareDocumentPosition(heldBack().element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
   })
 
@@ -122,6 +126,37 @@ describe('a deposit from the Manage tab', () => {
       answer()
       await vi.waitFor(() => expect(alert()).toBe('The account or the contract changed while the gateway was asked, so nothing was sent.'))
     }
+    expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
+  })
+
+  it('is not sent once its tab is left before the gateway has answered', async () => {
+    const stub = await connectWallet()
+    useSimulateGateway().answers.pending = simulation()
+    const answer = await holdGateway()
+    const { w, press } = await render()
+    await w.find('#m-amount').setValue('1')
+    await press('Deposit')
+    w.unmount()
+    answer()
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve))
+    expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
+  })
+
+  it.each(['Deposit', 'Deposit anyway'])('is not sent with "%s" when the account changes while the node is read', async (label) => {
+    const stub = await connectWallet()
+    const rig = useSimulateGateway()
+    rig.answers.pending = simulation({ status: 'STORAGE_QUOTA_EXCEEDED' })
+    const { w, press, alert } = await render()
+    await w.find('#m-amount').setValue('1')
+    if (label === 'Deposit anyway') await press('Deposit')
+    rig.answers.pending = simulation()
+    let read: () => void = () => undefined
+    vi.spyOn(SettlementService.prototype, 'getAssetInfo').mockImplementationOnce(() => new Promise((resolve) => (read = () => resolve({} as never))))
+    await press(label)
+    stub.emit('accountsChanged', [OTHER])
+    await flushPromises()
+    read()
+    await vi.waitFor(() => expect(alert()).toBe('The wallet switched to another account, so nothing was sent.'))
     expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
   })
 
