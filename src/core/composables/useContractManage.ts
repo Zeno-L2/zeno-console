@@ -82,9 +82,9 @@ export function useContractManage(ctx: ManageContext) {
     isSending.value = true
     try {
       const published = await (await loadWallet()).send(await build(), signer, () => {
-        // The reads before this take a while. The wallet signs with the account it is on by now.
+        // The reads before this take a while.
         signal?.throwIfAborted()
-        if (wallet.address.value !== signer) throw new Error('The wallet switched to another account, so nothing was sent.')
+        wallet.requireAccount(signer)
       })
       const hash = (published as { hash?: unknown } | null)?.hash
       lastHash.value = typeof hash === 'string' ? hash : null

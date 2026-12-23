@@ -278,7 +278,8 @@ export function useContractCall(ctx: CallContext) {
         inputs.payload,
         dep ?? undefined
       )
-      const published = await (await loadWallet()).send(template, signer)
+      // The reads before the wallet is asked take a while.
+      const published = await (await loadWallet()).send(template, signer, () => wallet.requireAccount(signer))
       const hash = (published as { hash?: unknown } | null)?.hash
       sentHash.value = typeof hash === 'string' ? hash : null
     } catch (err) {

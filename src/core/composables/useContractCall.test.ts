@@ -538,6 +538,24 @@ describe('useContractCall', () => {
       expect(block.amount).toBe('150000000')
     })
 
+    it('pays no deposit from an account the wallet switched to after the click', async () => {
+      const stub = await connectWallet()
+      const c = make()
+      c.selectMethod('add')
+      c.argTexts.value = ['5']
+      c.depositEnabled.value = true
+      c.depositAmount.value = '1.5'
+      let frontier: (() => void) | null = null
+      vi.spyOn(AccountService.prototype, 'getFrontierBlockHeight').mockImplementationOnce(() => new Promise((resolve) => (frontier = () => resolve(0))))
+      const sending = c.send()
+      await vi.waitFor(() => expect(frontier).not.toBeNull())
+      stub.emit('accountsChanged', ['z1qzal6c5s9rjnnxd2z7dvdhjxpmmj4fmw56a0mz'])
+      frontier!()
+      await sending
+      expect(c.error.value).toBe('The wallet switched to another account, so nothing was sent.')
+      expect(stub.calls.some((x) => x.method === 'sendAccountBlock')).toBe(false)
+    })
+
     it.each([
       ['', 'Enter an amount.'],
       ['1.123456789', 'The token has 8 decimals: enter no more than that.'],
