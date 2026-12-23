@@ -398,6 +398,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
           </DescriptionItem>
           <DescriptionItem label="Payload fee">
             <Amount :value="planRows.fee" symbol="ZNN" />
+            <p class="mt-1 text-xs text-muted-foreground" data-slot="fee-note">Not returned if the runtime refuses the module.</p>
           </DescriptionItem>
           <DescriptionItem label="Available plasma">
             <span class="font-mono tabular-nums">{{ deploy.availablePlasma.value }}</span>

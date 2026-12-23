@@ -400,6 +400,7 @@ describe('Deploy page domain', () => {
     expect(w.text()).not.toContain('Cannot deploy yet')
     expect(w.text()).toContain(problem.message)
     expect(button(w, 'Send')!.attributes('disabled')).toBeDefined()
+    expect(w.find('[data-slot="fee-note"]').text()).toBe('Not returned if the runtime refuses the module.')
     w.unmount()
   })
 

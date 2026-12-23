@@ -8,6 +8,7 @@ import { GatewayService } from '../gateway-service'
 import { SettlementService } from '../settlement-service'
 import { DeployService, createDeployService } from '../deploy-service'
 import { StubProvider } from '../stub-provider'
+import { contractModule } from '../../../test/wasm'
 import { DOMAIN_RUNTIME_CONFIG, stubNodeReads } from './call-test-helpers'
 import { setDeployService, useDeploy } from './useDeploy'
 import { useSettings } from './useSettings'
@@ -15,7 +16,7 @@ import { useWalletProvider } from './useWalletProvider'
 
 const ADDRESS = 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp'
 const file = (bytes: Uint8Array, name = 'm.wasm') => new File([bytes as BlobPart], name)
-const MODULE = Uint8Array.from({ length: 40_000 }, (_, i) => (i * 3) % 251)
+const MODULE = contractModule(40_000)
 const fixture = (name: string) => readFileSync(join(__dirname, '../../../test/fixtures', name))
 
 const getChunkedInputRecords = vi.fn<(domainId: number, caller: string) => Promise<{ list: unknown[] }>>(async () => ({ list: [] }))
@@ -68,6 +69,17 @@ function mockReads(opts: {
 }
 
 describe('useDeploy', () => {
+  it('takes no module the runtime would refuse, and takes one after it', async () => {
+    const d = useDeploy()
+    await d.loadModule(file(Uint8Array.from([1, 2, 3])))
+    expect(d.loadError.value).toBe('The file is not a WebAssembly module.')
+    expect(d.moduleBytes.value).toBeNull()
+    await d.loadModule(file(MODULE))
+    expect(d.loadError.value).toBeNull()
+    expect(d.moduleBytes.value).toEqual(MODULE)
+    d.reset()
+  })
+
   beforeEach(async () => {
     Zenon.setChainID(1)
     const stub = new StubProvider()

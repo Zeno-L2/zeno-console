@@ -21,6 +21,7 @@ import type {
   UpgradePolicyName,
 } from '../deploy-service'
 import { SettlementWriteService } from '../settlement-write-service'
+import { moduleProblem } from '../module-check'
 import { useWalletProvider } from './useWalletProvider'
 
 /** The hard ceiling on a domain's max_chunked_payload. The domain's own value is checked when the plan is built. */
@@ -95,7 +96,10 @@ export function useDeploy() {
       loadError.value = `The module is ${file.size} bytes, above the ${MAX_MODULE_BYTES} byte limit.`
       return
     }
-    moduleBytes.value = new Uint8Array(await file.arrayBuffer())
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    loadError.value = moduleProblem(bytes)
+    if (loadError.value) return
+    moduleBytes.value = bytes
     if (iface.value) checkInterface()
   }
 
