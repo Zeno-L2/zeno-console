@@ -535,6 +535,55 @@ describe('Deploy page domain', () => {
     })
   })
 
+  it('lists the unfinished deploys again for another deploy', async () => {
+    const w = await render('/deploy?domain=2')
+    await toReview(w)
+    await button(w, 'Send')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().step.value).toBe(5))
+    const journals = vi.fn(async () => [])
+    setDeployService({ journals } as unknown as DeployService)
+    await flushPromises()
+    await button(w, 'Deploy another')!.trigger('click')
+    await flushPromises()
+    expect([useDeploy().step.value, journals.mock.calls.length]).toEqual([1, 1])
+    w.unmount()
+  })
+
+  it('turns Retry off while one reads what it needs', async () => {
+    const w = await render('/deploy?domain=2')
+    await toReview(w)
+    useDeploy().step.value = 4
+    useDeploy().phase.value = 'failed'
+    await flushPromises()
+    expect(button(w, 'Retry')!.attributes('disabled')).toBeUndefined()
+    useDeploy().isRetrying.value = true
+    await flushPromises()
+    expect(button(w, 'Retry')!.attributes('disabled')).toBeDefined()
+    useDeploy().isRetrying.value = false
+    w.unmount()
+  })
+
+  it('says at the review how much of an unfinished deploy is left', async () => {
+    const w = await render('/deploy?domain=2')
+    await toReview(w)
+    expect(w.find('[data-slot="continues"]').exists()).toBe(false)
+    const all = useDeploy().plan.value!.sendCount
+    expect(button(w, 'Send')!.text()).toBe(`Send ${all} transactions`)
+
+    const show = async (rest: ReturnType<typeof useDeploy>['continues']['value']) => {
+      useDeploy().continues.value = rest
+      await flushPromises()
+      return [button(w, 'Send')!.text(), w.find('[data-slot="continues"]').text().replace(/\s+/g, ' ')]
+    }
+    const made = `${all - 1} of its ${all} sends are made already.`
+    expect(await show({ made: all - 1, left: 1, why: 'rest' })).toEqual(['Send 1 transaction', expect.stringMatching(new RegExp(`${made}$`))])
+    const [chunks, whyChunks] = await show({ made: all - 1, left: 6, why: 'chunks' })
+    expect([chunks, whyChunks]).toEqual(['Send 6 transactions', expect.stringMatching(/Settlement lacks a chunk .* It refuses those it has\.$/)])
+    expect(await show({ made: 2, left: all, why: 'expired' })).toEqual([`Send ${all} transactions`, expect.stringContaining('has expired, so all of them are made again.')])
+    expect(await show({ made: 2, left: all, why: 'unseen' })).toEqual([`Send up to ${all} transactions`, expect.stringContaining('The node shows no record of them.')])
+    w.unmount()
+  })
+
   it('shows the domain of each unfinished deploy', async () => {
     setDeployService({
       journals: async () => [

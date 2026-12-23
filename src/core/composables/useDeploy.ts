@@ -16,6 +16,7 @@ import { DeployService, createDeployService, journalId } from '../deploy-service
 import type {
   DeployJournal,
   DeployPhase,
+  DeployRest,
   PreflightProblem,
   ReviewedPlan,
   UpgradePolicyName,
@@ -48,6 +49,8 @@ const owner = ref('')
 /** What the user reviewed. `send()` builds every block from it. */
 const reviewed = shallowRef<ReviewedPlan | null>(null)
 const plan = computed(() => reviewed.value?.plan ?? null)
+/** What is left of the unfinished deploy that the plan continues. Null when it continues none. */
+const continues = shallowRef<DeployRest | null>(null)
 /** The domain the plan was checked against. */
 const plannedDomainId = computed(() => reviewed.value?.domainId ?? null)
 const records = shallowRef<SettlementChunkedInputRecord[]>([])
@@ -56,6 +59,8 @@ const problems = ref<PreflightProblem[]>([])
 const journal = ref<DeployJournal | null>(null)
 const pending = ref<DeployJournal[]>([])
 const phase = ref<DeployPhase>('idle')
+/** True while a retry reads what it needs, before its first send. */
+const isRetrying = ref(false)
 const error = ref<string | null>(null)
 const isBuilding = ref(false)
 
@@ -64,6 +69,8 @@ let service: DeployService | null = null
 let recordsRequest = 0
 // clearPlan() moves it, so a build that started before cannot write its plan.
 let planRequest = 0
+/** What the review found stored for its deploy, as `stampOf` gives it. */
+let seen = ''
 
 /** Replaces the live service. Tests use it. */
 export function setDeployService(next: DeployService | null) {
@@ -126,6 +133,13 @@ export function useDeploy() {
   /** A journal is finished when its last step is published. */
   const isFinished = (j: DeployJournal) => j.steps[j.steps.length - 1].status === 'published'
 
+  /** The stored journal of the plan, when it has one that did not finish. */
+  async function unfinished(r: ReviewedPlan): Promise<DeployJournal | null> {
+    const svc = deployService()
+    const stored = await svc.journal(journalId(r.domainId, r.deployer, r.plan.payloadHash.toString()))
+    return stored && !isFinished(stored) && svc.matches(stored, r) ? stored : null
+  }
+
   /** Lists the journals that did not finish, so the page can offer to resume them. */
   async function loadPending() {
     const all = await deployService().journals()
@@ -156,6 +170,7 @@ export function useDeploy() {
     planRequest++
     isBuilding.value = false
     reviewed.value = null
+    continues.value = null
   }
 
   /**
@@ -250,6 +265,8 @@ export function useDeploy() {
         fee: built.fee,
       })
       if (request !== planRequest) return
+      seen = stampOf(await deployService().journal(journalId(domainId, address, built.payloadHash.toString())))
+      if (request !== planRequest) return
       reviewed.value = {
         mode: input.mode,
         domainId,
@@ -262,9 +279,15 @@ export function useDeploy() {
         plan: built,
       }
       problems.value = found
+      const before = await unfinished(reviewed.value)
+      const rest = before && (await deployService().rest(before))
+      if (request !== planRequest) return
+      continues.value = rest && rest.made > 0 ? rest : null
       step.value = 3
     } catch (err) {
       if (request !== planRequest) return
+      // A review that is not complete offers no send.
+      reviewed.value = null
       error.value = err instanceof Error ? err.message : 'The deploy could not be planned.'
     } finally {
       if (request === planRequest) isBuilding.value = false
@@ -288,7 +311,15 @@ export function useDeploy() {
     try {
       const svc = deployService()
       const stored = await svc.journal(journalId(r.domainId, r.deployer, r.plan.payloadHash.toString()))
-      const existing = stored && !isFinished(stored) && svc.matches(stored, r) ? stored : null
+      // Another tab can have sent the same deploy since the review. One more would cost one more fee.
+      const isMine = stored !== null && journal.value !== null && stored.createdAt === journal.value.createdAt
+      if (isMine && isFinished(stored)) return showFinished(stored)
+      const isSame = stored === null || svc.matches(stored, r)
+      if (!isMine && isSame && stampOf(stored) !== seen) {
+        phase.value = 'failed'
+        return await reviewAgain(r, 'This deploy was sent, finished or dropped in another tab since your review. Check the new plan, then send.')
+      }
+      const existing = stored && !isFinished(stored) && isSame ? stored : null
       journal.value = existing ?? (await svc.begin(r))
       phase.value = await svc.resume(journal.value, r, { onUpdate: (j) => (journal.value = { ...j }) })
       if (phase.value === 'submitted') step.value = 5
@@ -298,20 +329,57 @@ export function useDeploy() {
     }
   }
 
+  /** Changes when a deploy is begun, finished or dropped. */
+  const stampOf = (j: DeployJournal | null) => (j ? `${j.createdAt} ${isFinished(j)}` : '')
+
+  /** Goes to the result of a deploy whose sends are all made. */
+  function showFinished(finished: DeployJournal) {
+    journal.value = finished
+    phase.value = 'submitted'
+    step.value = 5
+  }
+
+  /** Goes back to the review with a new plan, and says why. When none can be built, the old one stays for another retry. */
+  async function reviewAgain(r: ReviewedPlan, why: string) {
+    await buildPlan(r.domainId)
+    if (reviewed.value && step.value === 3) {
+      phase.value = 'idle'
+      error.value = why
+    } else if (!reviewed.value && step.value === 4) {
+      reviewed.value = r
+    }
+  }
+
   /**
    * Retries from the first step that is not published. When the
    * domain's limits or the payload price changed since the review, it
-   * returns to the review step with a new plan instead.
+   * returns to the review step with a new plan instead. It goes on with
+   * the same deploy and begins no other, which would cost its fee again:
+   * one that another tab has finished shows its result.
    */
   async function retry() {
     const r = reviewed.value
+    if (isRetrying.value || phase.value === 'sending') return
     if (!r) {
       await send()
       return
     }
+    isRetrying.value = true
     try {
+      const mine = journal.value
+      const svc = deployService()
+      const stored = mine && (await svc.journal(mine.id))
+      if (mine && stored && stored.createdAt !== mine.createdAt) {
+        return await reviewAgain(r, 'This deploy was begun again in another tab. Check the new plan, then send.')
+      }
+      if (stored && isFinished(stored)) return showFinished(stored)
+      // Dropped in another tab. Its sends are made all the same.
+      if (mine && !stored && mine.steps.some((s) => s.hash)) await svc.save(mine)
+
       const reads = SettlementService.getInstance()
       const [domain, periphery] = await Promise.all([reads.getDomain(r.domainId), reads.getPeripheryConfig()])
+      // The user has discarded the deploy meanwhile.
+      if (reviewed.value !== r) return
       const config = domain ? settlement.decodeRuntimeConfig(domain.runtimeConfig) : null
       const fee = r.plan.totalSize * (periphery?.znnPerByteOfPayload ?? 0n)
       const changed =
@@ -320,17 +388,14 @@ export function useDeploy() {
         BigInt(config.maxChunkedPayload) < r.plan.totalSize ||
         fee !== r.plan.fee
       if (changed) {
-        await buildPlan(r.domainId)
-        if (reviewed.value) {
-          phase.value = 'idle'
-          error.value = "The payload price or the domain's limits changed since your review. Check the new plan, then send."
-        }
-        return
+        return await reviewAgain(r, "The payload price or the domain's limits changed since your review. Check the new plan, then send.")
       }
     } catch (err) {
       phase.value = 'failed'
       error.value = err instanceof Error ? err.message : 'The deploy could not be checked.'
       return
+    } finally {
+      isRetrying.value = false
     }
     await send()
   }
@@ -396,7 +461,7 @@ export function useDeploy() {
     }))
   )
 
-  const blocked = computed(() => problems.value.length > 0)
+  const blocked = computed(() => isBuilding.value || problems.value.length > 0)
 
   return {
     step,
@@ -414,6 +479,7 @@ export function useDeploy() {
     owner,
     reviewed,
     plan,
+    continues,
     plannedDomainId,
     records,
     availablePlasma,
@@ -422,6 +488,7 @@ export function useDeploy() {
     journal,
     pending,
     phase,
+    isRetrying,
     error,
     isBuilding,
     stepItems,

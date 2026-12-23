@@ -31,12 +31,12 @@ useMomentumTick(() => {})
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" data-slot="stat-tiles">
       <StatTile
         label="L1 height"
-        :value="network.currentMomentum.value > 0 ? network.currentMomentum.value.toLocaleString() : undefined"
+        :value="network.currentMomentum.value > 0 ? network.currentMomentum.value.toLocaleString('en-US') : undefined"
       />
       <StatTile label="Domains" :value="isLoaded ? domains.length : undefined" />
       <StatTile
         label="Inputs received"
-        :value="isLoaded ? inputsReceived.toLocaleString() : undefined"
+        :value="isLoaded ? inputsReceived.toLocaleString('en-US') : undefined"
         data-slot="tile-inputs"
       />
       <StatTile label="Paused domains" :value="isLoaded ? paused : undefined" data-slot="tile-paused" />

@@ -11,6 +11,7 @@ export const PLAYGROUND_METHODS: { method: string; params: unknown[] }[] = [
   { method: 'zeno_getHead', params: [1] },
   { method: 'zeno_getBatch', params: [1] },
   { method: 'zeno_getReceipt', params: [SEND_HASH] },
+  { method: 'zeno_getReceiptProof', params: [SEND_HASH] },
   { method: 'zeno_getStateAt', params: [1, STATE_PATH] },
   { method: 'zeno_getProof', params: [1, [STATE_PATH]] },
   { method: 'zeno_getInputs', params: [{ domainId: 1, contractId: CONTRACT }] },

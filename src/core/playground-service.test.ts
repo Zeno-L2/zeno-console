@@ -131,14 +131,15 @@ describe('PlaygroundService', () => {
 })
 
 describe('PLAYGROUND_METHODS', () => {
-  it('lists fourteen zeno_* request methods and no subscription', () => {
-    expect(PLAYGROUND_METHODS).toHaveLength(14)
+  it('lists fifteen zeno_* request methods and no subscription', () => {
+    expect(PLAYGROUND_METHODS).toHaveLength(15)
     for (const { method, params } of PLAYGROUND_METHODS) {
       expect(method.startsWith('zeno_')).toBe(true)
       expect(Array.isArray(params)).toBe(true)
     }
     const names = PLAYGROUND_METHODS.map((m) => m.method)
-    expect(new Set(names).size).toBe(14)
+    expect(new Set(names).size).toBe(15)
+    expect(names).toContain('zeno_getReceiptProof')
     expect(names).not.toContain('zeno_subscribe')
     expect(names).not.toContain('zeno_unsubscribe')
   })

@@ -11,7 +11,7 @@ const TITLES: Record<TrackStage, { title: string; description: string }> = {
   unknown: { title: 'Unknown', description: '' },
   published: { title: 'Published', description: 'The account block is in the sender\'s chain.' },
   received: { title: 'Received', description: 'The recipient received the send.' },
-  executed: { title: 'Executed', description: 'The gateway built a receipt. It is not yet accepted on L1.' },
+  executed: { title: 'Executed', description: 'The gateway built a receipt.' },
   submitted: { title: 'Submitted', description: 'The batch is accepted on L1 and the receipt is verified against it.' },
   finalized: { title: 'Finalized', description: 'The batch passed its finality delay.' },
 }
@@ -22,7 +22,8 @@ const steps = computed<StepItem[]>(() => {
   return stages.map((stage, i) => ({
     id: stage,
     title: TITLES[stage].title,
-    description: TITLES[stage].description,
+    // The next stage ends this wait.
+    description: stage === 'executed' && i === reached ? `${TITLES[stage].description} It is not yet accepted on L1.` : TITLES[stage].description,
     state: i <= reached ? 'done' : i === reached + 1 ? 'active' : 'waiting',
   }))
 })

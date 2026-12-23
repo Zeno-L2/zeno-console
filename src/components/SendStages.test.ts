@@ -37,6 +37,12 @@ describe('SendStages', () => {
     expect(w.find('[aria-current="step"]').exists()).toBe(false)
   })
 
+  it('says that the batch is not accepted only while that is so', () => {
+    const says = (stage: 'received' | 'executed' | 'submitted' | 'finalized') =>
+      mount(SendStages, { props: { state: { sendHash: 'ab', stage } } }).text().includes('not yet accepted on L1')
+    expect([says('received'), says('executed'), says('submitted'), says('finalized')]).toEqual([false, true, false, false])
+  })
+
   it('describes Received without naming the recipient', () => {
     const w = mount(SendStages, { props: { state: { sendHash: 'ab', stage: 'received' } } })
     expect(w.text()).toContain('The recipient received the send.')

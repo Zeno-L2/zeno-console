@@ -32,12 +32,16 @@ const rpcError = ref<{ code: number; message: string } | null>(null)
 const error = ref<string | null>(null)
 const elapsedMs = ref<number | null>(null)
 const isLoading = ref(false)
+let requestId = 0
 
 function body(method: string, params: unknown[]) {
   return JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }, null, 2)
 }
 
+/** Lets go of a running request too: its answer does not belong to the request shown next. */
 function clearResult() {
+  requestId++
+  isLoading.value = false
   result.value = null
   rpcError.value = null
   error.value = null
@@ -84,17 +88,19 @@ function parseRequest(): { method: string; params: unknown[] } {
 
 async function send() {
   clearResult()
+  const id = requestId
   isLoading.value = true
   try {
     const { method, params } = parseRequest()
     const response = await playground.send(method, params)
+    if (id !== requestId) return
     elapsedMs.value = response.elapsedMs
     if (response.error) rpcError.value = response.error
     else result.value = { value: response.result ?? null }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    if (id === requestId) error.value = e instanceof Error ? e.message : String(e)
   } finally {
-    isLoading.value = false
+    if (id === requestId) isLoading.value = false
   }
 }
 </script>

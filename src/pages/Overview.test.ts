@@ -41,6 +41,19 @@ describe('Overview', () => {
     w.unmount()
   })
 
+  it("writes its numbers like the top bar and the amounts do, whatever the browser's language is", async () => {
+    // What a German browser makes of a number whose locale nobody names.
+    const format = Number.prototype.toLocaleString
+    vi.spyOn(Number.prototype, 'toLocaleString').mockImplementation(function (this: number, locale) {
+      return format.call(this, locale ?? 'de-DE')
+    })
+    const w = await render()
+    useDomains().domains.value[0].receivedInputCount = 1_234_567
+    await vi.waitFor(() => expect(tiles(w).text()).toMatch(/L1 height\s*1,234\s*Domains/))
+    expect(w.find('[data-slot="tile-inputs"]').text()).toMatch(/\d,\d{3},\d{3}$/)
+    w.unmount()
+  })
+
   it('links each domain card to its overview', async () => {
     const w = await render()
     const links = w.findAll('[data-slot="domain-cards"] a').map((a) => a.attributes('href'))

@@ -6,7 +6,7 @@ import { TooltipProvider } from 'nom-ui-vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { setTrackerFactory } from '@/core'
 import type { TxTrackerService } from '@/core'
-import { CONTRACT_ID, connectWallet, disconnectWallet, iface, simulation, useSimulateGateway } from '@/core/composables/call-test-helpers'
+import { ADDRESS, CONTRACT_ID, connectWallet, disconnectWallet, iface, simulation, useSimulateGateway } from '@/core/composables/call-test-helpers'
 import { useSettings } from '@/core/composables/useSettings'
 import { result } from '../../test/replay-client'
 import CallTab from './CallTab.vue'
@@ -73,6 +73,32 @@ describe('CallTab', () => {
     expect(sim.text()).toContain('4000')
     expect(sim.text()).toContain('9')
     expect(sim.find('[data-slot="verification-badge"]').attributes('data-state')).toBe('gateway')
+    expect(w.find('[data-slot="simulated-withdrawals"]').exists()).toBe(false)
+  })
+
+  it('lists the withdrawals the previewed call would make', async () => {
+    const rig = useSimulateGateway()
+    const message = { outboxId: null, sourceContract: CONTRACT_ID, inputIndex: 14n, outboxIndex: 0, targetContract: null, payload: '' }
+    rig.answers.latest = simulation({
+      outbox: [
+        { ...message, kind: 'L1_WITHDRAWAL', recipient: ADDRESS, assetId: '00'.repeat(22) + '14e66318c6318c6318c6', amount: '250000000' },
+        { ...message, kind: 'L2_CALL', recipient: null, assetId: null, amount: null },
+        { ...message, kind: 'L1_WITHDRAWAL', recipient: ADDRESS, assetId: '00'.repeat(22) + '00112233445566778899', amount: '1500000' },
+      ],
+    })
+    await connectWallet()
+    const w = await render()
+    await w.find('#arg-amount').setValue('5')
+    await w.findAll('button').find((b) => b.text() === 'Preview')?.trigger('click')
+    await vi.waitFor(() => expect(w.find('[data-slot="simulated-withdrawals"]').exists()).toBe(true))
+    const rows = w.findAll('[data-slot="simulated-withdrawals"] p').slice(1)
+    // Nothing lines up with it, so the amount keeps no room for the digits it does not show.
+    expect(w.find('[data-slot="simulated-withdrawals"] .invisible').exists()).toBe(false)
+    expect(rows).toHaveLength(2)
+    expect(rows[1].text()).toMatch(/^1500000\s*base units of\s*zts1/)
+    expect(rows[0].text()).toContain('2.5')
+    expect(rows[0].text()).toContain('ZNN')
+    expect(rows[0].text()).toMatch(new RegExp(`${ADDRESS.slice(0, 6)}.*${ADDRESS.slice(-4)}`))
   })
 
   it('shows a simulated revert by name before anything is sent', async () => {

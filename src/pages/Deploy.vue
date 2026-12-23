@@ -146,6 +146,12 @@ function toReview() {
   deploy.buildPlan(domainId.value)
 }
 
+/** The list of unfinished deploys can still hold one that has finished since. */
+function deployAnother() {
+  deploy.reset()
+  void deploy.loadPending()
+}
+
 const planRows = computed(() => {
   const p = deploy.plan.value
   if (!p) return null
@@ -158,6 +164,12 @@ const planRows = computed(() => {
     qsr: formatZnn(p.qsrPerChunkInFlight),
     chunksInFlight: p.chunksInFlight,
   }
+})
+
+const sendLabel = computed(() => {
+  const rest = deploy.continues.value
+  const left = rest?.left ?? planRows.value?.sendCount
+  return `Send ${rest?.why === 'unseen' ? 'up to ' : ''}${left} transaction${left === 1 ? '' : 's'}`
 })
 
 const expiryMinutes = Math.round((settlement.ChunkedInputExpiryWindow * 10) / 60)
@@ -366,6 +378,21 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
             </AlertDescription>
           </div>
         </Alert>
+        <Alert v-if="deploy.continues.value" data-slot="continues">
+          <AlertTitle>This continues an unfinished {{ isUpgrade ? 'upgrade' : 'deploy' }}</AlertTitle>
+          <AlertDescription>
+            {{ deploy.continues.value.made }} of its {{ planRows.sendCount }} sends are made already.
+            <template v-if="deploy.continues.value.why === 'chunks'">
+              Settlement lacks a chunk and does not say which, so all chunks are sent again. It refuses those it has.
+            </template>
+            <template v-else-if="deploy.continues.value.why === 'expired'">
+              Their record on L1 has expired, so all of them are made again.
+            </template>
+            <template v-else-if="deploy.continues.value.why === 'unseen'">
+              The node shows no record of them. The console waits for it for a moment, and may have to make all of them again.
+            </template>
+          </AlertDescription>
+        </Alert>
         <div class="grid gap-6 sm:grid-cols-2">
           <DescriptionItem label="Domain">
             <span class="font-mono tabular-nums" data-slot="planned-domain">{{ deploy.plannedDomainId.value }}</span>
@@ -422,7 +449,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
       <CardFooter class="justify-between">
         <Button variant="outline" @click="deploy.step.value = isUpgrade ? 1 : 2">Back</Button>
         <Button :disabled="!planRows || deploy.blocked.value" @click="deploy.send()">
-          Send {{ planRows?.sendCount }} transactions
+          {{ sendLabel }}
         </Button>
       </CardFooter>
     </Card>
@@ -450,7 +477,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
       </CardContent>
       <CardFooter v-if="phaseFailed" class="justify-between">
         <Button variant="outline" @click="deploy.discard()">Discard</Button>
-        <Button @click="deploy.retry()">Retry from the failed send</Button>
+        <Button :disabled="deploy.isRetrying.value" @click="deploy.retry()">Retry from the failed send</Button>
       </CardFooter>
     </Card>
 
@@ -518,7 +545,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
         </Alert>
       </CardContent>
       <CardFooter class="justify-end">
-        <Button variant="outline" @click="deploy.reset()">Deploy another</Button>
+        <Button variant="outline" @click="deployAnother">Deploy another</Button>
       </CardFooter>
     </Card>
   </div>
