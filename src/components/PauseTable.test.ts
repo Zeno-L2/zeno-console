@@ -20,6 +20,7 @@ function cells(
     props: { pause: { global, domains } as never, domainIds: [3], frontierHeight: 100, cooldown },
     global: { plugins: [router] },
   })
+  expect(w.findAll('th').map((th) => th.text())).toEqual(['Scope', 'Inputs and batches', 'Relay'])
   const submit = (slot: string) => w.find(`[data-slot="${slot}"]`).findAll('td')[1].text()
   return { global: submit('pause-global'), domain: submit('pause-3') }
 }

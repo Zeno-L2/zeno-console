@@ -57,7 +57,7 @@ const variant = (phase: PausePhase) =>
     <TableHeader>
       <TableRow>
         <TableHead>Scope</TableHead>
-        <TableHead>Batch submission</TableHead>
+        <TableHead>Inputs and batches</TableHead>
         <TableHead>Relay</TableHead>
       </TableRow>
     </TableHeader>

@@ -1,0 +1,12 @@
+import { expect, it } from 'vitest'
+import { mount } from '@vue/test-utils'
+import PausePanel from './PausePanel.vue'
+
+it('tells the administrator that the submit scope stops the inputs of users, not only batches', async () => {
+  const w = mount(PausePanel)
+  expect(w.find('label[for="s-submit"]').text()).toBe('Inputs and batches')
+  expect(w.find('[data-slot="submit-scope"]').text()).toContain('refuses every deposit, call, storage purchase and deploy, and every batch')
+  await w.find('#s-relay').trigger('click')
+  expect(w.find('[data-slot="submit-scope"]').exists()).toBe(false)
+  w.unmount()
+})

@@ -18,7 +18,7 @@ describe('PauseBanner', () => {
   it('lists a scope in force with its end height', () => {
     const w = banner(500)
     expect(w.find('[data-slot="pause-banner"]').exists()).toBe(true)
-    expect(w.text()).toContain('Batch submission paused, ends at height 500')
+    expect(w.text()).toContain('Inputs and batches paused, ends at height 500')
   })
 
   it('reads each scope of a domain against its own end height', () => {
@@ -32,6 +32,6 @@ describe('PauseBanner', () => {
       },
     })
     expect(w.text()).toContain('Relay paused, ends at height 500')
-    expect(w.text()).not.toContain('Batch submission paused')
+    expect(w.text()).not.toContain('Inputs and batches paused')
   })
 })
