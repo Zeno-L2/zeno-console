@@ -105,9 +105,12 @@ export interface TrackerLedger {
   /**
    * The send block with its receive block, or null when the node does not
    * know it. `refused` is true when the send went to Settlement and its
-   * receive block's status is not success.
+   * receive block's status is not success. `carriesAmount` is true when
+   * the send carried an amount.
    */
-  getSend(hash: string): Promise<{ received: boolean; refused?: boolean; confirmedAt?: number; createsInput: boolean } | null>
+  getSend(
+    hash: string
+  ): Promise<{ received: boolean; refused?: boolean; confirmedAt?: number; createsInput: boolean; carriesAmount?: boolean } | null>
 }
 
 export interface TrackerGateway {
@@ -133,6 +136,8 @@ export function createsDomainInput(toAddress: string, data: Uint8Array): boolean
 }
 
 const REFUSED_MESSAGE = 'Settlement refused this send. It had no effect.'
+/** The VM sends the amount of a refused send back in a block of its own. */
+const REFUND_MESSAGE = 'The amount it carried goes back to the sender.'
 
 /** The status Settlement's VM writes into a receive block's data: 8 big-endian bytes, 1 for success and 2 for failure. */
 const RECEIVE_STATUS_SUCCESS = 1n
@@ -306,7 +311,7 @@ export class TxTrackerService {
         state.confirmedAt = block.confirmedAt
         if (block.received && block.refused) {
           state.refused = true
-          state.error = REFUSED_MESSAGE
+          state.error = block.carriesAmount ? `${REFUSED_MESSAGE} ${REFUND_MESSAGE}` : REFUSED_MESSAGE
           return state
         }
         if (!block.createsInput) {

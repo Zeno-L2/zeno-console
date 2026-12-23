@@ -21,7 +21,7 @@ const receipt = (tag: ReceiptResult['tag']) => ({ tag, sendHash: HASH, domainId:
 interface Rig {
   tracker: TxTrackerService
   state: {
-    block: { received: boolean; refused?: boolean; confirmedAt?: number; createsInput?: boolean } | null
+    block: { received: boolean; refused?: boolean; confirmedAt?: number; createsInput?: boolean; carriesAmount?: boolean } | null
     blockError?: Error
     receipt: ReceiptResult | Error
     pushed: (() => void)[]
@@ -120,9 +120,17 @@ describe('TxTrackerService.snapshot', () => {
       r.state.block = { received: true, refused: true, createsInput }
       const s = await r.tracker.snapshot(HASH)
       expect(s.refused).toBe(true)
-      expect(s.error).toContain('Settlement refused this send')
+      expect(s.error).toBe('Settlement refused this send. It had no effect.')
       expect(r.state.receiptReads).toBe(0)
     }
+  })
+
+  it('says where the amount of a refused send goes', async () => {
+    const r = rig()
+    r.state.block = { received: true, refused: true, createsInput: true, carriesAmount: true }
+    expect((await r.tracker.snapshot(HASH)).error).toBe(
+      'Settlement refused this send. It had no effect. The amount it carried goes back to the sender.'
+    )
   })
 
   it('maps the receipt tag to executed, submitted and finalized', async () => {
