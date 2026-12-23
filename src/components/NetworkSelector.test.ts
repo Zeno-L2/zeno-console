@@ -86,11 +86,12 @@ describe('NetworkSelector controls', () => {
     const input = w.find('#custom-node')
     const problem = () => [w.find('[role="alert"]').exists() && w.find('[role="alert"]').text(), input.attributes('aria-invalid')]
     expect(problem()).toEqual([false, undefined])
-    for (const typed of ['127.0.0.1:35998', 'http://127.0.0.1:35997']) {
+    // The last one has a port no address can have.
+    for (const typed of ['127.0.0.1:35998', 'http://127.0.0.1:35997', 'wss://node.example:359988']) {
       await input.setValue(typed)
       expect(problem()).toEqual([false, undefined])
       await button(w, 'Use this node').trigger('click')
-      expect(problem()).toEqual(['Enter an address that starts with ws:// or wss://', 'true'])
+      expect(problem()).toEqual(['Enter a full ws:// or wss:// address, such as wss://node.example:35998', 'true'])
     }
     await input.setValue('  ')
     await input.trigger('keyup.enter')

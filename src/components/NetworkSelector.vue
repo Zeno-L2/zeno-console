@@ -229,7 +229,7 @@ onMounted(async () => {
           </InputGroupButton>
         </InputGroupAddon>
       </InputGroup>
-      <FieldError v-if="refused">Enter an address that starts with ws:// or wss://</FieldError>
+      <FieldError v-if="refused">Enter a full ws:// or wss:// address, such as wss://node.example:35998</FieldError>
     </Field>
 
     <div class="mt-4 text-lg font-semibold">Network Configuration</div>
