@@ -69,6 +69,8 @@ let service: DeployService | null = null
 let recordsRequest = 0
 // clearPlan() moves it, so a build that started before cannot write its plan.
 let planRequest = 0
+/** What the review found stored for its deploy, as `stampOf` gives it. */
+let seen = ''
 
 /** Replaces the live service. Tests use it. */
 export function setDeployService(next: DeployService | null) {
@@ -263,6 +265,8 @@ export function useDeploy() {
         fee: built.fee,
       })
       if (request !== planRequest) return
+      seen = stampOf(await deployService().journal(journalId(domainId, address, built.payloadHash.toString())))
+      if (request !== planRequest) return
       reviewed.value = {
         mode: input.mode,
         domainId,
@@ -306,15 +310,16 @@ export function useDeploy() {
     phase.value = 'sending'
     try {
       const svc = deployService()
-      const existing = await unfinished(r)
-      if (continues.value && !existing) {
-        // Another deploy would be sent than the one reviewed, with a fee of its own.
-        phase.value = 'idle'
-        step.value = r.mode === 'upgrade' ? 1 : 2
-        await buildPlan(r.domainId)
-        if (reviewed.value) error.value = 'The unfinished deploy was finished or dropped since your review. Check the new plan, then send.'
-        return
+      const stored = await svc.journal(journalId(r.domainId, r.deployer, r.plan.payloadHash.toString()))
+      // Another tab can have sent the same deploy since the review. One more would cost one more fee.
+      const isMine = stored !== null && journal.value !== null && stored.createdAt === journal.value.createdAt
+      if (isMine && isFinished(stored)) return showFinished(stored)
+      const isSame = stored === null || svc.matches(stored, r)
+      if (!isMine && isSame && stampOf(stored) !== seen) {
+        phase.value = 'failed'
+        return await reviewAgain(r, 'This deploy was sent, finished or dropped in another tab since your review. Check the new plan, then send.')
       }
+      const existing = stored && !isFinished(stored) && isSame ? stored : null
       journal.value = existing ?? (await svc.begin(r))
       phase.value = await svc.resume(journal.value, r, { onUpdate: (j) => (journal.value = { ...j }) })
       if (phase.value === 'submitted') step.value = 5
@@ -323,6 +328,9 @@ export function useDeploy() {
       error.value = err instanceof Error ? err.message : 'The deploy failed.'
     }
   }
+
+  /** Changes when a deploy is begun, finished or dropped. */
+  const stampOf = (j: DeployJournal | null) => (j ? `${j.createdAt} ${isFinished(j)}` : '')
 
   /** Goes to the result of a deploy whose sends are all made. */
   function showFinished(finished: DeployJournal) {

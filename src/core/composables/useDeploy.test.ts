@@ -586,7 +586,7 @@ describe('useDeploy', () => {
         await d.send()
         expect(sends()).toHaveLength(before)
         expect([d.step.value, d.phase.value, d.continues.value]).toEqual([3, 'idle', null])
-        expect(d.error.value).toBe('The unfinished deploy was finished or dropped since your review. Check the new plan, then send.')
+        expect(d.error.value).toBe('This deploy was sent, finished or dropped in another tab since your review. Check the new plan, then send.')
         await d.send()
         expect(d.phase.value).toBe('submitted')
       })
