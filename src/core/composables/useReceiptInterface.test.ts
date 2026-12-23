@@ -104,6 +104,17 @@ describe('useReceiptInterface', () => {
     expect(asked).toHaveLength(6)
   })
 
+  it('makes no lookup again when the page is left before one fails', async () => {
+    vi.useFakeTimers()
+    const asked = lookups()
+    const own = effectScope()
+    own.run(() => useReceiptInterface(shallowRef(receiptOf('a1', { tag: 'finalized' }))))
+    own.stop()
+    asked[0].fail()
+    await vi.advanceTimersByTimeAsync(3 * LOOKUP_RETRY_MS)
+    expect(asked).toHaveLength(1)
+  })
+
   it('does not read another receipt with the interface of the one before', async () => {
     const asked = lookups()
     const receipt = shallowRef<ReceiptResult | null>(receiptOf('a1'))

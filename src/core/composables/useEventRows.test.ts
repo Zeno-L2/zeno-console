@@ -71,6 +71,10 @@ describe('useEventRows', () => {
     asked[1].tell([a, c], undefined)
     expect(shown(rows)).toEqual([[7n, 'reading'], [5n, iface], [5n, null], [5n, undefined]])
 
+    // Nor is "cannot tell" the last word on a row.
+    asked[0].tell([c], iface)
+    expect(shown(rows)).toEqual([[7n, 'reading'], [5n, iface], [5n, null], [5n, iface]])
+
     // The same id in another domain is another contract.
     domain.value = 2
     items.value = []

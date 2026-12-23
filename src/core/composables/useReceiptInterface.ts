@@ -20,7 +20,7 @@ export function useReceiptInterface(receipt: Ref<ReceiptResult | null | undefine
       if (found && wrote === now) iface.value = found
     } catch {
       // A final receipt is not read again, so its look-up has to be made again from here.
-      if (receipt.value === r && r.tag === 'finalized') retry = setTimeout(() => look(r), LOOKUP_RETRY_MS)
+      if (wrote === now && receipt.value === r && r.tag === 'finalized') retry = setTimeout(() => look(r), LOOKUP_RETRY_MS)
     }
   }
 

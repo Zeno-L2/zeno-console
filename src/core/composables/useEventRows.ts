@@ -23,12 +23,12 @@ export function useEventRows(domainId: Ref<number>, items: Ref<EventItem[]>): Re
       if (events.length === 0) return
       const domain = domainId.value
       const tell = (told: EventItem[], iface: EventRow['iface']) => {
-        // A new batch can come before each look-up is through. The rows that still wait take the answer for an earlier list.
+        // A new batch can come before each look-up is through. The rows without an answer take the one for an earlier list.
         const isLate = items.value !== events
         if (isLate && (iface === undefined || domainId.value !== domain)) return
         const keys = new Set(told.map(keyOf))
         rows.value = rows.value.map((row) => {
-          if (!keys.has(keyOf(row)) || (isLate && !row.isReading)) return row
+          if (!keys.has(keyOf(row)) || (isLate && row.iface !== undefined)) return row
           return { ...row, iface: iface === undefined ? row.iface : iface, isReading: false }
         })
       }
