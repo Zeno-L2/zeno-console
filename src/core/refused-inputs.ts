@@ -18,3 +18,7 @@ export function refusedInputs(domainId: number, pause: SettlementPauseInfo, fron
   if (phase.kind === 'paused') return { kind: 'all', until: phase.until }
   return own?.status === settlement.DomainStatus.PAUSED ? { kind: 'value' } : null
 }
+
+/** Says that a submit pause is in force. */
+export const inputsPaused = (domainId: number, until: number) =>
+  `Inputs are paused for domain ${domainId}, until height ${until} at the latest.`

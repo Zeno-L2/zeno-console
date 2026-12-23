@@ -474,6 +474,40 @@ describe('DeployService', () => {
       ])
     })
 
+    it.each([
+      ['inputs', { submitPaused: true, submitEndHeight: 500 }, 'Inputs are paused for domain 1, until height 500 at the latest.'],
+      ['status', { status: settlement.DomainStatus.PAUSED, submitPaused: false, submitEndHeight: 0 }, 'Domain 1 is paused.'],
+    ])('asks the wallet for nothing more once a pause of the %s begins, and continues after it', async (_what, pause, message) => {
+      const r = rig()
+      const { plan, journal } = await start(r)
+      r.state.record = record(plan.payloadHash, 3)
+      const send = r.deps.wallet.send
+      r.deps.wallet.send = async (template, signer) => {
+        const reply = await send(template, signer)
+        if (r.sent.length === 2) r.state.pause = { global: null, domains: [{ domainId: 1, ...pause }] }
+        return reply
+      }
+      expect(await r.service.run(journal, rvOf(journal, plan))).toBe('failed')
+      expect(r.sent).toHaveLength(2)
+      const [stored] = await r.service.journals()
+      expect(stored.steps.map((s) => s.status)).toEqual(['published', 'published', 'failed', 'waiting', 'waiting'])
+      expect(stored.steps[2].error).toBe(message)
+
+      r.state.pause = { global: null, domains: [] }
+      expect(await r.service.run(journal, rvOf(journal, plan))).toBe('submitted')
+      expect(r.sent).toHaveLength(5)
+    })
+
+    it('does not wait for chunks that a pause refuses', async () => {
+      const r = rig()
+      const { plan, journal } = await start(r)
+      for (const step of journal.steps.slice(0, 4)) step.status = 'published'
+      r.state.pause = { global: { submitPaused: true, submitEndHeight: 500 }, domains: [] }
+      expect(await r.service.run(journal, rvOf(journal, plan))).toBe('failed')
+      expect(r.state.polls).toBe(0)
+      expect(journal.steps[4].error).toContain('Inputs are paused')
+    })
+
     it('persists the journal after every step', async () => {
       const r = rig()
       const { plan, journal } = await start(r)

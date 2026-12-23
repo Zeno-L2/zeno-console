@@ -2,7 +2,7 @@ import { Hash, settlement } from 'znn-typescript-sdk'
 import type { SettlementChunkedInputRecord, SettlementPauseInfo } from 'znn-typescript-sdk'
 import { storageService } from './storage/storage-service'
 import type { StorageAdapter } from '../types/index'
-import { refusedInputs } from './refused-inputs'
+import { inputsPaused, refusedInputs } from './refused-inputs'
 import { SettlementWriteService } from './settlement-write-service'
 import { inForce } from './pause'
 import { WalletError } from './wallet-provider'
@@ -154,7 +154,7 @@ export class DeployService {
     } else if (refused?.kind === 'all') {
       problems.push({
         kind: 'domainPaused',
-        message: `Inputs are paused for domain ${input.domainId}, until height ${refused.until} at the latest.`,
+        message: inputsPaused(input.domainId, refused.until),
       })
     } else if (domain.status === settlement.DomainStatus.PAUSED) {
       problems.push({ kind: 'domainPaused', message: `Domain ${input.domainId} is paused.` })
@@ -261,7 +261,8 @@ export class DeployService {
   /**
    * Sends every step that is not yet published, in order, one wallet prompt
    * at a time. Before the last step it waits until Settlement has received
-   * every chunk. Stops at the first failure and leaves that step `failed`.
+   * every chunk. Stops at the first failure and leaves that step `failed`,
+   * and at a pause under which Settlement would refuse the step.
    */
   async run(journal: DeployJournal, reviewed: ReviewedPlan, options: RunOptions = {}): Promise<DeployPhase> {
     this.requireMatch(journal, reviewed)
@@ -273,6 +274,15 @@ export class DeployService {
 
     for (const step of journal.steps) {
       if (step.status === 'published') continue
+
+      // A pause can begin after the review, and also between two sends.
+      const paused = await this.pausedNow(journal.domainId)
+      if (paused) {
+        step.status = 'failed'
+        step.error = paused
+        await update()
+        return 'failed'
+      }
 
       if (step.kind === 'finalize') {
         const ready = await this.waitForChunks(journal)
@@ -386,6 +396,14 @@ export class DeployService {
       case 'finalize':
         return w.finalize(domainId, plan)
     }
+  }
+
+  /** Why Settlement refuses every send of a deploy into the domain now, or null. */
+  private async pausedNow(domainId: number): Promise<string | null> {
+    const [pause, frontier] = await Promise.all([this.deps.reads.getPauseState(), this.deps.reads.getFrontierHeight()])
+    const refused = refusedInputs(domainId, pause, frontier)
+    if (refused?.kind === 'all') return inputsPaused(domainId, refused.until)
+    return refused ? `Domain ${domainId} is paused.` : null
   }
 
   private async record(journal: DeployJournal): Promise<SettlementChunkedInputRecord | null> {
