@@ -1,15 +1,16 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { Address, Hash, SettlementContract, Zenon, settlement } from 'znn-typescript-sdk'
+import { Address, Hash, SETTLEMENT_ADDRESS, SettlementContract, Zenon, settlement } from 'znn-typescript-sdk'
 import type { AccountBlockTemplate, SettlementChunkedInputRecord } from 'znn-typescript-sdk'
-import { WASM_DEPLOYER, encodeDeployCall, encodeUpgradeCall, sha3 } from 'zeno-client'
+import { NotFoundError, StaleAnswerError, WASM_DEPLOYER, encodeDeployCall, encodeUpgradeCall, sha3 } from 'zeno-client'
 import type { ContractView } from 'zeno-client'
 import { DeployService, STORAGE_KEY_DEPLOY_JOURNALS, createDeployService, journalId } from './deploy-service'
-import type { DeployContracts, DeployDeps, DeployJournal, ReviewedPlan } from './deploy-service'
+import type { DeployContracts, DeployDeps, DeployJournal, DeploySends, ReviewedPlan } from './deploy-service'
 import { GatewayService } from './gateway-service'
 import { SettlementWriteService } from './settlement-write-service'
 import { StubProvider } from './stub-provider'
 import { SignerMismatchError, WalletError } from './wallet-provider'
 import { WalletProviderService } from './wallet-provider-service'
+import { ZenonService } from './zenon-service'
 
 const DEPLOYER = 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp'
 const MODULE = Uint8Array.from({ length: 40_000 }, (_, i) => (i * 7) % 251) // 3 chunks
@@ -75,6 +76,10 @@ interface Rig {
     contract: Awaited<ReturnType<DeployContracts['getContract']>>
     /** The arguments of each contract read. */
     contractReads: unknown[][]
+    /** The finalize that Settlement has, whatever the journal says. */
+    finalize: string | null
+    /** The arguments of each search for it. */
+    finds: Parameters<DeploySends['find']>[]
   }
 }
 
@@ -111,6 +116,8 @@ function rig(): Rig {
     sleeps: 0,
     contract: { view: owned, checked: true },
     contractReads: [],
+    finalize: null,
+    finds: [],
   }
   const deps: DeployDeps = {
     reads: {
@@ -126,6 +133,7 @@ function rig(): Rig {
     },
     accounts: { getBalance: async () => state.balance },
     contracts: { getContract: async (...args) => (state.contractReads.push(args), state.contract) },
+    sends: { find: async (...args) => (state.finds.push(args), state.finalize) },
     writer,
     wallet: {
       send: async (template, signer) => {
@@ -260,6 +268,14 @@ describe('DeployService', () => {
         expect(contract).toHaveBeenCalledWith(TARGET, 'latest')
         check.rootChecked = false
         expect(kinds(await live.preflight(input))).toEqual(['contractUnchecked'])
+
+        // At `latest` the client throws while one of the two does not have the newest batch yet.
+        for (const err of [new NotFoundError('batch 4 not found', -32004), new StaleAnswerError('zeno_read', 'Settlement holds no batch 4 yet')]) {
+          contract.mockRejectedValueOnce(err)
+          expect(kinds(await live.preflight(input))).toEqual(['contractUnchecked'])
+        }
+        contract.mockRejectedValueOnce(new Error('the gateway does not answer'))
+        await expect(live.preflight(input)).rejects.toThrow('the gateway does not answer')
       })
     })
   })
@@ -731,6 +747,101 @@ describe('DeployService', () => {
     it('waits for the record 6 reads on the live service before it starts over', () => {
       const live = createDeployService({ reads: {} as never, accounts: {} as never })
       expect((live as unknown as { deps: DeployDeps }).deps.recordWaitPolls).toBe(6)
+    })
+
+    describe('with a finalize that Settlement got after all', () => {
+      const FINALIZE = 'fe'.repeat(32)
+
+      it.each(['failed', 'approving', 'waiting'] as const)('makes no send again when it is %s in the journal', async (status) => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        const [start, last] = [journal.steps[0], journal.steps[4]]
+        Object.assign(last, { status, error: 'Your node does not show the send.' })
+        r.state.finalize = FINALIZE
+        const onUpdate = vi.fn()
+        expect(await r.service.resume(journal, rvOf(journal, plan), { onUpdate })).toBe('submitted')
+        expect(r.sent).toEqual([])
+        expect(onUpdate).toHaveBeenCalledWith(journal)
+        expect((await r.service.journal(journal.id))?.steps[4]).toMatchObject({ status: 'published', hash: FINALIZE })
+        expect((await r.service.journal(journal.id))?.steps[4].error).toBeUndefined()
+        const [[address, data, after]] = r.state.finds
+        expect([address, after]).toEqual([DEPLOYER, start.hash])
+        expect(Buffer.from(data)).toEqual(r.deps.writer.finalize(1, plan).data)
+      })
+
+      it('looks for none before the start is sent, or once the finalize is published', async () => {
+        const r = rig()
+        const fresh = await journalWith(r, 0)
+        r.state.record = record(fresh.plan.payloadHash, 3)
+        await r.service.resume(fresh.journal, rvOf(fresh.journal, fresh.plan))
+        expect(r.sent).toHaveLength(5)
+        r.state.record = null
+        expect(await r.service.resume(fresh.journal, rvOf(fresh.journal, fresh.plan))).toBe('submitted')
+        expect(r.state.finds).toEqual([])
+      })
+
+      it('sends nothing when it cannot be looked for', async () => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        r.deps.sends.find = async () => {
+          throw new Error('The node does not answer.')
+        }
+        await expect(r.service.resume(journal, rvOf(journal, plan))).rejects.toThrow('The node does not answer.')
+        expect(r.sent).toEqual([])
+      })
+    })
+
+    it('continues no upgrade that the runtime would reject by now', async () => {
+      const r = rig()
+      const plan = planOf(r.deps.writer as SettlementWriteService, true)
+      const journal = await r.service.begin(rvUp(plan))
+      r.state.contract = { view: { ...owned, sourceCodeHash: MODULE_HASH }, checked: true }
+      await expect(r.service.resume(journal, rvUp(plan))).rejects.toThrow('The contract already runs this module. The upgrade would be rejected and its fee kept.')
+      expect(r.sent).toEqual([])
+      r.state.contract = { view: owned, checked: true }
+      r.state.record = record(plan.payloadHash, 3)
+      expect(await r.service.resume(journal, rvUp(plan))).toBe('submitted')
+      expect(r.state.contractReads).toEqual([[1, '11'.repeat(32)], [1, '11'.repeat(32)]])
+    })
+
+    describe('the search of the live service for a send', () => {
+      const [START, DATA] = ['5a'.repeat(32), Uint8Array.from([1, 2, 3])]
+      const status = (code: number) => ({ data: Buffer.from([0, 0, 0, 0, 0, 0, 0, code]) })
+      const block = (height: number, over: Record<string, unknown> = {}) => ({
+        hash: Hash.parse(height.toString(16).padStart(64, '0')), height, toAddress: SETTLEMENT_ADDRESS, data: Buffer.from(DATA), ...over,
+      })
+      const other = (height: number) => block(height, { data: Buffer.from([9]) })
+
+      /** Searches the account's `blocks`, whose start has height 10. Gives the height found and the pages read. */
+      async function search(blocks: { height: number }[], start: unknown = { height: 10 }) {
+        const pages: unknown[][] = []
+        const ledger = {
+          getAccountBlockByHash: vi.fn(async () => start),
+          getAccountBlocksByHeight: async (address: Address, height: number, count: number) => {
+            pages.push([address.toString(), height, count])
+            return { list: blocks.filter((b) => b.height >= height && b.height < height + count) }
+          },
+        }
+        vi.spyOn(ZenonService, 'getInstance').mockReturnValue({ ensureInitialized: async () => undefined, getZenon: () => ({ ledger }) } as never)
+        const live = createDeployService({ reads: {} as never, accounts: {} as never }) as unknown as { deps: DeployDeps }
+        const hash = await live.deps.sends.find(DEPLOYER, DATA, START)
+        expect(ledger.getAccountBlockByHash.mock.calls.toString()).toBe(START)
+        return { found: hash && parseInt(hash, 16), pages }
+      }
+
+      it('takes one that is on its way or was taken, and no other', async () => {
+        expect((await search([other(11), block(12), other(13)])).found).toBe(12)
+        expect((await search([block(11, { pairedAccountBlock: status(2) }), block(12, { pairedAccountBlock: status(1) })])).found).toBe(12)
+        expect((await search([block(11, { pairedAccountBlock: status(2) })])).found).toBeNull()
+        expect((await search([block(11, { toAddress: Address.parse(DEPLOYER) })])).found).toBeNull()
+        expect(await search([block(12)], null)).toEqual({ found: null, pages: [] })
+      })
+
+      it('reads the blocks since the start, a page at a time', async () => {
+        const blocks = Array.from({ length: 70 }, (_, i) => other(i + 1))
+        expect(await search([block(9), ...blocks, block(71)])).toEqual({ found: 71, pages: [[DEPLOYER, 11, 50], [DEPLOYER, 61, 50]] })
+        expect(await search(blocks)).toEqual({ found: null, pages: [[DEPLOYER, 11, 50], [DEPLOYER, 61, 50]] })
+      })
     })
   })
 

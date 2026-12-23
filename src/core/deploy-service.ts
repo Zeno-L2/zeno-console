@@ -1,4 +1,4 @@
-import { Hash, settlement } from 'znn-typescript-sdk'
+import { Address, Hash, SETTLEMENT_ADDRESS, settlement } from 'znn-typescript-sdk'
 import type { SettlementChunkedInputRecord, SettlementPauseInfo } from 'znn-typescript-sdk'
 import { storageService } from './storage/storage-service'
 import type { StorageAdapter } from '../types/index'
@@ -6,10 +6,13 @@ import { SettlementWriteService } from './settlement-write-service'
 import { inForce } from './pause'
 import { GatewayService } from './gateway-service'
 import { answerOf, verificationState } from './verification'
+import { isRefusedStatus } from './tx-tracker-service'
+import { ZenonService } from './zenon-service'
 import { WalletError } from './wallet-provider'
 import type { WalletProviderService } from './wallet-provider-service'
 import { lazyWallet } from './wallet-loader'
 import type { AccountBlockTemplate } from 'znn-typescript-sdk'
+import { NotFoundError, StaleAnswerError } from 'zeno-client'
 import type { ContractView } from 'zeno-client'
 
 export const STORAGE_KEY_DEPLOY_JOURNALS = 'zeno-chunked-input-journals'
@@ -112,14 +115,23 @@ export interface DeployAccounts {
 }
 
 export interface DeployContracts {
-  /** The contract at the latest tag, and whether the answer passed the console's check. */
+  /** The contract at the latest tag, and whether the console could check it. */
   getContract(domainId: number, contractId: string): Promise<{ view: ContractView | null; checked: boolean }>
+}
+
+export interface DeploySends {
+  /**
+   * The hash of a send with `data` that `address` made to Settlement after its send `after`.
+   * Null when the node shows none, or only ones that Settlement refused.
+   */
+  find(address: string, data: Uint8Array, after: string): Promise<string | null>
 }
 
 export interface DeployDeps {
   reads: DeployReads
   accounts: DeployAccounts
   contracts: DeployContracts
+  sends: DeploySends
   writer: Pick<SettlementWriteService, 'start' | 'chunk' | 'finalize'>
   wallet: Pick<WalletProviderService, 'send'>
   storage: StorageAdapter
@@ -370,9 +382,25 @@ export class DeployService {
    * - With no record, a published start and a last step not published,
    *   the node may not show the start yet: the record is read again,
    *   `recordWaitPolls` times at most, before the deploy starts over.
+   *
+   * A finalize takes the record away. One that the journal does not hold
+   * as published is looked for first, because the deploy would start over
+   * otherwise and cost its fee again. An upgrade that the runtime would
+   * reject by now is not continued.
    */
   async resume(journal: DeployJournal, reviewed: ReviewedPlan, options: RunOptions = {}): Promise<DeployPhase> {
     this.requireMatch(journal, reviewed)
+    if (await this.isFinalized(journal, reviewed)) {
+      await this.save(journal)
+      options.onUpdate?.(journal)
+      return 'submitted'
+    }
+    if (journal.contractId) {
+      // The review can be old by now.
+      const upgrade = { contractId: journal.contractId, codeHash: journal.codeHash }
+      const [problem] = await this.upgradeProblems(journal.domainId, journal.deployer, upgrade)
+      if (problem) throw new Error(problem.message)
+    }
     const last = journal.steps[journal.steps.length - 1]
     let record = await this.record(journal)
     if (!record && last.status !== 'published' && journal.steps[0].status === 'published') {
@@ -410,6 +438,23 @@ export class DeployService {
       }
     }
     return this.run(journal, reviewed, options)
+  }
+
+  /**
+   * Finds a finalize that failed for the console only: the node showed it
+   * late, the wallet answered late, or the page was closed before it did.
+   * Marks it as published then.
+   */
+  private async isFinalized(journal: DeployJournal, reviewed: ReviewedPlan): Promise<boolean> {
+    const last = journal.steps[journal.steps.length - 1]
+    const start = journal.steps[0].hash
+    if (last.status === 'published' || !start) return false
+    const hash = await this.deps.sends.find(journal.deployer, this.template(reviewed, last).data, start)
+    if (hash === null) return false
+    last.status = 'published'
+    last.hash = hash
+    last.error = undefined
+    return true
   }
 
   private restart(journal: DeployJournal): void {
@@ -507,8 +552,40 @@ function hashOf(published: unknown): string {
 const liveContracts: DeployContracts = {
   async getContract(domainId, contractId) {
     const contracts = await (await GatewayService.getInstance().client()).contracts(domainId)
-    const answer = answerOf(await contracts.contract(contractId, 'latest'))
-    return { view: answer.result, checked: verificationState({ check: answer.check ?? null }) === 'verified' }
+    try {
+      const answer = answerOf(await contracts.contract(contractId, 'latest'))
+      return { view: answer.result, checked: verificationState({ check: answer.check ?? null }) === 'verified' }
+    } catch (err) {
+      // For a moment after a batch is accepted, the gateway or the node does not have it yet.
+      if (err instanceof NotFoundError || err instanceof StaleAnswerError) return { view: null, checked: false }
+      throw err
+    }
+  },
+}
+
+/** The blocks of an account that are read at a time. */
+const SENDS_PAGE_SIZE = 50
+
+const liveSends: DeploySends = {
+  async find(address, data, after) {
+    const zenonService = ZenonService.getInstance()
+    await zenonService.ensureInitialized()
+    const { ledger } = zenonService.getZenon()
+    const start = await ledger.getAccountBlockByHash(Hash.parse(after))
+    if (!start) return null
+    for (let height = start.height + 1; ; height += SENDS_PAGE_SIZE) {
+      const { list } = await ledger.getAccountBlocksByHeight(Address.parse(address), height, SENDS_PAGE_SIZE)
+      const found = list.find((block) => {
+        const received = block.pairedAccountBlock
+        return (
+          block.toAddress.toString() === SETTLEMENT_ADDRESS.toString() &&
+          Buffer.from(data).equals(block.data) &&
+          !(received && isRefusedStatus(received.data))
+        )
+      })
+      if (found) return found.hash.toString()
+      if (list.length < SENDS_PAGE_SIZE) return null
+    }
   },
 }
 
@@ -521,6 +598,7 @@ export function createDeployService(deps: {
     reads: deps.reads,
     accounts: deps.accounts,
     contracts: liveContracts,
+    sends: liveSends,
     writer: SettlementWriteService.getInstance(),
     wallet: lazyWallet,
     storage: storageService,
