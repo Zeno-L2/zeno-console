@@ -252,7 +252,7 @@ describe('DeployService', () => {
         const contracts = vi.fn(async () => ({ contract }))
         vi.spyOn(GatewayService, 'getInstance').mockReturnValue({ client: async () => ({ contracts }) } as never)
         const live = createDeployService({
-          reads: { getDomain: async () => ({ status: 0, runtimeConfig: DOMAIN_CONFIG }), getPeripheryConfig: async () => ({ znnPerByteOfPayload: 1n }) } as never,
+          reads: rig().deps.reads as never,
           accounts: { getBalance: async () => 10n },
         })
         expect(await live.preflight(input)).toEqual([])
