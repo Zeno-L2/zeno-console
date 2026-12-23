@@ -37,10 +37,11 @@ describe('EventTable', () => {
     expect(older).toMatch(/Added.*height.*5/)
   })
 
-  it('leaves a row raw without one, and says whether none is known or the code cannot be told', () => {
-    const [unknown, untold] = rows([event(2n, null), event(1n)])
+  it('leaves a row raw without one, and says whether none is known, the code cannot be told or it is looked up', () => {
+    const [unknown, untold, reading] = rows([event(3n, null), event(2n), { ...event(1n), isReading: true }])
     expect(unknown).toContain('No interface is known for the code that emitted it')
     expect(untold).toContain('The console could not tell which code emitted it')
-    for (const text of [unknown, untold]) expect(text).not.toContain('amount')
+    expect(reading).toContain('The console is looking up which code emitted it')
+    for (const text of [unknown, untold, reading]) expect(text).not.toContain('amount')
   })
 })

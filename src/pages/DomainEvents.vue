@@ -3,9 +3,10 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Card, CardContent, CursorPagination, EmptyState, Skeleton } from 'nom-ui-vue'
 import type { TagName } from 'zeno-client'
-import { GatewayService, InterfaceResolver } from '@/core'
+import { GatewayService } from '@/core'
 import { TagSelector } from '@/components'
 import { CURSOR_PAGE_SIZES, useCursorList, useLiveHead } from '@/core'
+import { useEventRows } from '@/core/composables/useEventRows'
 import EventTable from '@/components/EventTable.vue'
 import ListNotices from '@/components/ListNotices.vue'
 
@@ -15,17 +16,15 @@ const tag = ref<TagName>('latest')
 const answeredTag = ref<TagName>('latest')
 
 const list = useCursorList(async (cursor, limit) => {
-  const domain = domainId.value
   const gateway = GatewayService.getInstance()
   const client = await gateway.client()
   const { value, tag: used } = await gateway.withTagFallback(tag.value, (t) =>
-    client.getEvents({ domainId: domain, toBatch: t, limit, cursor: cursor ?? undefined })
+    client.getEvents({ domainId: domainId.value, toBatch: t, limit, cursor: cursor ?? undefined })
   )
   answeredTag.value = used as TagName
-  // Read before the rows show, so none is decoded with the interface of other code.
-  const items = await InterfaceResolver.getInstance().withInterfaces(domain, value.unverified.items)
-  return { unverified: { ...value.unverified, items } }
+  return value
 }, 'Failed to load the events')
+const rows = useEventRows(domainId, list.items)
 
 // Only the newest page follows the head, so rows do not shift under the reader.
 const head = useLiveHead(domainId, list.refresh)
@@ -59,7 +58,7 @@ const isUnreached = computed(() => list.page.value?.batchId === null && list.ite
       <EmptyState v-else-if="isUnreached" data-slot="unreached">No batch has reached {{ answeredTag }} yet</EmptyState>
       <EventTable
         v-else-if="list.page.value"
-        :items="list.items.value"
+        :items="rows"
         :domain-id="domainId"
         :domain-status="head?.status ?? null"
       />

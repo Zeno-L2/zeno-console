@@ -14,8 +14,12 @@ const { names } = useEventNames()
 const rows = computed(() =>
   props.events.map((e) => ({ ...e, guess: e.decoded ? null : guessEvent(e.raw, names.value) }))
 )
-const whyRaw = (e: ReceiptDetails['events'][number]) =>
-  e.untold ? 'The console could not tell which code emitted it' : 'No interface is known for the code that emitted it'
+const WHY_RAW = {
+  reading: 'The console is looking up which code emitted it',
+  untold: 'The console could not tell which code emitted it',
+  known: 'No interface is known for the code that emitted it',
+}
+const whyRaw = (e: ReceiptDetails['events'][number]) => WHY_RAW[e.code ?? 'known']
 </script>
 
 <template>

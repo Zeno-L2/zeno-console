@@ -158,6 +158,6 @@ describe('CallTab', () => {
     await w.findAll('button').find((b) => b.text() === 'Send')?.trigger('click')
     await vi.waitFor(() => expect(w.find('[data-slot="sent"]').text()).toMatch(/Added.*height/))
     expect(w.find('[data-slot="sent"]').text()).not.toMatch(/Added.*amount/)
-    expect(forContract).toHaveBeenCalledWith(recorded.domainId, recorded.receipt.contractId, recorded.receipt.codeHash)
+    expect(forContract).toHaveBeenCalledWith(recorded.domainId, recorded.receipt.contractId, recorded.receipt)
   })
 })

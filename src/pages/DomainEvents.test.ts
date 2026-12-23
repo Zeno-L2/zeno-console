@@ -50,7 +50,7 @@ function registry(contracts: { contractId: string; domainId: number; iface?: Con
   vi.spyOn(ContractRegistryService, 'getInstance').mockReturnValue({
     list,
     keepForCode: async () => undefined,
-    keptInterfaces: async () => [],
+    keptInterfaces: async () => (kept ? [kept] : []),
     interfaceOfCode: async () => kept,
   } as never)
   return list
@@ -89,19 +89,19 @@ describe('DomainEvents', () => {
 
   describe('a contract that was upgraded', () => {
     const NEW = 'b2'.repeat(32)
-    const renamed: ContractInterface = { ...iface, events: [{ ...iface.events[0], fields: [{ name: 'height', type: 'u64', indexed: false }] }] }
+    const renamed: ContractInterface = { ...iface, code_hash: '11'.repeat(32), events: [{ ...iface.events[0], fields: [{ name: 'height', type: 'u64', indexed: false }] }] }
 
     /** Events of input 2, before the upgrade in input 5, and of input 8 after it. */
-    function upgraded(kept: ContractInterface | null) {
+    function upgraded(kept: ContractInterface | null, listed = Promise.resolve()) {
       registry([{ contractId: REGISTERED, domainId: 1, iface: renamed }], kept)
       const input = { kind: 'ChunkedInputFinalize', targetContract: WASM_DEPLOYER.toString() }
       const upgrade = { globalInputIndex: 5n, batchId: 3n, sendHash: 'upgrade', receipt: { status: 'SUCCESS' }, input }
       return useFakeClient({
         getEvents: vi.fn(async () => pageOf([event({ inputIndex: 8n }), event({ inputIndex: 2n })])),
         contracts: vi.fn(async () => ({
-          contract: async () => ({ ...checkedView(iface.code_hash), result: { sourceCodeHash: iface.code_hash, codeHash: NEW } }),
+          contract: async () => ({ ...checkedView(renamed.code_hash), result: { sourceCodeHash: renamed.code_hash, codeHash: NEW } }),
         })),
-        getInputs: vi.fn(async () => pageOf([upgrade])),
+        getInputs: vi.fn(async () => (await listed, pageOf([upgrade]))),
         getReceipt: vi.fn(async () => ({
           unverified: { receipt: { status: 'SUCCESS', gasUsed: 0n, abortCode: 0 }, returnData: 'a1'.repeat(32) + NEW, events: [], outbox: [], input },
         })),
@@ -114,6 +114,19 @@ describe('DomainEvents', () => {
       wrapper.unmount()
       return text
     }
+
+    it('shows the events before the code of each is known', async () => {
+      let answer: () => void = () => undefined
+      upgraded(iface, new Promise((resolve) => (answer = resolve)))
+      const { wrapper } = await render()
+      const texts = () => wrapper.findAll('[data-slot="event-table"] tbody tr').map((r) => r.text())
+      expect(texts()).toHaveLength(2)
+      for (const text of texts()) expect(text).toContain('The console is looking up which code emitted it')
+      answer()
+      await vi.waitFor(() => expect(texts()[1]).toMatch(/amount.*5/))
+      expect(texts()[0]).toMatch(/height.*5/)
+      wrapper.unmount()
+    })
 
     it('shows an event of the old code raw when no interface is kept for that code', async () => {
       upgraded(null)

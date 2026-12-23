@@ -111,7 +111,7 @@ describe('TxDetail', () => {
       client: async () => ({ getReceipt: async () => ({ unverified: other }), verifyReceipt: async () => true, subscribe: async () => { throw new Error('http') } }),
     } as never)
     const w = await render()
-    expect(get).toHaveBeenCalledWith(7, receipt.receipt.contractId, receipt.receipt.codeHash)
+    expect(get).toHaveBeenCalledWith(7, receipt.receipt.contractId, other.receipt)
     expect(w.find('a[href="/batches/7/0"]').exists()).toBe(true)
     w.unmount()
   })

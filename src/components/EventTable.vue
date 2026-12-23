@@ -5,7 +5,7 @@ import { Address, EmptyState, Table, TableBody, TableCell, TableHead, TableHeade
 import type { DomainStatus } from 'zeno-client'
 import { EventList, VerificationBadge } from '@/components'
 import { describeEvents } from '@/core'
-import type { EventRow } from '@/core'
+import type { EventRow, ReceiptDetails } from '@/core'
 
 const props = defineProps<{
   items: EventRow[]
@@ -16,13 +16,13 @@ const props = defineProps<{
 // A row decodes with the interface of the code that emitted it, and stays raw when there is none or it does not fit.
 const rows = computed(() =>
   props.items.map((item) => {
-    let events
+    let events: ReceiptDetails['events']
     try {
       events = describeEvents([item], item.iface)
     } catch {
       events = describeEvents([item])
     }
-    if (item.iface === undefined) events = events.map((e) => ({ ...e, untold: true }))
+    if (item.iface === undefined) events = events.map((e) => ({ ...e, code: item.isReading ? 'reading' : 'untold' }))
     return { item, events }
   })
 )

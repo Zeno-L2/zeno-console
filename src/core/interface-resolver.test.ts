@@ -4,6 +4,8 @@ import { ContractRegistryService } from './contract-registry-service'
 import { TagUnavailableError, WASM_DEPLOYER } from 'zeno-client'
 import { GatewayService } from './gateway-service'
 import { CODE_HASH_TTL_MS, InterfaceResolver, knownInterfaces } from './interface-resolver'
+import type { EventRow } from './interface-resolver'
+import type { EventItem } from 'zeno-client'
 
 class MemoryStorage {
   data = new Map<string, unknown>()
@@ -29,7 +31,7 @@ const vault = knownInterfaces()[0] as ContractInterface
 const iface = (codeHash: string): ContractInterface => ({ ...vault, code_hash: codeHash })
 
 /** A root-checked answer. */
-const checked = (result: object) => ({ result, check: { proofs: 1, rootChecked: true, pathsChecked: true } })
+const checked = (result: object | null) => ({ result, check: { proofs: 1, rootChecked: true, pathsChecked: true } })
 
 /** An answer whose root Settlement did not confirm. */
 const unchecked = (result: object) => ({
@@ -244,12 +246,14 @@ describe('InterfaceResolver', () => {
     const SOURCE_OLD = '11'.repeat(32)
     const SOURCE_NEW = '22'.repeat(32)
     const DEPLOYER = WASM_DEPLOYER.toString()
+    /** The parts of a receipt that name the code that ran, and when. */
+    const ran = (codeHash: string, batchId = 6n) => ({ codeHash, batchId })
 
     /** A finalize that names the contract: by default an upgrade that took effect. */
     interface Finalize {
       index: number
       batch: number
-      /** What its receipt returns: the code it replaced, or the `code_hash` of a deploy, and the code it put in place. */
+      /** What its receipt returns: the code it replaced, or the `code_hash` of a deploy, and the code it put in place. Nothing for a change of owner. */
       returns?: [string, string]
       status?: string
       target?: string
@@ -260,9 +264,11 @@ describe('InterfaceResolver', () => {
     /** One contract, the finalizes that name it, and what the gateway was asked. */
     function chain() {
       const state = {
-        now: { sourceCodeHash: SOURCE_NEW, codeHash: NEW },
+        now: { sourceCodeHash: SOURCE_NEW, codeHash: NEW } as { sourceCodeHash: string; codeHash: string } | null,
         /** The batch of `latest`. */
         batch: 6,
+        /** The newest batch. */
+        pending: 6,
         finalizes: [deploy, upgrade],
         servesPending: true,
         down: false,
@@ -271,6 +277,8 @@ describe('InterfaceResolver', () => {
         pageSize: 100,
         lists: [] as Record<string, unknown>[],
         receipts: [] as string[],
+        /** The receipts that cannot be read. */
+        lost: [] as string[],
         views: 0,
         url: 'http://gw',
       }
@@ -278,7 +286,7 @@ describe('InterfaceResolver', () => {
       vi.spyOn(service, 'getUrl').mockImplementation(() => state.url)
       vi.spyOn(service, 'client').mockResolvedValue({
         contracts: async () => ({
-          contract: async () => (state.views++, { ...checked({ ...state.now }), batchId: BigInt(state.batch) }),
+          contract: async () => (state.views++, { ...checked(state.now && { ...state.now }), batchId: BigInt(state.batch) }),
         }),
         getInputs: async (filter: { fromBatch: bigint; toBatch: string; cursor?: string }) => {
           state.lists.push(filter)
@@ -289,6 +297,7 @@ describe('InterfaceResolver', () => {
           const next = from + state.pageSize
           return {
             unverified: {
+              batchId: BigInt(filter.toBatch === 'pending' ? state.pending : state.batch),
               items: all.slice(from, next).map((f) => ({
                 globalInputIndex: BigInt(f.index),
                 batchId: BigInt(f.batch),
@@ -302,6 +311,7 @@ describe('InterfaceResolver', () => {
         },
         getReceipt: async (sendHash: string) => {
           state.receipts.push(sendHash)
+          if (state.lost.includes(sendHash)) throw new Error('not found')
           const f = state.finalizes.find((x) => sendHash === `send ${x.index}`)!
           return {
             unverified: {
@@ -322,38 +332,64 @@ describe('InterfaceResolver', () => {
     it("gives the contract's interface while it still runs that code", async () => {
       const { r, resolver } = chain()
       await r.add({ contractId: A, domainId: 1, iface: iface(SOURCE_NEW) })
-      expect((await resolver.forContract(1, A, NEW.toUpperCase()))?.code_hash).toBe(SOURCE_NEW)
+      expect((await resolver.forContract(1, A, ran(NEW.toUpperCase())))?.code_hash).toBe(SOURCE_NEW)
     })
 
     it('gives only an interface kept for the code once the contract runs other code', async () => {
       const { r, resolver } = chain()
       await r.add({ contractId: A, domainId: 1, iface: iface(SOURCE_NEW) })
-      expect(await resolver.forContract(1, A, OLD)).toBeNull()
+      expect(await resolver.forContract(1, A, ran(OLD))).toBeNull()
       await r.keepForCode(OLD, iface(SOURCE_OLD))
-      expect((await resolver.forContract(1, A, OLD))?.code_hash).toBe(SOURCE_OLD)
+      expect((await resolver.forContract(1, A, ran(OLD)))?.code_hash).toBe(SOURCE_OLD)
     })
 
     it('keeps what it gives for the code, so it can be read after an upgrade that replaced it', async () => {
       const { state, r, resolver } = chain()
-      state.finalizes = []
-      state.now = { sourceCodeHash: SOURCE_OLD, codeHash: OLD }
+      Object.assign(state, { finalizes: [], batch: 3, now: { sourceCodeHash: SOURCE_OLD, codeHash: OLD } })
       await r.add({ contractId: A, domainId: 1, iface: iface(SOURCE_OLD) })
       await resolver.forContract(1, A)
-      state.now = { sourceCodeHash: SOURCE_NEW, codeHash: NEW }
+      Object.assign(state, { batch: 6, now: { sourceCodeHash: SOURCE_NEW, codeHash: NEW } })
       await r.setInterface(1, A, iface(SOURCE_NEW), SOURCE_NEW)
-      expect((await resolver.forContract(1, A, OLD))?.code_hash).toBe(SOURCE_OLD)
-      expect((await resolver.forContract(1, A, NEW))?.code_hash).toBe(SOURCE_NEW)
+      expect((await resolver.forContract(1, A, ran(OLD)))?.code_hash).toBe(SOURCE_OLD)
+      expect((await resolver.forContract(1, A, ran(NEW)))?.code_hash).toBe(SOURCE_NEW)
     })
 
     it('reads a reused hash again when the receipt names other code, as right after an upgrade', async () => {
       const { state, r, resolver } = chain()
-      state.now = { sourceCodeHash: SOURCE_OLD, codeHash: OLD }
+      Object.assign(state, { batch: 3, now: { sourceCodeHash: SOURCE_OLD, codeHash: OLD } })
       await resolver.codeHashOf(1, A)
-      state.now = { sourceCodeHash: SOURCE_NEW, codeHash: NEW }
+      Object.assign(state, { batch: 6, now: { sourceCodeHash: SOURCE_NEW, codeHash: NEW } })
       await r.add({ contractId: A, domainId: 1, iface: iface(SOURCE_NEW) })
-      expect((await resolver.forContract(1, A, NEW))?.code_hash).toBe(SOURCE_NEW)
+      expect((await resolver.forContract(1, A, ran(NEW)))?.code_hash).toBe(SOURCE_NEW)
       expect(state.views).toBe(2)
-      await resolver.forContract(1, A, NEW)
+      await resolver.forContract(1, A, ran(NEW))
+      expect(state.views).toBe(2)
+    })
+
+    it('asks the gateway for nothing when an interface is kept for the code', async () => {
+      const { state, r, resolver } = chain()
+      await both(r)
+      expect((await resolver.forContract(1, A, ran(OLD, 3n)))?.code_hash).toBe(SOURCE_OLD)
+      expect([state.views, state.lists.length, state.receipts.length]).toEqual([0, 0, 0])
+      // The contract's own interface for the same module still comes first.
+      await r.setInterface(1, A, { ...iface(SOURCE_OLD), errors: [{ code: 1, name: 'Own', fields: [], description: 'Own.' }] }, SOURCE_OLD)
+      expect((await resolver.forContract(1, A, ran(OLD, 3n)))?.errors[0].name).toBe('Own')
+    })
+
+    it('asks the gateway for nothing when no code ran', async () => {
+      const { state, resolver } = chain()
+      expect(await resolver.forContract(1, '00'.repeat(32), ran('00'.repeat(32)))).toBeNull()
+      expect([state.views, state.lists.length]).toEqual([0, 0])
+    })
+
+    it('reads a reused hash again only when it is from before the receipt', async () => {
+      const { state, resolver } = chain()
+      state.finalizes = []
+      await resolver.codeHashOf(1, A)
+      await resolver.forContract(1, A, ran(OLD, 3n))
+      await resolver.forContract(1, A, ran(OLD, 6n))
+      expect(state.views).toBe(1)
+      await resolver.forContract(1, A, ran('c3'.repeat(32), 7n))
       expect(state.views).toBe(2)
     })
 
@@ -361,7 +397,7 @@ describe('InterfaceResolver', () => {
       const { r, resolver } = chain()
       await r.add({ contractId: A, domainId: 1, iface: iface(SOURCE_OLD) })
       await resolver.keep(SOURCE_NEW, iface(SOURCE_NEW))
-      expect((await resolver.forContract(1, A, NEW))?.code_hash).toBe(SOURCE_NEW)
+      expect((await resolver.forContract(1, A, ran(NEW)))?.code_hash).toBe(SOURCE_NEW)
       expect((await r.interfaceOfCode(NEW))?.code_hash).toBe(SOURCE_NEW)
     })
 
@@ -369,7 +405,7 @@ describe('InterfaceResolver', () => {
       const { state, r, resolver } = chain()
       await r.add({ contractId: A, domainId: 1, iface: iface(SOURCE_NEW) })
       resolver.observe(1, A, SOURCE_NEW, NEW.toUpperCase())
-      expect((await resolver.forContract(1, A, NEW))?.code_hash).toBe(SOURCE_NEW)
+      expect((await resolver.forContract(1, A, ran(NEW)))?.code_hash).toBe(SOURCE_NEW)
       expect(state.views).toBe(0)
     })
 
@@ -387,7 +423,7 @@ describe('InterfaceResolver', () => {
       it('finds its interface by the code_hash the receipt of the deploy names, and keeps it', async () => {
         const { state, r, resolver } = chain()
         await r.add({ contractId: B, domainId: 1, iface: iface(SOURCE_OLD) })
-        expect((await resolver.forContract(1, A, OLD))?.code_hash).toBe(SOURCE_OLD)
+        expect((await resolver.forContract(1, A, ran(OLD)))?.code_hash).toBe(SOURCE_OLD)
         expect(state.receipts).toEqual(['send 5'])
         expect((await r.interfaceOfCode(OLD))?.code_hash).toBe(SOURCE_OLD)
       })
@@ -395,29 +431,38 @@ describe('InterfaceResolver', () => {
       it('asks once, and gives none for code it was not deployed with', async () => {
         const { state, r, resolver } = chain()
         await r.add({ contractId: B, domainId: 1, iface: iface(SOURCE_OLD) })
-        expect(await resolver.forContract(1, A, 'c3'.repeat(32))).toBeNull()
-        expect(await resolver.forContract(1, A, 'd4'.repeat(32))).toBeNull()
+        expect(await resolver.forContract(1, A, ran('c3'.repeat(32)))).toBeNull()
+        expect(await resolver.forContract(1, A, ran('d4'.repeat(32)))).toBeNull()
         expect([state.lists.length, state.receipts.length]).toEqual([1, 1])
         expect(await r.interfaceOfCode('c3'.repeat(32))).toBeNull()
         resolver.clear()
-        await resolver.forContract(1, A, 'c3'.repeat(32))
+        await resolver.forContract(1, A, ran('c3'.repeat(32)))
         expect(state.lists).toHaveLength(2)
       })
 
       it('does not ask for the code the contract runs now', async () => {
         const { state, resolver } = chain()
-        expect(await resolver.forContract(1, A, NEW)).toBeNull()
+        expect(await resolver.forContract(1, A, ran(NEW))).toBeNull()
         expect(state.lists).toHaveLength(0)
+      })
+
+      it('asks again when the gateway does not list the deploy yet', async () => {
+        const { state, r, resolver } = chain()
+        await r.add({ contractId: B, domainId: 1, iface: iface(SOURCE_OLD) })
+        state.finalizes = []
+        expect(await resolver.forContract(1, A, ran(OLD))).toBeNull()
+        state.finalizes = [deploy, upgrade]
+        expect((await resolver.forContract(1, A, ran(OLD)))?.code_hash).toBe(SOURCE_OLD)
       })
 
       it('takes nothing from a receipt that is not checked, and asks again', async () => {
         const { state, r, resolver } = chain()
         await r.add({ contractId: B, domainId: 1, iface: iface(SOURCE_OLD) })
         state.checks = false
-        expect(await resolver.forContract(1, A, OLD)).toBeNull()
+        expect(await resolver.forContract(1, A, ran(OLD))).toBeNull()
         expect(await r.interfaceOfCode(OLD)).toBeNull()
         state.checks = true
-        expect((await resolver.forContract(1, A, OLD))?.code_hash).toBe(SOURCE_OLD)
+        expect((await resolver.forContract(1, A, ran(OLD)))?.code_hash).toBe(SOURCE_OLD)
       })
     })
 
@@ -426,9 +471,16 @@ describe('InterfaceResolver', () => {
       at.map(([batch, index]) => ({
         batchId: BigInt(batch), verified: true, contractId: A.toUpperCase(), inputIndex: BigInt(index), eventIndex: 0, topics: [], data: '',
       }))
+    /** The interface each event got. */
+    const told = async (resolver: InterfaceResolver, of: EventItem[]) => {
+      const found = new Map<EventItem, EventRow['iface']>()
+      await resolver.forEvents(1, of, (group, iface) => group.forEach((e) => found.set(e, iface)))
+      expect(found.size).toBe(of.length)
+      return of.map((e) => found.get(e))
+    }
     /** The `code_hash` of the interface each event got, null when none is known and undefined when the code cannot be told. */
     const hashes = async (resolver: InterfaceResolver, ...at: [number, number][]) =>
-      (await resolver.withInterfaces(1, events(...at))).map((e) => e.iface && e.iface.code_hash)
+      (await told(resolver, events(...at))).map((iface) => iface && iface.code_hash)
     /** An interface saved for the new code, and one kept for the old. */
     const both = async (r: ContractRegistryService) => {
       await r.add({ contractId: A, domainId: 1, iface: iface(SOURCE_NEW) })
@@ -443,8 +495,26 @@ describe('InterfaceResolver', () => {
         SOURCE_OLD, SOURCE_OLD, SOURCE_OLD, SOURCE_NEW, SOURCE_NEW, SOURCE_NEW,
       ])
       expect(state.receipts).toEqual(['send 9'])
-      const [row] = await resolver.withInterfaces(1, events([3, 7]))
-      expect(row).toMatchObject({ contractId: A.toUpperCase(), inputIndex: 7n })
+    })
+
+    it('hands over the events of one code without waiting for the others', async () => {
+      const { state, r, resolver } = chain()
+      await both(r)
+      const [older, newer] = events([3, 7], [5, 12])
+      const order: unknown[] = []
+      let answer: () => void = () => undefined
+      const client = await (resolver as unknown as { gateway: GatewayService }).gateway.client()
+      const getReceipt = client.getReceipt.bind(client)
+      vi.spyOn(client, 'getReceipt').mockImplementation(async (hash) => {
+        await new Promise<void>((resolve) => (answer = resolve))
+        return getReceipt(hash)
+      })
+      const done = resolver.forEvents(1, [older, newer], (group, iface) => order.push([group, iface && iface.code_hash]))
+      await vi.waitFor(() => expect(order).toEqual([[[newer], SOURCE_NEW]]))
+      answer()
+      await done
+      expect(order).toEqual([[[newer], SOURCE_NEW], [[older], SOURCE_OLD]])
+      expect(state.lists).toHaveLength(1)
     })
 
     it('tells the codes of a contract that was upgraded twice apart', async () => {
@@ -456,6 +526,13 @@ describe('InterfaceResolver', () => {
       state.finalizes = [deploy, upgrade, { index: 20, batch: 5, returns: [NEW, THIRD] }]
       state.now = { sourceCodeHash: SOURCE_THIRD, codeHash: THIRD }
       expect(await hashes(resolver, [3, 7], [4, 12], [6, 21])).toEqual([SOURCE_OLD, SOURCE_NEW, SOURCE_THIRD])
+      // Also while neither upgrade is accepted.
+      const other = chain()
+      await other.r.keepForCode(OLD, iface(SOURCE_OLD))
+      await other.r.keepForCode(NEW, iface(SOURCE_NEW))
+      await other.r.keepForCode(THIRD, iface(SOURCE_THIRD))
+      Object.assign(other.state, { batch: 3, now: { sourceCodeHash: SOURCE_OLD, codeHash: OLD }, finalizes: state.finalizes })
+      expect(await hashes(other.resolver, [3, 7], [4, 12], [6, 21])).toEqual([SOURCE_OLD, SOURCE_NEW, SOURCE_THIRD])
     })
 
     it("prefers the contract's own interface to another one for the same module", async () => {
@@ -463,7 +540,7 @@ describe('InterfaceResolver', () => {
       const own = { ...iface(SOURCE_NEW), errors: [{ code: 1, name: 'Own', fields: [], description: 'Own.' }] }
       await r.add({ contractId: A, domainId: 1, iface: own })
       await r.add({ contractId: B, domainId: 1, iface: iface(SOURCE_NEW) })
-      const nameOf = async () => (await resolver.withInterfaces(1, events([5, 12])))[0].iface?.errors[0].name
+      const nameOf = async () => (await told(resolver, events([5, 12])))[0]?.errors[0].name
       expect(await nameOf()).toBe('Own')
       // Without one, one saved for another contract comes before one that is only kept.
       await r.remove(1, A)
@@ -494,6 +571,61 @@ describe('InterfaceResolver', () => {
       state.finalizes = [deploy, upgrade, { index: 14, batch: 5, status: 'UNAUTHORIZED' }, { index: 15, batch: 5, target: A }]
       expect(await hashes(resolver, [5, 12], [6, 20])).toEqual([SOURCE_NEW, SOURCE_NEW])
       expect(state.receipts).toHaveLength(0)
+    })
+
+    it('takes a change of owner that was sent in chunks for no change of code', async () => {
+      const { state, r, resolver } = chain()
+      await both(r)
+      state.finalizes = [deploy, { index: 7, batch: 3 }, upgrade, { index: 14, batch: 5 }]
+      expect(await hashes(resolver, [2, 6], [3, 8], [4, 10], [6, 20])).toEqual([SOURCE_OLD, SOURCE_OLD, SOURCE_NEW, SOURCE_NEW])
+      // Also while its batch is not accepted, after an upgrade in a batch that is not either.
+      const other = chain()
+      await both(other.r)
+      await other.r.keepForCode(NEW, iface(SOURCE_NEW))
+      Object.assign(other.state, { batch: 3, now: { sourceCodeHash: SOURCE_OLD, codeHash: OLD }, finalizes: state.finalizes })
+      expect(await hashes(other.resolver, [3, 8], [4, 10], [6, 20])).toEqual([SOURCE_OLD, SOURCE_NEW, SOURCE_NEW])
+    })
+
+    it('tells the code of a contract whose deploy and first call are not accepted yet', async () => {
+      const { state, r, resolver } = chain()
+      await r.add({ contractId: B, domainId: 1, iface: iface(SOURCE_OLD) })
+      Object.assign(state, { batch: 4, now: null, finalizes: [{ ...deploy, batch: 5 }] })
+      expect(await hashes(resolver, [6, 12])).toEqual([SOURCE_OLD])
+      // Nor is "nothing found" taken for the last word on a contract the gateway does not list yet.
+      const other = chain()
+      await other.r.add({ contractId: B, domainId: 1, iface: iface(SOURCE_OLD) })
+      Object.assign(other.state, { batch: 4, now: null, finalizes: [] })
+      expect(await hashes(other.resolver, [6, 12])).toEqual([undefined])
+      other.state.finalizes = [{ ...deploy, batch: 5 }]
+      expect(await hashes(other.resolver, [6, 12])).toEqual([SOURCE_OLD])
+    })
+
+    it('cannot tell the code while the gateway is behind the events, and asks again', async () => {
+      const { state, r, resolver } = chain()
+      await both(r)
+      // The batch of the event was withdrawn after the list was read, and an upgrade in it with it.
+      Object.assign(state, { batch: 3, pending: 3, now: { sourceCodeHash: SOURCE_OLD, codeHash: OLD }, finalizes: [deploy] })
+      expect(await hashes(resolver, [4, 10])).toEqual([undefined])
+      expect(await hashes(resolver, [4, 10], [3, 7])).toEqual([undefined, undefined])
+      Object.assign(state, { pending: 4, finalizes: [deploy, upgrade] })
+      await r.keepForCode(NEW, iface(SOURCE_NEW))
+      expect(await hashes(resolver, [4, 10])).toEqual([SOURCE_NEW])
+    })
+
+    it('does not rely on a batch that is not accepted for longer than one list', async () => {
+      const { state, r, resolver } = chain()
+      await both(r)
+      Object.assign(state, { batch: 3, pending: 4, now: { sourceCodeHash: SOURCE_OLD, codeHash: OLD }, finalizes: [deploy] })
+      expect(await hashes(resolver, [4, 10])).toEqual([SOURCE_OLD])
+      // Another batch 4 took its place, with the upgrade before this input.
+      state.finalizes = [deploy, upgrade]
+      await r.keepForCode(NEW, iface(SOURCE_NEW))
+      expect(await hashes(resolver, [4, 10])).toEqual([SOURCE_NEW])
+      expect(state.lists).toHaveLength(2)
+      resolver.observe(1, A, SOURCE_NEW, NEW, 4n)
+      await hashes(resolver, [4, 10])
+      await hashes(resolver, [4, 10])
+      expect(state.lists).toHaveLength(3)
     })
 
     it('keeps the interface of an event when the contract is upgraded after the event was read', async () => {
@@ -588,10 +720,9 @@ describe('InterfaceResolver', () => {
       // Only the events before the upgrade need its receipt.
       const other = chain()
       await both(other.r)
-      other.state.finalizes = [deploy, { index: 9, batch: 4 }]
+      other.state.lost = ['send 9']
       expect(await hashes(other.resolver, [3, 7], [5, 12])).toEqual([undefined, SOURCE_NEW])
-      other.state.finalizes = [deploy, upgrade]
-      other.resolver.clear()
+      other.state.lost = []
       const read = vi.spyOn(other.r, 'interfaceOfCode').mockRejectedValue(new Error('storage'))
       expect(await hashes(other.resolver, [3, 7], [5, 12])).toEqual([undefined, SOURCE_NEW])
       read.mockRestore()

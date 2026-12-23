@@ -27,8 +27,9 @@ import { DownloadIcon, TriangleAlertIcon } from '@lucide/vue'
 import { DomainInconsistentError } from 'zeno-client'
 import type { TagName } from 'zeno-client'
 import { ContractSummary, TagSelector, VerificationBadge } from '@/components'
-import { GatewayService, InterfaceResolver, STALE_NOTE, useContract } from '@/core'
+import { GatewayService, STALE_NOTE, useContract } from '@/core'
 import { CURSOR_PAGE_SIZES, useCursorList, useLiveHead } from '@/core'
+import { useEventRows } from '@/core/composables/useEventRows'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 import CallTab from '@/components/CallTab.vue'
 import EventTable from '@/components/EventTable.vue'
@@ -79,17 +80,15 @@ const senderFilter = computed(() => (/^z1[0-9a-z]{38}$/.test(sender.value.trim()
 const inputKind = computed(() => (/^\d+$/.test(kind.value) ? Number(kind.value) : undefined))
 
 const events = useCursorList(async (cursor, limit) => {
-  const domain = domainId.value
   const gateway = GatewayService.getInstance()
   const client = await gateway.client()
   const { value, tag: used } = await gateway.withTagFallback(c.tag.value, (t) =>
-    client.getEvents({ domainId: domain, contractId: contractId.value, toBatch: t, limit, cursor: cursor ?? undefined })
+    client.getEvents({ domainId: domainId.value, contractId: contractId.value, toBatch: t, limit, cursor: cursor ?? undefined })
   )
   eventsAnswered.value = used as TagName
-  // Read before the rows show, so none is decoded with the interface of other code.
-  const items = await InterfaceResolver.getInstance().withInterfaces(domain, value.unverified.items)
-  return { unverified: { ...value.unverified, items } }
+  return value
 }, 'Failed to load the events')
+const eventRows = useEventRows(domainId, events.items)
 
 const activity = useCursorList(async (cursor, limit) => {
   const gateway = GatewayService.getInstance()
@@ -355,7 +354,7 @@ async function importInterface(file: File | null) {
         <EmptyState v-else-if="isUnreached(events)" data-slot="unreached">No batch has reached {{ eventsAnswered }} yet</EmptyState>
         <EventTable
           v-else-if="events.page.value"
-          :items="events.items.value"
+          :items="eventRows"
           :domain-id="domainId"
           :domain-status="domainStatus"
         />

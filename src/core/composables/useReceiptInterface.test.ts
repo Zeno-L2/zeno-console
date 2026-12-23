@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import { effectScope, shallowRef } from 'vue'
+import { effectScope, nextTick, shallowRef } from 'vue'
 import type { ContractInterface, ReceiptResult } from 'zeno-client'
 import { InterfaceResolver } from '../interface-resolver'
 import { iface } from './call-test-helpers'
@@ -29,7 +29,7 @@ describe('useReceiptInterface', () => {
     expect(asked).toHaveLength(0)
     receipt.value = receiptOf('a1')
     await flushPromises()
-    expect(asked.map((a) => a.key)).toEqual([[1, 'c1', 'a1']])
+    expect(asked.map((a) => a.key)).toEqual([[1, 'c1', receipt.value.receipt]])
     asked[0].answer(iface)
     await flushPromises()
     expect(found.value).toBe(iface)
@@ -39,6 +39,35 @@ describe('useReceiptInterface', () => {
     receipt.value = null
     await flushPromises()
     expect(found.value).toBeNull()
+  })
+
+  it('looks again each time the receipt is read, as long as none was found or the lookup failed', async () => {
+    const asked = lookups()
+    const receipt = shallowRef<ReceiptResult | null>(receiptOf('a1'))
+    const found = scope.run(() => useReceiptInterface(receipt))!
+    asked[0].fail()
+    await flushPromises()
+    receipt.value = receiptOf('a1')
+    await flushPromises()
+    asked[1].answer(null)
+    await flushPromises()
+    expect(found.value).toBeNull()
+    receipt.value = receiptOf('a1', { tag: 'finalized' })
+    await flushPromises()
+    asked[2].answer(iface)
+    await flushPromises()
+    expect(found.value).toBe(iface)
+  })
+
+  it('does not read another receipt with the interface of the one before', async () => {
+    const asked = lookups()
+    const receipt = shallowRef<ReceiptResult | null>(receiptOf('a1'))
+    const found = scope.run(() => useReceiptInterface(receipt))!
+    asked[0].answer(iface)
+    await flushPromises()
+    receipt.value = receiptOf('b2')
+    await nextTick()
+    expect([found.value, asked.length]).toEqual([null, 2])
   })
 
   it('drops an answer for another receipt, and gives none when the lookup fails', async () => {
