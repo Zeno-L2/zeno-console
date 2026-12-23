@@ -178,6 +178,16 @@ A wallet that does not answer within 15 minutes releases the send queue, and the
 
 A hostile wallet extension runs inside the page and can change what the console checks, so these checks catch an honest wallet's mistakes, not a hostile extension.
 
+### What does a pause stop?
+
+Settlement's administrator can stop a domain in three ways.
+
+- The domain's status is paused. Settlement refuses deposits, storage purchases, deploys, upgrades and calls that carry a value. A call without a value still goes through, so a withdrawal can still be requested. It lasts until the administrator sets the domain active again.
+- Inputs and batches are paused, for one domain or for all. Settlement refuses every input, calls without a value included, and every batch. It ends at the height the console shows, or earlier when the administrator resumes.
+- Relay is paused, for one domain or for all. Settlement refuses relays and releases.
+
+During the first two, the Call and Manage tabs of a contract say so, and the Deploy page sends nothing. A refused send has no effect. Settlement sends the amount it carried back, and your account receives it like any other send.
+
 ### Why does Settlement keep custody, and what does the executor do?
 
 Settlement is an embedded contract on Zenon. It holds every deposited asset, and it checks that what it released plus what is waiting to be released never exceeds what was deposited. The executor is off-chain software that runs the contracts, groups the results into batches, and submits each batch to Settlement as a commitment. A withdrawal pays out only after its batch finalizes and its inclusion proof matches the outbox root that Settlement accepted.

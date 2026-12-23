@@ -10,5 +10,6 @@ Run this checklist before each zeno-console release and in each devnet pass of t
 - [ ] Withdrawals: produce a withdrawal to another address. On `/withdrawals`, "Mine only" hides it; turn it off, relay it, then release the queue.
 - [ ] Domain 2: register a second domain as the administrator, deploy from `/deploy?domain=2` and relay from `/withdrawals?domain=2`. The sends land in domain 2, and the success link opens `/contracts/2/<id>`.
 - [ ] Admin: with the network's administrator account connected, send Pause, then Resume. Each resolves only once Settlement shows the change, and each `/tx` page ends at Received with no Executed step.
+- [ ] Pause: as the administrator, pause "Inputs and batches" for a domain. The Call and Manage tabs of its contracts say so, and the review on `/deploy?domain=<id>` offers no send. Both end after Resume.
 - [ ] Events: on `/domains/<id>/events`, a decoded event with long values (an account or asset field) wraps inside its cell and leaves the Verification column clear.
 - [ ] Sidebar: at a desktop width, collapse the sidebar. The Zeno mark in the header sits centred over the sidebar icons.

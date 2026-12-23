@@ -36,6 +36,7 @@ import InconsistentBanner from '@/components/InconsistentBanner.vue'
 import InputTable from '@/components/InputTable.vue'
 import ManageTab from '@/components/ManageTab.vue'
 import ListNotices from '@/components/ListNotices.vue'
+import RefusedInputs from '@/components/RefusedInputs.vue'
 import RpcJson from '@/components/RpcJson.vue'
 import StorageBrowser from '@/components/StorageBrowser.vue'
 
@@ -216,6 +217,7 @@ async function importInterface(file: File | null) {
       :inconsistent-at="head?.inconsistentAt ?? null"
       :detail="head?.status === 'INCONSISTENT' ? undefined : (c.error.value ?? undefined)"
     />
+    <RefusedInputs v-if="tab === 'call' || tab === 'manage'" :domain-id="domainId" />
 
     <template v-if="tab === 'overview'">
       <Alert v-if="c.answeredTag.value !== c.tag.value" data-slot="tag-fallback">
