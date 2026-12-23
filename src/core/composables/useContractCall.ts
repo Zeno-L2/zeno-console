@@ -1,7 +1,7 @@
 import { computed, ref, shallowRef } from 'vue'
 import type { Ref } from 'vue'
 import { Hash, ZNN_ZTS, settlement } from 'znn-typescript-sdk'
-import { prepareCall } from 'zeno-client'
+import { interfaceEncoderFor } from 'zeno-client'
 import type { ContractFeatures, ContractInterface, SimulateResult, TagName } from 'zeno-client'
 import { readDeposit } from '../deposit'
 import { limitsOf } from '../domain-limits'
@@ -106,7 +106,9 @@ export function useContractCall(ctx: CallContext) {
       if (!method.value) return { bytes: null, problem: 'Choose a method.' }
       if (!args.value.values) return { bytes: null, problem: 'Fix the arguments first.' }
       try {
-        bytes = prepareCall(ctx.iface.value as ContractInterface, method.value.name, args.value.values)
+        // The client's `prepareCall` stops at the default limit, which the domain's own can exceed.
+        const iface = ctx.iface.value as ContractInterface
+        bytes = interfaceEncoderFor(iface.encoding).encodeCall(iface, method.value.name, args.value.values)
       } catch (err) {
         return { bytes: null, problem: err instanceof Error ? err.message : 'The payload could not be encoded.' }
       }

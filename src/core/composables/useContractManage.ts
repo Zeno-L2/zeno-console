@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 import type { Ref } from 'vue'
-import { Address, Hash, ZNN_ZTS, settlement } from 'znn-typescript-sdk'
+import { Address, Hash, ZNN_ZTS } from 'znn-typescript-sdk'
 import type { TokenStandard } from 'znn-typescript-sdk'
 import type { ContractFeatures, ContractView } from 'zeno-client'
 import { verificationState } from '../verification'
@@ -94,11 +94,8 @@ export function useContractManage(ctx: ManageContext) {
   function deposit(token: string, amount: string, plasmaLimit: bigint) {
     const { domainId, contractId } = captured()
     return run(async () => {
-      if (plasmaLimit > settlement.MaxInputGas) {
-        throw new Error(`The plasma limit is above MaxInputGas ${settlement.MaxInputGas}.`)
-      }
       const { maxInputGas } = limitsOf(domains.value, domainId)
-      if (plasmaLimit > maxInputGas) throw new Error(`The plasma limit is above MaxInputGas ${maxInputGas} of domain ${domainId}.`)
+      if (plasmaLimit > maxInputGas) throw new Error(`The plasma limit is above MaxInputGas ${maxInputGas}.`)
       const typed = await readDeposit(domainId, token, amount)
       if (ctx.beforeDeposit && !(await ctx.beforeDeposit({ domainId, contractId, ...typed, plasmaLimit }))) throw new HeldBack()
       return writer.deposit(domainId, Hash.parse(contractId), plasmaLimit, typed.token, typed.amount)

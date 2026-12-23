@@ -173,16 +173,20 @@ describe('useContractManage', () => {
       expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(true)
     })
 
-    it("refuses a plasma limit above the domain's own MaxInputGas", async () => {
+    it.each([
+      ['below', 5000n],
+      ['above', settlement.MaxInputGas * 2n],
+    ])("holds the plasma limit against the domain's own MaxInputGas, %s the default", async (_where, maxInputGas) => {
       const { domains } = useDomains()
-      domains.value = [{ domainId: 2, runtimeConfig: runtimeConfig({ maxInputGas: 5000n }) }] as never
+      domains.value = [{ domainId: 2, runtimeConfig: runtimeConfig({ maxInputGas }) }] as never
       const stub = await connectWallet()
       const m = make(view(), features(), 2)
-      await m.deposit(m.ZNN, '1', 5001n)
-      expect(m.error.value).toBe('The plasma limit is above MaxInputGas 5000 of domain 2.')
+      await m.deposit(m.ZNN, '1', maxInputGas + 1n)
+      expect(m.error.value).toBe(`The plasma limit is above MaxInputGas ${maxInputGas}.`)
       expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
-      await m.deposit(m.ZNN, '1', 5000n)
+      await m.deposit(m.ZNN, '1', maxInputGas)
       expect(m.error.value).toBeNull()
+      expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(true)
       domains.value = []
     })
 

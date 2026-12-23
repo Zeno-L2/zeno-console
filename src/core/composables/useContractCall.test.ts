@@ -148,6 +148,23 @@ describe('useContractCall', () => {
         expect(make({ domainId: 2 }).limits.value.maxCallPayload).toBe(100)
       })
 
+      it('holds the payload of a method against them too', () => {
+        const put = {
+          name: 'put', selector: selectorHex('put'), payable: false, readonly: false,
+          inputs: [{ name: 'blob', type: 'bytes' }], outputs: [],
+        }
+        const problemOfPut = (domainId: number, blob: number) => {
+          const c = make({ iface: { ...iface, methods: [put] }, domainId })
+          c.selectMethod('put')
+          c.argTexts.value = ['00'.repeat(blob)]
+          return c.payload.value.problem
+        }
+        expect(problemOfPut(3, 9000)).toBeNull()
+        expect(problemOfPut(3, 16_000)).toMatch(/above MaxCallPayload 16000\.$/)
+        expect(problemOfPut(2, 100)).toMatch(/above MaxCallPayload 100\.$/)
+        expect(problemOfPut(1, 9000)).toMatch(/above MaxCallPayload 8192\.$/)
+      })
+
       it('holds the plasma limit and its suggestion against them', async () => {
         const rig = useSimulateGateway()
         rig.answers.latest = simulation({ gasUsed: 4900n })
