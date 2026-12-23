@@ -9,6 +9,7 @@ import {
 } from 'zeno-client'
 import type { ContractInterface } from 'zeno-client'
 import type { SettlementChunkedInputRecord } from 'znn-typescript-sdk'
+import { parseOwner } from '../arg-parser'
 import { AccountService } from '../account-service'
 import { SettlementService } from '../settlement-service'
 import type { StepItem } from 'nom-ui-vue'
@@ -219,7 +220,7 @@ export function useDeploy() {
       if (input.mode === 'deploy') {
         ownerAddress =
           input.policy === 'OWNER_UPGRADEABLE'
-            ? Address.parse(input.owner || address)
+            ? input.owner.trim() ? parseOwner(input.owner) : Address.parse(address)
             : Address.fromCore(Buffer.alloc(20))
         payload = prepareDeploy(
           bytes,

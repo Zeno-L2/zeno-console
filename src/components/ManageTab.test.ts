@@ -90,6 +90,25 @@ describe('ManageTab', () => {
     expect(w.text()).toContain('Connect a wallet')
   })
 
+  it('says why a typed address cannot be the new owner, and offers the transfer only for one that can', async () => {
+    await connectWallet()
+    const w = await render()
+    const transfer = () => w.findAll('button').find((b) => b.text() === 'Transfer ownership')!
+    const problem = () => w.find('[data-slot="owner-problem"]')
+    expect(problem().exists()).toBe(false)
+    expect(transfer().attributes('disabled')).toBeDefined()
+    // The zero address would give the contract up without the confirmation Renounce asks for.
+    for (const [text, message] of [['z1wrong', 'Enter a valid Zenon address'], ['z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f', 'no owner']]) {
+      await w.find('#m-owner').setValue(text)
+      expect(problem().text()).toContain(message)
+      expect(w.find('#m-owner').attributes('aria-invalid')).toBe('true')
+      expect(transfer().attributes('disabled')).toBeDefined()
+    }
+    await w.find('#m-owner').setValue(' z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7 ')
+    expect(problem().exists()).toBe(false)
+    expect(transfer().attributes('disabled')).toBeUndefined()
+  })
+
   it('keeps renounce disabled until the user confirms it is permanent', async () => {
     await connectWallet()
     const w = await render()

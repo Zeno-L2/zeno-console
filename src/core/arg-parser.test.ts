@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { UnsupportedTypeError } from 'zeno-client'
-import { parseArgs, parseTextValue, resolveAssetIdText } from './arg-parser'
+import { parseArgs, parseOwner, parseTextValue, resolveAssetIdText } from './arg-parser'
 
 describe('parseTextValue', () => {
   it('parses integers as bigints from decimal or hex', () => {
@@ -151,5 +151,23 @@ describe('parseArgs', () => {
 
   it('counts a missing text as empty', () => {
     expect(parseArgs(params, []).values).toBeNull()
+  })
+})
+
+describe('parseOwner', () => {
+  const USER = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7'
+
+  it('takes a user address, with the spaces around it that a paste can bring', () => {
+    expect(parseOwner(USER).toString()).toBe(USER)
+    expect(parseOwner(`  ${USER}\n`).toString()).toBe(USER)
+  })
+
+  it.each([
+    ['no address', 'z1wrong', 'Enter a valid Zenon address'],
+    ['an address with a wrong letter', `${USER.slice(0, -1)}q`, 'Enter a valid Zenon address'],
+    ['the zero address', 'z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f', 'the contract would have no owner'],
+    ['a contract on L1', 'z1qxemdeddedxsettlementxxxxxxxxxxqtmqrx9', 'cannot act as an owner'],
+  ])('refuses %s', (_name, text, message) => {
+    expect(() => parseOwner(text)).toThrow(message)
   })
 })

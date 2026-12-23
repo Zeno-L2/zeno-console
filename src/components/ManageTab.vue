@@ -16,13 +16,14 @@ import {
   EmptyState,
   Field,
   FieldDescription,
+  FieldError,
   FieldLabel,
   Input,
   Label,
 } from 'nom-ui-vue'
 import type { ContractFeatures, ContractInterface, ContractView } from 'zeno-client'
 import type { Check } from '@/core/verification'
-import { formatZnn } from '@/core'
+import { formatZnn, parseOwner } from '@/core'
 import { TriangleAlertIcon } from '@lucide/vue'
 import { DEFAULT_PLASMA_LIMIT } from '@/core/composables/useContractCall'
 import { useContractManage } from '@/core/composables/useContractManage'
@@ -59,6 +60,17 @@ const newOwner = ref('')
 const renounceConfirmed = ref(false)
 
 const nothing = computed(() => !Object.values(manage.available.value).some(Boolean))
+
+/** Why the typed address cannot be the new owner. Null while the field is empty. */
+const ownerProblem = computed(() => {
+  if (newOwner.value.trim() === '') return null
+  try {
+    parseOwner(newOwner.value)
+    return null
+  } catch (err) {
+    return (err as Error).message
+  }
+})
 
 const noDepositHandler = computed(() => !!props.iface && props.iface.on_deposit === null)
 const payableMethods = computed(() => (props.iface?.methods ?? []).filter((m) => m.payable).map((m) => m.name))
@@ -180,9 +192,19 @@ function submitStorage() {
         <div class="space-y-3">
           <Field>
             <FieldLabel for="m-owner">New owner</FieldLabel>
-            <Input id="m-owner" v-model="newOwner" class="font-mono" placeholder="z1q..." />
+            <Input
+              id="m-owner"
+              v-model="newOwner"
+              class="font-mono"
+              placeholder="z1q..."
+              :aria-invalid="ownerProblem !== null ? true : undefined"
+            />
+            <FieldError v-if="ownerProblem" data-slot="owner-problem">{{ ownerProblem }}</FieldError>
           </Field>
-          <Button :disabled="manage.isSending.value || newOwner.trim() === ''" @click="manage.transferOwnership(newOwner)">
+          <Button
+            :disabled="manage.isSending.value || newOwner.trim() === '' || ownerProblem !== null"
+            @click="manage.transferOwnership(newOwner)"
+          >
             Transfer ownership
           </Button>
         </div>

@@ -26,6 +26,20 @@ function parseAddress(source: string): Address {
   }
 }
 
+/**
+ * The address in `text` when it can own a contract, or an `Error` that
+ * says what is wrong. Only an owner can hand a contract on, so one that
+ * cannot act loses it for good.
+ */
+export function parseOwner(text: string): Address {
+  const address = parseAddress(text.trim())
+  const bytes = address.getBytes()
+  if (bytes.every((byte) => byte === 0)) throw new Error('Nobody holds the zero address, so the contract would have no owner.')
+  // The first byte is 0 for a user and 1 for a contract on L1.
+  if (bytes[0] !== 0) throw new Error('This is the address of a contract on L1, which cannot act as an owner.')
+  return address
+}
+
 /** The token standard in `source`, or an `Error` that says what to enter. */
 export function parseToken(source: string): TokenStandard {
   try {
