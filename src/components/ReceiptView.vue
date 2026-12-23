@@ -92,6 +92,21 @@ const mark = (label: string, checked: boolean) => (checked ? label : `${label} (
       <DescriptionItem v-if="details.method" :label="mark('Method', checked)">
         <span class="font-mono">{{ details.method }}</span>
       </DescriptionItem>
+      <DescriptionItem v-if="details.deposit" :label="mark('Deposit', checked)" data-slot="receipt-deposit">
+        <AssetAmount :asset="describeAsset(details.deposit.assetId, details.deposit.amount)" />
+      </DescriptionItem>
+      <DescriptionItem v-if="receipt.input?.kind === 'BuyStorage'" :label="mark('Bytes bought', checked)">
+        <span class="font-mono tabular-nums">{{ receipt.input.bytes }}</span>
+      </DescriptionItem>
+    </div>
+
+    <div v-if="details.args" class="space-y-2" data-slot="receipt-args">
+      <p class="text-ledger text-muted-foreground">{{ mark('Arguments', checked) }}</p>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <DescriptionItem v-for="(value, name) in details.args" :key="name" :label="String(name)">
+          <DecodedValue :text="formatValue(value)" :sender="receipt.sender" />
+        </DescriptionItem>
+      </div>
     </div>
 
     <div v-if="details.error" class="space-y-2 rounded-md border border-destructive/50 p-3">

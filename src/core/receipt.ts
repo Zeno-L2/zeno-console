@@ -93,8 +93,12 @@ export interface ReceiptDetails {
   refundsDeposit: boolean
   /** The deposit refund the receipt's outbox carries, when it carries one. */
   refund?: DepositRefund
+  /** What the input attached, in the asset's smallest unit. Absent when it attached nothing. */
+  deposit?: { assetId: string; amount: string }
   /** The method a `CallL2` input called, when the interface names it. */
   method?: string
+  /** The arguments of that method by name. Absent when it takes none, or when the payload does not fit them. */
+  args?: Record<string, Value>
   /** The decoded outputs of that method by name. Absent when the method has no outputs. */
   returnValue?: Record<string, Value>
   /** A `REVERT`'s error, named from its abort code. */
@@ -143,6 +147,9 @@ export function describeReceipt(receipt: ReceiptResult, iface?: ContractInterfac
   if (withdrawal?.recipient && withdrawal.assetId && withdrawal.amount) {
     details.refund = { recipient: withdrawal.recipient, assetId: withdrawal.assetId, amount: withdrawal.amount }
   }
+  const assetId = receipt.input?.depositAsset
+  const amount = receipt.input?.depositAmount
+  if (typeof assetId === 'string' && typeof amount === 'string' && amount !== '0') details.deposit = { assetId, amount }
   const data = fromHex(receipt.returnData)
   const kind = receipt.input?.kind
 
@@ -172,11 +179,25 @@ export function describeReceipt(receipt: ReceiptResult, iface?: ContractInterfac
       }
       if (status === 'REVERT') details.error = encoder.decodeError(iface, receipt.receipt.abortCode, data)
       details.events = describeEvents(receipt.events, iface)
+      if (details.method) details.args = argsOf(iface, details.method, receipt.input?.payload as string)
     }
   } catch (error) {
     details.decodeError = error instanceof Error ? error.message : 'The receipt could not be decoded.'
   }
   return details
+}
+
+/** The arguments in the payload of a call of `name`, or undefined when it takes none or the payload does not fit them. */
+function argsOf(iface: ContractInterface, name: string, payload: string): Record<string, Value> | undefined {
+  // The arguments follow the selector, encoded like a method's outputs.
+  const methods = iface.methods.map((m) => ({ ...m, outputs: m.inputs }))
+  try {
+    const args = interfaceEncoderFor(iface.encoding).decodeReturn({ ...iface, methods }, name, fromHex(payload.slice(8)))
+    return Object.keys(args).length > 0 ? args : undefined
+  } catch {
+    // The contract refuses such a call, and the receipt's status says so.
+    return undefined
+  }
 }
 
 /** A decoded value as display text. Integers print in full, bytes as hex, lists as JSON. */

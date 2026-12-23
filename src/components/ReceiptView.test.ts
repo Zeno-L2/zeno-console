@@ -145,6 +145,28 @@ describe('ReceiptView unchecked marks', () => {
     expect(meanings({ ...call(), returnData: caller + qsr } as unknown as ReceiptResult)).toEqual([sender, 'Token QSR'])
   })
 
+  it('shows what a send carried: its deposit, its arguments and the bytes it bought', async () => {
+    vi.spyOn(AccountService, 'getInstance').mockReturnValue({ getToken: async () => ({ symbol: 'TEST', decimals: 6 }) } as never)
+    const test = settlement.assetIdFromZts(TokenStandard.fromCore(Buffer.from('00112233445566778899', 'hex'))).toString()
+    const paid = { ...call(), input: { ...call().input, depositAsset: test, depositAmount: '1500000' } } as unknown as ReceiptResult
+    for (const state of ['bound', 'verified'] as const) {
+      const mark = state === 'bound' ? ' (unchecked)' : ''
+      const w = view(paid, { state })
+      await flushPromises()
+      expect(w.find('[data-slot="receipt-deposit"]').text()).toMatch(new RegExp(`^Deposit${mark.replace(/[()]/g, '\\$&')}1\\.5TESTzts1`))
+      expect(w.find('[data-slot="receipt-args"]').text()).toBe(`Arguments${mark}amount5`)
+      w.unmount()
+    }
+    const bought = { ...base(), input: { kind: 'BuyStorage', inputKind: 2, sourceAccountBlockHash: source, bytes: '1024' } } as unknown as ReceiptResult
+    const w = view(bought, { state: 'verified' })
+    expect(w.text()).toContain('Bytes bought1024')
+    expect(w.find('[data-slot="receipt-deposit"]').exists()).toBe(false)
+    expect(w.find('[data-slot="receipt-args"]').exists()).toBe(false)
+    expect(view(call(), { state: 'verified' }).text()).not.toContain('Bytes bought')
+    w.unmount()
+    vi.restoreAllMocks()
+  })
+
   it('marks the refund and outbox sentences', () => {
     const bound = view(revert(), { state: 'bound' })
     const refund = bound.find('[data-slot="status-explanation"] p:nth-child(2)').text()
