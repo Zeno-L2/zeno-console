@@ -165,7 +165,7 @@ const head = useLiveHead(headDomain, load)
             <Address :address="proof.message.recipient" :link-as="RouterLink" :to="`/address/${proof.message.recipient}?domain=${proof.domainId}`" />
           </DescriptionItem>
           <DescriptionItem v-if="proof.message.amount" label="Amount">
-            <AssetAmount :asset="describeAsset(proof.message.assetId ?? '', proof.message.amount)" />
+            <AssetAmount :asset="describeAsset(proof.message.assetId ?? '', proof.message.amount)" inline />
           </DescriptionItem>
           <DescriptionItem label="Outbox root">
             <Address :address="proof.outboxRoot" :start="10" :end="8" />
