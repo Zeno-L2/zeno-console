@@ -16,9 +16,12 @@ interface Block {
   data: Buffer
   /** The chunk's index, or the number of chunks of a start. */
   index: number
-  confirmed: boolean
+  /** It is in a momentum. Until then the node lists it, but does not find it by its hash. */
+  isConfirmed: boolean
   /** Undefined until Settlement has received it. */
   taken?: boolean
+  /** Settlement's receive block is in a momentum. The record counts it before that, the send names it only then. */
+  isPaired?: boolean
 }
 interface ChunkedRecord {
   height: number
@@ -61,18 +64,19 @@ export class SettlementModel {
     const kind = KINDS[data.subarray(0, 4).toString('hex')]
     const height = this.blocks.length + 1
     const index = kind === 'start' ? word(5) : kind === 'chunk' ? word(2) : 0
-    const block: Block = { height, hash: height.toString(16).padStart(64, 'a'), kind, data, index, confirmed: false }
+    const block: Block = { height, hash: height.toString(16).padStart(64, 'a'), kind, data, index, isConfirmed: false }
     this.blocks.push(block)
     this.show()
     return block
   }
 
-  /** Each momentum confirms what is published. Settlement receives what the one before confirmed. */
+  /** Each momentum confirms what is published, then Settlement receives it. Its own blocks are in the next momentum. */
   tick(momentums = 1) {
     for (let i = 0; i < momentums; i++) {
       this.momentum++
-      for (const block of this.blocks) if (block.confirmed && block.taken === undefined) block.taken = this.receive(block)
-      for (const block of this.blocks) block.confirmed = true
+      for (const block of this.blocks) Object.assign(block, { isConfirmed: true, isPaired: block.taken !== undefined })
+      this.show()
+      for (const block of this.blocks) block.taken ??= this.receive(block)
       this.show()
     }
   }
@@ -110,7 +114,7 @@ export class SettlementModel {
       height: b.height,
       toAddress: SETTLEMENT_ADDRESS,
       data: b.data,
-      pairedAccountBlock: b.taken === undefined ? undefined : { data: Buffer.from([0, 0, 0, 0, 0, 0, 0, b.taken ? 1 : 2]) },
+      pairedAccountBlock: !b.isPaired ? undefined : { data: Buffer.from([0, 0, 0, 0, 0, 0, 0, b.taken ? 1 : 2]) },
     })
     return {
       shows: (hash: string) => view().blocks.some((b) => b.hash === hash),
@@ -120,7 +124,7 @@ export class SettlementModel {
       },
       ledger: {
         getAccountBlockByHash: async (hash: Hash) => {
-          const block = view().blocks.find((b) => b.hash === hash.toString())
+          const block = view().blocks.find((b) => b.hash === hash.toString() && b.isConfirmed)
           return block ? answer(block) : null
         },
         getAccountBlocksByHeight: async (_address: unknown, height: number, count: number) => ({

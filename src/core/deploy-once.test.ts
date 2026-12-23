@@ -39,8 +39,8 @@ describe('a deploy whose node, wallet and user do as they like', () => {
   })
   afterEach(() => vi.restoreAllMocks())
 
-  /** One history: up to twelve tries under trouble, then an up-to-date node and a willing user. */
-  async function play(seed: number) {
+  /** One history: `troubled` tries, then an up-to-date node and a willing user. `sendsApart` is the momentums between two sends then. */
+  async function play(seed: number, troubled = 12, sendsApart = 1) {
     const next = numbersOf(seed)
     const l1 = new SettlementModel()
     let lag = 0
@@ -83,7 +83,7 @@ describe('a deploy whose node, wallet and user do as they like', () => {
         send: async (template: { data: Uint8Array }) => {
           if (chance(0.06)) throw new Error('The user refuses.')
           const { hash } = l1.publish(template)
-          l1.tick(isCalm ? 1 : Math.floor(next() * 3))
+          l1.tick(isCalm ? sendsApart : Math.floor(next() * 3))
           if (chance(0.06) || !node.shows(hash)) throw new Error('Your node does not show the send.')
           return { hash }
         },
@@ -91,8 +91,8 @@ describe('a deploy whose node, wallet and user do as they like', () => {
     })
 
     const id = journalId(1, DEPLOYER, reviewed.plan.payloadHash.toString())
-    for (let tries = 0; tries < 17; tries++) {
-      if (tries === 12) {
+    for (let tries = 0; tries < troubled + 5; tries++) {
+      if (tries === troubled) {
         isCalm = true
         lag = 0
         l1.tick(3)
@@ -106,17 +106,22 @@ describe('a deploy whose node, wallet and user do as they like', () => {
       const last = journal.steps[journal.steps.length - 1]
       const wasRefused = (await l1.node(() => 0).ledger.getAccountBlocksByHeight(null, 1, 999)).list
         .some((b) => b.hash.toString() === last.hash && b.pairedAccountBlock?.data[7] === 2)
-      if (!wasRefused) return { paid: l1.paid, isDone: true }
+      if (!wasRefused) return { paid: l1.paid, isDone: true, tries: tries + 1 }
       // As the page does with a finalize that Settlement refused.
       Object.assign(last, { status: 'failed', error: 'refused' })
       await service.save(journal)
     }
-    return { paid: l1.paid, isDone: false }
+    return { paid: l1.paid, isDone: false, tries: troubled + 5 }
   }
 
   it(`gets through and is paid once, in ${HISTORIES} random histories`, async () => {
     for (let seed = 1; seed <= HISTORIES; seed++) {
-      expect({ seed, ...(await play(seed)) }).toEqual({ seed, paid: 1, isDone: true })
+      expect({ seed, ...(await play(seed)) }).toMatchObject({ seed, paid: 1, isDone: true })
     }
+  })
+
+  // Settlement receives all of it in one momentum when the user answers fast.
+  it.each([0, 1, 3])('gets through at the first try without trouble, with %s momentums between two sends', async (sendsApart) => {
+    expect(await play(1, 0, sendsApart)).toEqual({ paid: 1, isDone: true, tries: 1 })
   })
 })

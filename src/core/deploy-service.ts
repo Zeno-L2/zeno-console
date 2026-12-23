@@ -123,13 +123,19 @@ export interface DeployContracts {
   getContract(domainId: number, contractId: string): Promise<{ view: ContractView | null; checked: boolean }>
 }
 
-export interface DeploySends {
+export interface SendSearch {
+  /** The hash of the send. Null when the node shows none, or only ones that Settlement refused. */
+  hash: string | null
   /**
-   * The hash of a send with `data` that `address` made to Settlement after its send `first`.
-   * Null when the node shows none, or only ones that Settlement refused. Undefined while it does
-   * not show that Settlement received `last`: what came before that can be missing then too.
+   * What the node shows of the last start. The sends of an account are in order, so a node that has
+   * it also has every send before it. Once it is `received`, a missing L1 record says something too.
    */
-  find(address: string, data: Uint8Array, first: string, last: string): Promise<string | null | undefined>
+  start: 'missing' | 'sent' | 'received'
+}
+
+export interface DeploySends {
+  /** Looks for a send with `data` that `address` made to Settlement after `first`, the first start of a deploy. `last` is its last one. */
+  find(address: string, data: Uint8Array, first: string, last: string): Promise<SendSearch>
 }
 
 export interface DeployDeps {
@@ -359,10 +365,15 @@ export class DeployService {
       try {
         const template = this.template(reviewed, step)
         if (step.kind === 'finalize') {
-          // Only this send pays the fee. The node shows the last start by now, so it also shows whether one has paid before.
-          const paid = await this.findFinalize(journal, template)
-          if (paid) return await this.finish(journal, paid, options)
-          if (paid === undefined) throw new Error(NODE_BEHIND)
+          // Only this send pays the fee. A node that has the last start also has any finalize before it. It can take a
+          // momentum to have it, when the L1 record is still the one of an equal deploy that has just gone out.
+          let paid = await this.findFinalize(journal, template)
+          for (let i = 0; i < this.deps.recordWaitPolls && paid.start === 'missing'; i++) {
+            await this.deps.sleep(this.deps.pollIntervalMs)
+            paid = await this.findFinalize(journal, template)
+          }
+          if (paid.hash) return await this.finish(journal, paid.hash, options)
+          if (paid.start === 'missing') throw new Error(NODE_BEHIND)
         }
         const published = await this.deps.wallet.send(template, reviewed.deployer)
         step.hash = hashOf(published)
@@ -407,7 +418,7 @@ export class DeployService {
     let record = await this.record(journal)
     const template = this.template(reviewed, last)
     let finalize = await this.findFinalize(journal, template)
-    if (finalize) return this.finish(journal, finalize, options)
+    if (finalize.hash) return this.finish(journal, finalize.hash, options)
     if (journal.contractId) {
       // The review can be old by now.
       const upgrade = { contractId: journal.contractId, codeHash: journal.codeHash }
@@ -418,14 +429,14 @@ export class DeployService {
       for (let i = 0; i < this.deps.recordWaitPolls && !record; i++) {
         await this.deps.sleep(this.deps.pollIntervalMs)
         finalize = await this.findFinalize(journal, template)
-        if (finalize) return this.finish(journal, finalize, options)
+        if (finalize.hash) return this.finish(journal, finalize.hash, options)
         record = await this.record(journal)
       }
     }
     if ((!record || record.isExpired) && last.status !== 'published') {
       finalize = await this.findFinalize(journal, template)
-      if (finalize) return this.finish(journal, finalize, options)
-      if (finalize === undefined) throw new Error(NODE_BEHIND)
+      if (finalize.hash) return this.finish(journal, finalize.hash, options)
+      if (finalize.start !== 'received') throw new Error(NODE_BEHIND)
     }
 
     if (!record) {
@@ -459,15 +470,14 @@ export class DeployService {
   }
 
   /**
-   * The hash of a finalize of this deploy that failed for the console only:
+   * Looks for a finalize of this deploy that failed for the console only:
    * the node showed it late, the wallet answered late, or the page was
-   * closed before it did. Null when there is none, and undefined when the
-   * node is behind the last start and cannot tell.
+   * closed before it did.
    */
-  private async findFinalize(journal: DeployJournal, finalize: AccountBlockTemplate): Promise<string | null | undefined> {
+  private async findFinalize(journal: DeployJournal, finalize: AccountBlockTemplate): Promise<SendSearch> {
     const last = journal.steps[journal.steps.length - 1]
     const starts = [...(journal.earlierStarts ?? []), journal.steps[0].hash].filter((hash) => !!hash) as string[]
-    if (last.status === 'published' || starts.length === 0) return null
+    if (last.status === 'published' || starts.length === 0) return { hash: null, start: 'received' }
     return this.deps.sends.find(journal.deployer, finalize.data, starts[0], starts[starts.length - 1])
   }
 
@@ -484,7 +494,7 @@ export class DeployService {
    * does not say so, else null. It is not stored: whoever shows it does that.
    */
   async finishedLate(journal: DeployJournal, reviewed: ReviewedPlan): Promise<DeployJournal | null> {
-    const hash = await this.findFinalize(journal, this.template(reviewed, journal.steps[journal.steps.length - 1]))
+    const { hash } = await this.findFinalize(journal, this.template(reviewed, journal.steps[journal.steps.length - 1]))
     return hash ? markFinalized(structuredClone(journal), hash) : null
   }
 
@@ -615,7 +625,8 @@ const liveSends: DeploySends = {
     const { ledger } = zenonService.getZenon()
     const from = await ledger.getAccountBlockByHash(Hash.parse(first))
     const upTo = last === first ? from : await ledger.getAccountBlockByHash(Hash.parse(last))
-    if (!from || !upTo?.pairedAccountBlock) return undefined
+    if (!from || !upTo) return { hash: null, start: 'missing' }
+    const start = upTo.pairedAccountBlock ? 'received' : 'sent'
     for (let height = from.height + 1; ; height += SENDS_PAGE_SIZE) {
       const { list } = await ledger.getAccountBlocksByHeight(Address.parse(address), height, SENDS_PAGE_SIZE)
       const found = list.find((block) => {
@@ -626,8 +637,8 @@ const liveSends: DeploySends = {
           !(received && isRefusedStatus(received.data))
         )
       })
-      if (found) return found.hash.toString()
-      if (list.length < SENDS_PAGE_SIZE) return null
+      if (found) return { hash: found.hash.toString(), start }
+      if (list.length < SENDS_PAGE_SIZE) return { hash: null, start }
     }
   },
 }

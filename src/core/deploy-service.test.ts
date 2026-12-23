@@ -76,8 +76,10 @@ interface Rig {
     contract: Awaited<ReturnType<DeployContracts['getContract']>>
     /** The arguments of each contract read. */
     contractReads: unknown[][]
-    /** The finalize that Settlement has, whatever the journal says. Undefined while the node is behind the start. */
+    /** The finalize that the node shows, whatever the journal says. Undefined while it does not show the last start. */
     finalize: string | null | undefined
+    /** The node has the last start, but not yet in a momentum that Settlement received it. */
+    isUnpaired?: boolean
     /** The arguments of each search for it. */
     finds: Parameters<DeploySends['find']>[]
   }
@@ -133,7 +135,13 @@ function rig(): Rig {
     },
     accounts: { getBalance: async () => state.balance },
     contracts: { getContract: async (...args) => (state.contractReads.push(args), state.contract) },
-    sends: { find: async (...args) => (state.finds.push(args), state.finalize) },
+    sends: {
+      find: async (...args) => {
+        state.finds.push(args)
+        const start = state.finalize === undefined ? 'missing' : state.isUnpaired ? 'sent' : 'received'
+        return { hash: state.finalize ?? null, start }
+      },
+    },
     writer,
     wallet: {
       send: async (template, signer) => {
@@ -798,8 +806,39 @@ describe('DeployService', () => {
         }
         expect(await r.service.resume(journal, rvOf(journal, plan))).toBe(phase)
         expect(sendNames(r.sent)).toEqual(['ChunkedInputChunk'])
+        expect(r.state.sleeps).toBe(shown ? 0 : r.deps.recordWaitPolls)
         expect(journal.steps[4]).toMatchObject(last)
         expect((await r.service.journal(journal.id))?.steps[4].status).toBe(phase === 'submitted' ? 'published' : 'failed')
+      })
+
+      it('waits for a node that is about to have the last start, and pays then', async () => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        // The record of an equal deploy, whose finalize is on its way.
+        r.state.record = record(plan.payloadHash, 3)
+        const find = r.deps.sends.find
+        r.deps.sends.find = async (...args) => {
+          r.state.finalize = r.state.sleeps < 2 ? undefined : null
+          return find(...args)
+        }
+        expect(await r.service.resume(journal, rvOf(journal, plan))).toBe('submitted')
+        expect([sendNames(r.sent), r.state.sleeps]).toEqual([['ChunkedInputFinalize'], 2])
+      })
+
+      it('pays once the node has the last start, but starts over only once it shows it as received', async () => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        // Settlement's receive block is in the pool: the record counts it, the send does not name it yet.
+        r.state.isUnpaired = true
+        r.state.record = record(plan.payloadHash, 3)
+        expect(await r.service.resume(journal, rvOf(journal, plan))).toBe('submitted')
+        expect(sendNames(r.sent)).toEqual(['ChunkedInputFinalize'])
+
+        const other = await journalWith(r, 4)
+        other.journal.steps[4].status = 'failed'
+        r.state.record = null
+        await expect(r.service.resume(other.journal, rvOf(other.journal, other.plan))).rejects.toThrow('The node does not show that Settlement received')
+        expect(r.sent).toHaveLength(1)
       })
 
       it('remembers the starts of a deploy that started over, and looks since the first one', async () => {
@@ -837,7 +876,9 @@ describe('DeployService', () => {
         const r = rig()
         const { plan, journal } = await journalWith(r, 4)
         r.state.record = record(plan.payloadHash, 3, true)
-        r.deps.sends.find = vi.fn(async () => FINALIZE).mockResolvedValueOnce(null as never)
+        r.deps.sends.find = vi
+          .fn(async () => ({ hash: FINALIZE as string | null, start: 'received' as const }))
+          .mockResolvedValueOnce({ hash: null, start: 'received' })
         expect(await r.service.resume(journal, rvOf(journal, plan))).toBe('submitted')
         expect([r.sent, journal.steps[4].hash]).toEqual([[], FINALIZE])
       })
@@ -984,9 +1025,9 @@ describe('DeployService', () => {
         }
         vi.spyOn(ZenonService, 'getInstance').mockReturnValue({ ensureInitialized: async () => undefined, getZenon: () => ({ ledger }) } as never)
         const live = createDeployService({ reads: {} as never, accounts: {} as never }) as unknown as { deps: DeployDeps }
-        const hash = await live.deps.sends.find(DEPLOYER, DATA, START, later === undefined ? START : LATER)
+        const { hash, start: shown } = await live.deps.sends.find(DEPLOYER, DATA, START, later === undefined ? START : LATER)
         expect(ledger.getAccountBlockByHash.mock.calls.toString()).toBe(later === undefined ? START : `${START},${LATER}`)
-        return { found: hash && parseInt(hash, 16), pages }
+        return { found: hash && parseInt(hash, 16), start: shown, pages }
       }
 
       it('takes one that is on its way or was taken, and no other', async () => {
@@ -996,21 +1037,22 @@ describe('DeployService', () => {
         expect((await search([block(11, { toAddress: Address.parse(DEPLOYER) })])).found).toBeNull()
       })
 
-      it('tells nothing while the node does not show that Settlement received the start', async () => {
-        expect(await search([block(12)], null)).toEqual({ found: undefined, pages: [] })
-        expect(await search([block(12)], { height: 10 })).toEqual({ found: undefined, pages: [] })
-      })
-
-      it('looks since the first start once Settlement has received the last one', async () => {
-        expect(await search([block(12)], { height: 10 }, received(20))).toEqual({ found: 12, pages: [[DEPLOYER, 11, 50]] })
-        for (const later of [null, { height: 20 }]) expect(await search([block(12)], received(10), later)).toEqual({ found: undefined, pages: [] })
-        expect(await search([block(12)], null, received(20))).toEqual({ found: undefined, pages: [] })
+      it('says what the node shows of the last start, and looks since the first one', async () => {
+        const pages = [[DEPLOYER, 11, 50]]
+        expect(await search([block(12)], received(10))).toEqual({ found: 12, start: 'received', pages })
+        expect(await search([block(12)], { height: 10 })).toEqual({ found: 12, start: 'sent', pages })
+        expect(await search([], { height: 10 }, received(20))).toEqual({ found: null, start: 'received', pages })
+        expect(await search([], received(10), { height: 20 })).toEqual({ found: null, start: 'sent', pages })
+        for (const [first, last] of [[null, undefined], [received(10), null], [null, received(20)]]) {
+          expect(await search([block(12)], first, last)).toEqual({ found: null, start: 'missing', pages: [] })
+        }
       })
 
       it('reads the blocks since the start, a page at a time', async () => {
         const blocks = Array.from({ length: 70 }, (_, i) => other(i + 1))
-        expect(await search([block(9), ...blocks, block(71)])).toEqual({ found: 71, pages: [[DEPLOYER, 11, 50], [DEPLOYER, 61, 50]] })
-        expect(await search(blocks)).toEqual({ found: null, pages: [[DEPLOYER, 11, 50], [DEPLOYER, 61, 50]] })
+        const pages = [[DEPLOYER, 11, 50], [DEPLOYER, 61, 50]]
+        expect(await search([block(9), ...blocks, block(71)])).toMatchObject({ found: 71, pages })
+        expect(await search(blocks)).toMatchObject({ found: null, pages })
       })
     })
   })
