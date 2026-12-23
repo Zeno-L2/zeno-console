@@ -206,7 +206,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
           <span class="text-xs text-muted-foreground" data-slot="journal-domain">Domain {{ j.domainId }}</span>
           <span v-if="j.kind === 'deploy'" class="text-xs text-muted-foreground" data-slot="journal-policy">
             <template v-if="j.policy">
-              {{ j.policy }}, owner <span class="font-mono break-all">{{ j.owner }}</span>
+              {{ j.policy }}<template v-if="j.policy === 'OWNER_UPGRADEABLE'">, owner <span class="font-mono break-all">{{ j.owner }}</span></template>
             </template>
             <template v-else>Policy not recorded</template>
           </span>
@@ -383,7 +383,9 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
             <span data-slot="reviewed-policy">{{ deploy.reviewed.value.policy }}</span>
           </DescriptionItem>
           <DescriptionItem v-if="deploy.reviewed.value?.mode === 'deploy'" label="Owner">
-            <span class="font-mono text-xs break-all" data-slot="reviewed-owner">{{ deploy.reviewed.value.owner }}</span>
+            <!-- An immutable deploy carries the zero address, which nobody holds. -->
+            <span v-if="deploy.reviewed.value.policy === 'IMMUTABLE'" class="text-muted-foreground" data-slot="reviewed-owner">None</span>
+            <span v-else class="font-mono text-xs break-all" data-slot="reviewed-owner">{{ deploy.reviewed.value.owner }}</span>
           </DescriptionItem>
           <DescriptionItem label="Chunks">
             <span class="font-mono tabular-nums">{{ planRows.chunkCount }}</span>

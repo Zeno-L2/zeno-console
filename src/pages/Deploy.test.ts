@@ -389,6 +389,20 @@ describe('Deploy page domain', () => {
     w.unmount()
   })
 
+  it('reviews an immutable deploy with no owner, and an upgradeable one with the connected address', async () => {
+    const w = await render('/deploy')
+    await toReview(w)
+    expect(w.find('[data-slot="reviewed-owner"]').text()).toBe('None')
+    await button(w, 'Back')!.trigger('click')
+    useDeploy().policy.value = 'OWNER_UPGRADEABLE'
+    await flushPromises()
+    await button(w, 'Review')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().step.value).toBe(3))
+    await flushPromises()
+    expect(w.find('[data-slot="reviewed-owner"]').text()).toMatch(/^z1q/)
+    w.unmount()
+  })
+
   it('sends a retry to the reviewed domain after the page domain changed during a failed send', async () => {
     const w = await render('/deploy?domain=2')
     setDeployService({
@@ -551,6 +565,7 @@ describe('Deploy page domain', () => {
       journals: async () => [
         { id: 'd', kind: 'deploy', domainId: 1, codeHash: 'bb'.repeat(32), policy: 'OWNER_UPGRADEABLE', owner: 'z1qowner', steps: [{ status: 'waiting' }] },
         { id: 'o', kind: 'deploy', domainId: 1, codeHash: 'cc'.repeat(32), steps: [{ status: 'waiting' }] },
+        { id: 'i', kind: 'deploy', domainId: 1, codeHash: 'ee'.repeat(32), policy: 'IMMUTABLE', owner: 'z1qqqq', steps: [{ status: 'waiting' }] },
         { id: 'u', kind: 'upgrade', domainId: 3, codeHash: 'dd'.repeat(32), contractId: CONTRACT, steps: [{ status: 'waiting' }] },
       ],
     } as unknown as DeployService)
@@ -559,6 +574,7 @@ describe('Deploy page domain', () => {
     expect(policies[0]).toContain('OWNER_UPGRADEABLE')
     expect(policies[0]).toContain('z1qowner')
     expect(policies[1]).toBe('Policy not recorded')
+    expect(policies[2]).toBe('IMMUTABLE')
     const link = w.find('[data-slot="journal-upgrade-link"]')
     expect(link.text()).toBe(`Continue the upgrade of ${CONTRACT}`)
     expect(link.attributes('href')).toBe(`/deploy?upgrade=${CONTRACT}&domain=3`)
