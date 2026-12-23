@@ -179,6 +179,13 @@ export function useAdmin() {
     return after.blocked
   }
 
+  /** Drops the hash and the error of the last send, which the page shows until the next one. */
+  function forgetLast() {
+    error.value = null
+    lastHash.value = null
+    lastRefused.value = false
+  }
+
   const send = (action: AdminAction, texts: Record<string, string>) =>
     run(
       'change',
@@ -188,5 +195,5 @@ export function useAdmin() {
   const pause = (request: PauseRequest) => run('pause', (rules) => adminService().pause(request, rules))
   const saved = (key: string): Promise<SavedProposal | null> => adminService().saved(key)
 
-  return { administrator, records, loadDomain, isAdmin, isSending, error, lastHash, lastRefused, lastSender, challenges: settlement.challenges, frontierHeight: settlement.frontierHeight, evaluate, send, pause, saved, loadOverview: settlement.loadOverview }
+  return { administrator, records, loadDomain, isAdmin, isSending, error, lastHash, lastRefused, lastSender, forgetLast, challenges: settlement.challenges, frontierHeight: settlement.frontierHeight, evaluate, send, pause, saved, loadOverview: settlement.loadOverview }
 }

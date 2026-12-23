@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import {
   Alert,
   AlertDescription,
@@ -21,6 +21,7 @@ import { settlement } from 'znn-typescript-sdk'
 import { TriangleAlertIcon } from '@lucide/vue'
 import { canExecute, delayText } from '@/core/admin-actions'
 import { useAdmin } from '@/core/composables/useAdmin'
+import type { Evaluation } from '@/core/composables/useAdmin'
 import type { AdminAction } from '@/core/admin-actions'
 
 const props = defineProps<{ action: AdminAction }>()
@@ -32,10 +33,14 @@ const texts = reactive<Record<string, string>>({})
 function reset() {
   for (const key of Object.keys(texts)) delete texts[key]
   for (const f of props.action.fields) texts[f.key] = f.default ?? ''
+  // The page would show the send of another form below this one.
+  admin.forgetLast()
 }
 watch(() => props.action, reset, { immediate: true })
 
-const evaluation = computed(() => admin.evaluate(props.action, { ...texts }))
+/** What the form said when its running send began. Meanwhile it says nothing of a next send. */
+const sending = shallowRef<Evaluation | null>(null)
+const evaluation = computed(() => sending.value ?? admin.evaluate(props.action, { ...texts }))
 const state = computed(() => evaluation.value.state)
 const effect = computed(() => evaluation.value.effect)
 const blocked = computed(() => evaluation.value.blocked)
@@ -66,16 +71,35 @@ async function loadSaved() {
 }
 
 /** True while this form's own send runs. `admin.isSending` is shared with the pause panel. */
-const submitting = ref(false)
+const submitting = computed(() => sending.value !== null)
+
+/** The evaluation the last accepted send began with, until the values change. */
+const done = ref<Evaluation | null>(null)
+watch(texts, () => (done.value = null))
+
+/** What that send did. A proposal shows by its countdown. */
+const outcome = computed(() => {
+  const by = done.value
+  if (by?.effect?.registers) return 'Settlement registered the domain.'
+  // A proposal that lapsed at the last moment starts anew instead, and is pending again.
+  if (by?.state?.kind === 'ready') return state.value?.kind === 'none' ? 'Settlement applied the change.' : null
+  if (by?.effect == null || by.effect.status === null) return null
+  return `Settlement changed the status.${by.effect.challenge ? ' The runtime config waits for the delay.' : ''}`
+})
 
 async function submit() {
-  submitting.value = true
+  const began = evaluation.value
+  const values = { ...texts }
+  done.value = null
+  sending.value = began
   try {
-    await admin.send(props.action, { ...texts })
+    await admin.send(props.action, values)
   } finally {
-    submitting.value = false
+    sending.value = null
   }
-  if (admin.lastHash.value && !admin.error.value) emit('sent', admin.lastHash.value)
+  if (!admin.lastHash.value || admin.error.value) return
+  if (JSON.stringify(texts) === JSON.stringify(values)) done.value = began
+  emit('sent', admin.lastHash.value)
 }
 
 const label = computed(() => {
@@ -109,7 +133,9 @@ const label = computed(() => {
 
       <p v-if="evaluation.problem" class="text-sm text-muted-foreground" data-slot="admin-problem">{{ evaluation.problem }}</p>
 
-      <div v-if="state" class="space-y-3" data-slot="admin-state">
+      <Badge v-if="outcome" variant="success" data-slot="admin-done">{{ outcome }}</Badge>
+
+      <div v-if="state && !(outcome && state.kind === 'none')" class="space-y-3" data-slot="admin-state">
         <Badge v-if="state.kind === 'none'" variant="secondary">Nothing pending</Badge>
         <Badge v-else-if="state.kind === 'pending'" variant="pending">
           Pending, {{ state.remaining }} momentums to go, valid before height {{ state.expiresAtHeight }}
@@ -156,7 +182,7 @@ const label = computed(() => {
           </AlertDescription>
         </Alert>
         <p v-if="effect === null" class="text-sm text-muted-foreground" data-slot="admin-blocked">{{ blocked }}</p>
-        <Alert v-else-if="blocked !== null" variant="destructive" data-slot="admin-blocked">
+        <Alert v-else-if="blocked !== null && !outcome" variant="destructive" data-slot="admin-blocked">
           <TriangleAlertIcon />
           <AlertDescription>{{ blocked }}</AlertDescription>
         </Alert>

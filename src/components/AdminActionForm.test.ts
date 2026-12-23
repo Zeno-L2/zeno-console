@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { h } from 'vue'
+import { h, shallowRef } from 'vue'
 import { TooltipProvider } from 'nom-ui-vue'
 import { Hash, SettlementTimeChallenge, settlement } from 'znn-typescript-sdk'
 import { SettlementService, useSettings, useSettlement } from '@/core'
@@ -28,6 +28,9 @@ const admins: string[] = []
 /** The hashes the form emitted with `sent`. */
 const emitted: string[] = []
 
+/** The service of the last fakeService() call. */
+let fakeAdminService: AdminService
+
 function fakeService(saved: Record<string, string> | null = null, refusal: Error | null = null) {
   const sends: Record<string, string>[] = []
   admins.length = 0
@@ -44,6 +47,7 @@ function fakeService(saved: Record<string, string> | null = null, refusal: Error
     },
     saved: async () => (saved ? { method: action.method, texts: saved, hash: '', sendHash: '', sentAt: 1 } : null),
   } as unknown as AdminService
+  fakeAdminService = service
   setAdminService(service)
   return sends
 }
@@ -95,6 +99,98 @@ describe('AdminActionForm', () => {
     await submit(w).trigger('click')
     await flushPromises()
     expect(sends).toEqual([texts])
+  })
+
+  describe('once a send is accepted', () => {
+    const doneText = (w: Awaited<ReturnType<typeof render>>) => {
+      const done = w.find('[data-slot="admin-done"]')
+      return done.exists() ? done.text() : null
+    }
+    /** A service whose send ends when the test says, with what the chain holds by then. */
+    function held() {
+      let end: (after: () => void) => void = () => undefined
+      const sends = fakeService()
+      const service = { ...fakeAdminService, send: () => new Promise<string>((resolve) => (end = (after) => (after(), resolve('cd'.repeat(32))))) }
+      setAdminService(service as unknown as AdminService)
+      return { sends, end: async (after: () => void) => (end(after), flushPromises()) }
+    }
+
+    it('says that the change is applied, not what a next send would do, also while the send runs', async () => {
+      s.challenges.value = [challenge(hashed.hash, 900)]
+      const { end } = held()
+      const w = await render()
+      await fill(w, texts)
+      await submit(w).trigger('click')
+      await flushPromises()
+      // The chain shows the change before the console has the send's receive block.
+      s.challenges.value = []
+      await flushPromises()
+      expect(submit(w).text()).toBe('Waiting for wallet and Settlement')
+      expect(w.text()).toContain('Ready to execute')
+      expect(w.text()).not.toContain('The send succeeds with no visible change')
+
+      await end(() => undefined)
+      expect(doneText(w)).toBe('Settlement applied the change.')
+      expect(w.find('[data-slot="admin-state"]').exists()).toBe(false)
+      await fill(w, { fallbackDelay: '11' })
+      expect(doneText(w)).toBeNull()
+      expect(w.text()).toContain('The send succeeds with no visible change')
+    })
+
+    it('claims nothing for a proposal that lapsed at the last moment and is pending anew', async () => {
+      s.challenges.value = [challenge(hashed.hash, 900)]
+      const { end } = held()
+      const w = await render()
+      await fill(w, texts)
+      await submit(w).trigger('click')
+      await flushPromises()
+      await end(() => (s.challenges.value = [challenge(hashed.hash, 1100)]))
+      expect(doneText(w)).toBeNull()
+      expect(w.find('[data-slot="admin-state"]').text()).toContain('Pending, 100 momentums to go')
+    })
+
+    it('claims nothing for values typed while the send ran, for a new proposal, or for a refused send', async () => {
+      s.challenges.value = [challenge(hashed.hash, 900)]
+      const { end } = held()
+      const w = await render()
+      await fill(w, texts)
+      await submit(w).trigger('click')
+      await flushPromises()
+      await fill(w, { fallbackDelay: '11' })
+      await end(() => (s.challenges.value = []))
+      expect(doneText(w)).toBeNull()
+
+      fakeService()
+      await submit(w).trigger('click')
+      await flushPromises()
+      expect(useAdmin().lastHash.value).toBe('cd'.repeat(32))
+      expect(doneText(w)).toBeNull()
+
+      s.challenges.value = [challenge(hashed.hash, 900)]
+      fakeService(null, new AdminSendError('Settlement refused this send.', 'cd'.repeat(32), true))
+      await fill(w, texts)
+      await submit(w).trigger('click')
+      await flushPromises()
+      s.challenges.value = []
+      await flushPromises()
+      expect(doneText(w)).toBeNull()
+      expect(w.text()).toContain('Settlement refused this send.')
+    })
+
+    it('drops the hash and the error of the last send when another change is chosen', async () => {
+      fakeService(null, new AdminSendError('Settlement refused this send.', 'cd'.repeat(32), true))
+      const shown = shallowRef(action)
+      const w = mount({ render: () => h(TooltipProvider, null, () => h(AdminActionForm, { action: shown.value })) })
+      await fill(w, texts)
+      await submit(w).trigger('click')
+      await flushPromises()
+      const admin = useAdmin()
+      expect([admin.lastHash.value, admin.lastRefused.value]).toEqual(['cd'.repeat(32), true])
+      shown.value = actionFor('SetAssetConfig')
+      await flushPromises()
+      expect([admin.lastHash.value, admin.error.value, admin.lastRefused.value]).toEqual([null, null, false])
+      expect(w.text()).not.toContain('Settlement refused this send.')
+    })
   })
 
   it('emits sent for a confirmed send and not for a refused one', async () => {
@@ -606,8 +702,14 @@ describe('AdminActionForm', () => {
       await flushPromises()
       expect(sends).toEqual([t])
 
-      // The same values again would change nothing.
-      await vi.waitFor(() => expect(w.find('[data-slot="admin-blocked"]').text()).toContain('Domain 30 already has this runtime config and status'))
+      expect(w.find('[data-slot="admin-done"]').text()).toBe('Settlement registered the domain.')
+      // The same values again would change nothing. That is about a next send, so it waits until they are typed again.
+      await vi.waitFor(() => expect(submit(w).attributes('disabled')).toBeDefined())
+      expect(w.find('[data-slot="admin-blocked"]').exists()).toBe(false)
+      await fill(w, { status: '1' })
+      await fill(w, { status: t.status })
+      expect(w.find('[data-slot="admin-done"]').exists()).toBe(false)
+      expect(w.find('[data-slot="admin-blocked"]').text()).toContain('Domain 30 already has this runtime config and status')
       expect(atOnce(w).exists()).toBe(false)
       expect(submit(w).text()).toBe('Propose')
       expect(submit(w).attributes('disabled')).toBeDefined()
@@ -619,8 +721,12 @@ describe('AdminActionForm', () => {
       ['pauses', 'another runtime config', '1', 0],
     ])('says that a send %s the domain at once while %s is pending', async (verb, pending, status, stored) => {
       const t = rtexts({ status })
-      nodeWith({ record: recordOf(t, { status: stored, runtimeConfig: DEFAULT_CONFIG }) })
-      liveService(async () => 'cd'.repeat(32))
+      const box = { record: recordOf(t, { status: stored, runtimeConfig: DEFAULT_CONFIG }) as ReturnType<typeof recordOf> | null }
+      nodeWith(box)
+      liveService(async () => {
+        box.record = recordOf(t, { status: Number(status), runtimeConfig: DEFAULT_CONFIG })
+        return 'cd'.repeat(32)
+      })
       s.challenges.value =
         pending === 'nothing' ? [] : [new SettlementTimeChallenge('RegisterDomain/30', Hash.parse('ef'.repeat(32)), 1700, 1900, 2900, false)]
       const w = await render(register)
@@ -631,6 +737,12 @@ describe('AdminActionForm', () => {
       expect(w.text()).not.toContain('restarts the challenge')
       const button = w.findAll('button').find((b) => b.text() === 'Change the status')!
       expect(button.attributes('disabled')).toBeUndefined()
+      await button.trigger('click')
+      await flushPromises()
+      expect(w.find('[data-slot="admin-done"]').text()).toBe('Settlement changed the status.')
+      await vi.waitFor(() => expect(submit(w).attributes('disabled')).toBeDefined())
+      expect(w.find('[data-slot="admin-blocked"]').exists()).toBe(false)
+      expect(w.find('[data-slot="admin-state"]').exists()).toBe(pending !== 'nothing')
     })
 
     it('says that only the runtime config waits when a send changes the status too', async () => {
@@ -644,6 +756,9 @@ describe('AdminActionForm', () => {
       expect(atOnce(w).text()).toContain('The runtime config does.')
       expect(w.text()).not.toContain(PROPOSES)
       expect(submit(w).text()).toBe('Propose')
+      await submit(w).trigger('click')
+      await flushPromises()
+      expect(w.find('[data-slot="admin-done"]').text()).toBe('Settlement changed the status. The runtime config waits for the delay.')
     })
 
     it('proposes a changed runtime config of a registered domain as before', async () => {
