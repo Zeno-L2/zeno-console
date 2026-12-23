@@ -106,7 +106,8 @@ export interface ReceiptDetails {
    * which.
    */
   deployer?: { first: string; codeHash: string }
-  events: { decoded: DecodedEvent | null; raw: EventJson }[]
+  /** `code` is about one that is raw because the console does not know which code emitted it, or not yet. */
+  events: { decoded: DecodedEvent | null; raw: EventJson; code?: 'untold' | 'reading' }[]
   /** Why decoding stopped, when the interface did not fit the data. */
   decodeError?: string
 }

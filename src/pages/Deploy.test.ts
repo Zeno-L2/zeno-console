@@ -112,6 +112,10 @@ describe('Deploy page domain', () => {
   const preflight: number[] = []
   const begun: number[] = []
   const add = vi.fn(async () => undefined)
+  const setInterface = vi.fn(async () => undefined)
+  let saved = true
+  const keepForCode = vi.fn(async () => undefined)
+  const NEW_CODE = '44'.repeat(32)
   let proof: unknown
   const follow = vi.fn()
   let sendHash = TX
@@ -129,10 +133,16 @@ describe('Deploy page domain', () => {
     preflight.length = 0
     begun.length = 0
     add.mockClear()
+    setInterface.mockClear()
+    saved = true
+    keepForCode.mockClear()
     proof = { state: 'verified' }
     stubNodeServices()
     vi.spyOn(ContractRegistryService, 'getInstance').mockReturnValue({
       add,
+      setInterface,
+      get: async () => (saved ? {} : null),
+      keepForCode,
     } as unknown as ContractRegistryService)
     setTrackerFactory(
       () =>
@@ -432,6 +442,121 @@ describe('Deploy page domain', () => {
     await flushPromises()
     expect(target()).toContain(CONTRACT)
     w.unmount()
+  })
+
+  describe('the interface file of an upgrade', () => {
+    // The finalize's receipt, with the CodeHash it gave the contract.
+    beforeEach(() => {
+      const receipt = {
+        receipt: { status: 'SUCCESS', contractId: DEPLOYED, gasUsed: 1n, abortCode: 0 },
+        events: [],
+        outbox: [],
+        returnData: '55'.repeat(32) + NEW_CODE,
+        input: { kind: 'ChunkedInputFinalize', targetContract: WASM_DEPLOYER.toString() },
+      }
+      setTrackerFactory(
+        () =>
+          ({
+            follow: (_hash: string, onUpdate: (state: unknown) => void) => {
+              onUpdate({ sendHash, stage: 'finalized', proof, receipt })
+              return () => undefined
+            },
+          }) as unknown as TxTrackerService
+      )
+    })
+
+    /** Runs an upgrade with the interface file `file` to its accepted receipt. */
+    async function upgrade(file: File | null) {
+      const w = await render(`/deploy?upgrade=${CONTRACT}&domain=1`)
+      expect(w.text()).toContain('Drop the interface file here')
+      await useDeploy().loadModule(WASM)
+      if (file) await useDeploy().loadInterface(file)
+      codeHash = useDeploy().moduleHash.value as string
+      await flushPromises()
+      await button(w, 'Continue')!.trigger('click')
+      await vi.waitFor(() => expect(useDeploy().step.value).toBe(3))
+      await flushPromises()
+      await button(w, 'Send')!.trigger('click')
+      await vi.waitFor(() => expect(w.find('[data-slot="deploy-success"]').exists()).toBe(true))
+      await flushPromises()
+      w.unmount()
+    }
+
+    it('replaces the saved one and is kept for the new code', async () => {
+      await upgrade(INTERFACE)
+      expect(setInterface).toHaveBeenCalledTimes(1)
+      expect(setInterface).toHaveBeenCalledWith(1, DEPLOYED, expect.objectContaining({ code_hash: codeHash }), codeHash)
+      expect(keepForCode).toHaveBeenCalledWith(NEW_CODE, expect.objectContaining({ code_hash: codeHash }))
+    })
+
+    it('does not bring back a contract that is not saved, or was removed', async () => {
+      saved = false
+      await upgrade(INTERFACE)
+      expect(setInterface).not.toHaveBeenCalled()
+      expect(keepForCode).toHaveBeenCalledWith(NEW_CODE, expect.objectContaining({ code_hash: codeHash }))
+    })
+
+    it('changes nothing when none is loaded', async () => {
+      await upgrade(null)
+      expect(setInterface).not.toHaveBeenCalled()
+      expect(keepForCode).not.toHaveBeenCalled()
+    })
+
+    it('is only kept for its code after a deploy', async () => {
+      const w = await render('/deploy?domain=2')
+      await useDeploy().loadInterface(INTERFACE)
+      await toReview(w)
+      codeHash = useDeploy().moduleHash.value as string
+      await button(w, 'Send')!.trigger('click')
+      await vi.waitFor(() => expect(keepForCode).toHaveBeenCalledWith(NEW_CODE, expect.objectContaining({ code_hash: codeHash })))
+      expect(setInterface).not.toHaveBeenCalled()
+      w.unmount()
+    })
+
+    it('is kept by its code_hash from the send on, for a user who leaves before the receipt', async () => {
+      setTrackerFactory(() => ({ follow: () => () => undefined }) as unknown as TxTrackerService)
+      const w = await render(`/deploy?upgrade=${CONTRACT}&domain=1`)
+      await useDeploy().loadModule(WASM)
+      await useDeploy().loadInterface(INTERFACE)
+      codeHash = useDeploy().moduleHash.value as string
+      await flushPromises()
+      await button(w, 'Continue')!.trigger('click')
+      await vi.waitFor(() => expect(useDeploy().step.value).toBe(3))
+      await flushPromises()
+      expect(keepForCode).not.toHaveBeenCalled()
+      await button(w, 'Send')!.trigger('click')
+      await vi.waitFor(() => expect(keepForCode).toHaveBeenCalledWith(codeHash, expect.objectContaining({ code_hash: codeHash })))
+      expect(setInterface).not.toHaveBeenCalled()
+      w.unmount()
+    })
+
+    it('is kept as well when the page goes to the result without a send', async () => {
+      const w = await render('/deploy?domain=1')
+      await useDeploy().loadModule(WASM)
+      await useDeploy().loadInterface(INTERFACE)
+      expect(keepForCode).not.toHaveBeenCalled()
+      useDeploy().step.value = 5
+      await vi.waitFor(() => expect(keepForCode).toHaveBeenCalledWith(useDeploy().moduleHash.value, expect.anything()))
+      w.unmount()
+    })
+
+    it('is dropped when the receipt belongs to a send other than the finalize', async () => {
+      sendHash = 'ff'.repeat(32)
+      const w = await render(`/deploy?upgrade=${CONTRACT}&domain=1`)
+      await useDeploy().loadModule(WASM)
+      await useDeploy().loadInterface(INTERFACE)
+      codeHash = useDeploy().moduleHash.value as string
+      await flushPromises()
+      await button(w, 'Continue')!.trigger('click')
+      await vi.waitFor(() => expect(useDeploy().step.value).toBe(3))
+      await flushPromises()
+      await button(w, 'Send')!.trigger('click')
+      await vi.waitFor(() => expect(useDeploy().step.value).toBe(5))
+      await flushPromises()
+      expect(setInterface).not.toHaveBeenCalled()
+      expect(keepForCode).not.toHaveBeenCalledWith(NEW_CODE, expect.anything())
+      w.unmount()
+    })
   })
 
   it('returns to the load step when the route moves to another upgrade target at the review', async () => {

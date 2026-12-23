@@ -14,6 +14,12 @@ const { names } = useEventNames()
 const rows = computed(() =>
   props.events.map((e) => ({ ...e, guess: e.decoded ? null : guessEvent(e.raw, names.value) }))
 )
+const WHY_RAW = {
+  reading: 'The console is looking up which code emitted it',
+  untold: 'The console could not tell which code emitted it',
+  known: 'No interface is known for the code that emitted it',
+}
+const whyRaw = (e: ReceiptDetails['events'][number]) => WHY_RAW[e.code ?? 'known']
 </script>
 
 <template>
@@ -25,11 +31,7 @@ const rows = computed(() =>
         <template v-else>
           <Badge variant="outline" data-slot="event-name">{{ e.guess?.name ?? 'Unknown event' }}</Badge>
           <span class="text-xs text-muted-foreground" data-slot="event-undecoded">
-            {{
-              e.guess?.name
-                ? 'Named from another interface. No interface is known for this contract’s code, so the fields are not decoded.'
-                : 'No interface is known for this contract’s code.'
-            }}
+            {{ e.guess?.name ? `Named from another interface. ${whyRaw(e)}, so the fields are not decoded.` : `${whyRaw(e)}.` }}
           </span>
         </template>
         <span class="text-ledger text-muted-foreground">

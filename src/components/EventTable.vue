@@ -2,28 +2,27 @@
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { Address, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui-vue'
-import type { ContractInterface, DomainStatus, EventItem } from 'zeno-client'
+import type { DomainStatus } from 'zeno-client'
 import { EventList, VerificationBadge } from '@/components'
 import { describeEvents } from '@/core'
+import type { EventRow, ReceiptDetails } from '@/core'
 
 const props = defineProps<{
-  items: EventItem[]
+  items: EventRow[]
   domainId: number
   domainStatus: DomainStatus | null
-  /** Interfaces keyed by lower-case contract id. */
-  interfaces: Record<string, ContractInterface>
 }>()
 
-// A row decodes with the interface of its own contract and stays raw when it has none or it does not fit.
+// A row decodes with the interface of the code that emitted it, and stays raw when there is none or it does not fit.
 const rows = computed(() =>
   props.items.map((item) => {
-    const iface = props.interfaces[item.contractId.toLowerCase()]
-    let events
+    let events: ReceiptDetails['events']
     try {
-      events = describeEvents([item], iface)
+      events = describeEvents([item], item.iface)
     } catch {
       events = describeEvents([item])
     }
+    if (item.iface === undefined) events = events.map((e) => ({ ...e, code: item.isReading ? 'reading' : 'untold' }))
     return { item, events }
   })
 )

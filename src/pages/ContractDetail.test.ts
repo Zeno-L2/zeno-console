@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { toast } from 'vue-sonner'
-import { GatewayClient, GatewayError, GatewayVerificationError, StaleAnswerError, parseInterface } from 'zeno-client'
+import { GatewayClient, GatewayError, GatewayVerificationError, StaleAnswerError, WASM_DEPLOYER, parseInterface, sha3 } from 'zeno-client'
 import { DEFAULT_PAGE_SIZE } from '@/config'
 import { ContractRegistryService, STALE_NOTE, useSettings } from '@/core'
 import { knownInterfaces } from '@/core/interface-resolver'
@@ -384,6 +384,41 @@ describe('ContractDetail', () => {
     })
   })
 
+  describe('Events of an upgraded contract', () => {
+    it('shows an event of the old code raw, not with the interface of the code the contract runs now', async () => {
+      const topic = Buffer.from(sha3(new TextEncoder().encode('Added'))).toString('hex')
+      const added = { name: 'Added', topic, fields: [{ name: 'height', type: 'u64', indexed: false }] }
+      useRegistry({ ...ifaceOf(SOURCE_HASH), events: [added] as never[] })
+      const { codeHash } = (result('read contract') as { result: { codeHash: string } }).result
+      const event = (inputIndex: bigint) => ({
+        batchId: 3n, verified: true, contractId: CONTRACT_ID, inputIndex, eventIndex: 0, topics: [topic], data: '0000000000000005',
+      })
+      const input = { kind: 'ChunkedInputFinalize', targetContract: WASM_DEPLOYER.toString() }
+      const upgrade = { globalInputIndex: 5n, batchId: 3n, sendHash: 'upgrade', receipt: { status: 'SUCCESS' }, input }
+      useFakeClient({
+        contracts: vi.fn(async () => ({ features: {}, interfaceEncodings: [], contract: async () => checked(result('read contract')) })),
+        getEvents: vi.fn(async () => pageOf([event(8n), event(2n)])),
+        getInputs: vi.fn(async () => pageOf([upgrade])),
+        getReceipt: vi.fn(async () => ({
+          unverified: {
+            receipt: { status: 'SUCCESS', gasUsed: 0n, abortCode: 0 },
+            returnData: 'a1'.repeat(32) + codeHash,
+            events: [],
+            outbox: [],
+            input,
+          },
+        })),
+      })
+      const { wrapper } = await mountAt(`/contracts/1/${CONTRACT_ID}#events`, routes)
+      await vi.waitFor(() => expect(wrapper.findAll('[data-slot="event-table"] tbody tr')).toHaveLength(2))
+      const [newer, older] = wrapper.findAll('[data-slot="event-table"] tbody tr').map((r) => r.text())
+      expect(newer).toMatch(/height.*5/)
+      expect(older).not.toContain('height')
+      expect(older).toContain('No interface is known for the code that emitted it')
+      wrapper.unmount()
+    })
+  })
+
   describe('live refresh', () => {
     it('refreshes Events on the newest page after a head move and not on an older page', async () => {
       const getEvents = vi.fn(async (f: { cursor?: string }) =>
@@ -485,17 +520,17 @@ describe('ContractDetail', () => {
     })
 
     describe('a saved interface against the checked code', () => {
-      const viewWith = (rootChecked: boolean) => ({
+      const viewWith = (rootChecked: boolean, sourceCodeHash: string) => ({
         result: {
-          codeHash: '22'.repeat(32), sourceCodeHash: '33'.repeat(32), upgradePolicy: 'IMMUTABLE', owner: null,
+          codeHash: '22'.repeat(32), sourceCodeHash, upgradePolicy: 'IMMUTABLE', owner: null,
           ownerCaller: '44'.repeat(32), quota: { purchased: 0n, used: 0n }, nativeAddress: null,
         },
         check: { proofs: 3, rootChecked, pathsChecked: true },
       })
-      const show = async (rootChecked: boolean) => {
+      const show = async (rootChecked: boolean, sourceCodeHash = '33'.repeat(32)) => {
         useRegistry(ifaceOf(SOURCE_HASH))
         useFakeClient({
-          contracts: vi.fn(async () => ({ features: {}, interfaceEncodings: [], contract: async () => viewWith(rootChecked) })),
+          contracts: vi.fn(async () => ({ features: {}, interfaceEncodings: [], contract: async () => viewWith(rootChecked, sourceCodeHash) })),
         })
         const { wrapper } = await mountAt(`/contracts/1/${CONTRACT_ID}`, routes)
         await vi.waitFor(() => expect(wrapper.find('[data-slot="verification-badge"]').exists()).toBe(true))
@@ -508,6 +543,15 @@ describe('ContractDetail', () => {
         expect(w.text()).toContain(
           `The saved interface belongs to another module (${SOURCE_HASH.slice(0, 10)}…), not the one this contract runs now. Add the interface file of the current module.`
         )
+        w.unmount()
+      })
+
+      it('does not ask for a file when the interface of the current module is known', async () => {
+        const w = await show(true, knownInterfaces()[0].code_hash)
+        expect(w.text().replace(/\s+/g, ' ')).toContain(
+          `(${SOURCE_HASH.slice(0, 10)}…), not the one this contract runs now. Calls and events decode with the interface known for its code.`
+        )
+        expect(w.text()).not.toContain('Add the interface file')
         w.unmount()
       })
 

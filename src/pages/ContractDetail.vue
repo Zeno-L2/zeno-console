@@ -25,10 +25,11 @@ import {
 } from 'nom-ui-vue'
 import { DownloadIcon, TriangleAlertIcon } from '@lucide/vue'
 import { DomainInconsistentError } from 'zeno-client'
-import type { ContractInterface, TagName } from 'zeno-client'
+import type { TagName } from 'zeno-client'
 import { ContractSummary, TagSelector, VerificationBadge } from '@/components'
 import { GatewayService, STALE_NOTE, useContract } from '@/core'
 import { CURSOR_PAGE_SIZES, useCursorList, useLiveHead } from '@/core'
+import { useEventRows } from '@/core/composables/useEventRows'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 import CallTab from '@/components/CallTab.vue'
 import EventTable from '@/components/EventTable.vue'
@@ -87,6 +88,7 @@ const events = useCursorList(async (cursor, limit) => {
   eventsAnswered.value = used as TagName
   return value
 }, 'Failed to load the events')
+const eventRows = useEventRows(domainId, events.items)
 
 const activity = useCursorList(async (cursor, limit) => {
   const gateway = GatewayService.getInstance()
@@ -105,10 +107,6 @@ const activity = useCursorList(async (cursor, limit) => {
   activityAnswered.value = used as TagName
   return value
 }, 'Failed to load the activity')
-
-const interfaces = computed<Record<string, ContractInterface>>(() =>
-  c.iface.value ? { [contractId.value]: c.iface.value } : {}
-)
 
 /** Loads the list of the open tab. Overview and State read nothing from the lists. */
 function loadList(restart = false) {
@@ -280,7 +278,12 @@ async function importInterface(file: File | null) {
               </template>
               <template v-else-if="c.ifaceSource.value === 'stale'">
                 The saved interface belongs to another module ({{ c.registered.value?.iface?.code_hash.slice(0, 10) }}…), not
-                the one this contract runs now. Add the interface file of the current module.
+                the one this contract runs now.
+                {{
+                  c.iface.value
+                    ? 'Calls and events decode with the interface known for its code.'
+                    : 'Add the interface file of the current module.'
+                }}
               </template>
               <template v-else-if="c.ifaceSource.value === 'unchecked'">
                 The saved interface applies once the console has checked this contract's code against Settlement.
@@ -351,10 +354,9 @@ async function importInterface(file: File | null) {
         <EmptyState v-else-if="isUnreached(events)" data-slot="unreached">No batch has reached {{ eventsAnswered }} yet</EmptyState>
         <EventTable
           v-else-if="events.page.value"
-          :items="events.items.value"
+          :items="eventRows"
           :domain-id="domainId"
           :domain-status="domainStatus"
-          :interfaces="interfaces"
         />
       </TabsContent>
 

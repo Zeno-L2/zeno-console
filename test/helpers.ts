@@ -77,11 +77,16 @@ export function useFakeNode(height = 1000) {
 
 /**
  * A gateway whose client is a hand-made object, for list pages that are
- * asserted on the filter they send. `getHead` answers the recorded head.
+ * asserted on the filter they send. `getHead` answers the recorded head,
+ * and `getInputs` an empty list, so no contract has changed its code.
  */
 export function useFakeClient(methods: Record<string, unknown>) {
   const head = decoded(call('getHead').response.result)
-  const client = { getHead: vi.fn(async () => ({ unverified: head })), ...methods }
+  const client = {
+    getHead: vi.fn(async () => ({ unverified: head })),
+    getInputs: vi.fn(async () => ({ unverified: { items: [] } })),
+    ...methods,
+  }
   vi.spyOn(gatewayService, 'client').mockResolvedValue(client as never)
   vi.spyOn(GatewayService, 'getInstance').mockReturnValue(gatewayService)
   return client as Record<string, ReturnType<typeof vi.fn>>

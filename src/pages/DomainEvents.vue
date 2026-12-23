@@ -2,10 +2,11 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Card, CardContent, CursorPagination, EmptyState, Skeleton } from 'nom-ui-vue'
-import type { ContractInterface, TagName } from 'zeno-client'
-import { GatewayService, InterfaceResolver } from '@/core'
+import type { TagName } from 'zeno-client'
+import { GatewayService } from '@/core'
 import { TagSelector } from '@/components'
 import { CURSOR_PAGE_SIZES, useCursorList, useLiveHead } from '@/core'
+import { useEventRows } from '@/core/composables/useEventRows'
 import EventTable from '@/components/EventTable.vue'
 import ListNotices from '@/components/ListNotices.vue'
 
@@ -13,7 +14,6 @@ const route = useRoute()
 const domainId = computed(() => Number(route.params.domainId))
 const tag = ref<TagName>('latest')
 const answeredTag = ref<TagName>('latest')
-const interfaces = ref<Record<string, ContractInterface>>({})
 
 const list = useCursorList(async (cursor, limit) => {
   const gateway = GatewayService.getInstance()
@@ -24,18 +24,7 @@ const list = useCursorList(async (cursor, limit) => {
   answeredTag.value = used as TagName
   return value
 }, 'Failed to load the events')
-
-// Each contract on the page decodes with its own saved interface, or with any interface known
-// for the code it runs. A contract's code hash is read once and cached.
-async function loadInterfaces() {
-  const domain = domainId.value
-  const ids = list.items.value.map((item) => item.contractId.toLowerCase())
-  const missing = ids.filter((id) => !(id in interfaces.value))
-  if (missing.length === 0) return
-  const found = await InterfaceResolver.getInstance().forContracts(domain, missing)
-  if (domain !== domainId.value) return
-  interfaces.value = { ...interfaces.value, ...found }
-}
+const rows = useEventRows(domainId, list.items)
 
 // Only the newest page follows the head, so rows do not shift under the reader.
 const head = useLiveHead(domainId, list.refresh)
@@ -43,11 +32,7 @@ const head = useLiveHead(domainId, list.refresh)
 onMounted(() => {
   list.reset()
 })
-watch(() => list.items.value, loadInterfaces)
-watch(domainId, () => {
-  interfaces.value = {}
-  list.restart()
-})
+watch(domainId, list.restart)
 watch(tag, list.reset)
 
 const isUnreached = computed(() => list.page.value?.batchId === null && list.items.value.length === 0)
@@ -73,10 +58,9 @@ const isUnreached = computed(() => list.page.value?.batchId === null && list.ite
       <EmptyState v-else-if="isUnreached" data-slot="unreached">No batch has reached {{ answeredTag }} yet</EmptyState>
       <EventTable
         v-else-if="list.page.value"
-        :items="list.items.value"
+        :items="rows"
         :domain-id="domainId"
         :domain-status="head?.status ?? null"
-        :interfaces="interfaces"
       />
 
       <div class="flex flex-wrap items-center justify-between gap-2">

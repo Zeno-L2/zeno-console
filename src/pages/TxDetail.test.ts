@@ -102,7 +102,7 @@ describe('TxDetail', () => {
     w.unmount()
   })
 
-  it('resolves the interface by the receipt domain and contract', async () => {
+  it('resolves the interface by the receipt domain, contract and code', async () => {
     const other = { ...structuredClone(receipt), domainId: 7 } as ReceiptResult
     useRecordedGateway()
     const get = vi.fn(async () => null)
@@ -111,7 +111,7 @@ describe('TxDetail', () => {
       client: async () => ({ getReceipt: async () => ({ unverified: other }), verifyReceipt: async () => true, subscribe: async () => { throw new Error('http') } }),
     } as never)
     const w = await render()
-    expect(get).toHaveBeenCalledWith(7, receipt.receipt.contractId)
+    expect(get).toHaveBeenCalledWith(7, receipt.receipt.contractId, other.receipt)
     expect(w.find('a[href="/batches/7/0"]').exists()).toBe(true)
     w.unmount()
   })

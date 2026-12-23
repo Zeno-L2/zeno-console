@@ -159,9 +159,12 @@ describe('useContract', () => {
     const counter = knownInterfaces()[1] as ContractInterface
     const VERIFIED = { proofs: 3, rootChecked: true, pathsChecked: true }
     const answer = (hash: string, check: object | null = VERIFIED) => ({
+      batchId: 4n,
       result: { codeHash: '22'.repeat(32), sourceCodeHash: hash },
       ...(check ? { check } : {}),
     })
+
+    const keepForCode = vi.fn(async () => undefined)
 
     /** A gateway answering each read from `answers`, last one last. */
     function serve(answers: (() => unknown)[], registered: unknown = null) {
@@ -179,10 +182,13 @@ describe('useContract', () => {
       }
       vi.spyOn(GatewayService, 'getInstance').mockReturnValue(service as never)
       const setInterface = vi.fn(async (_d: number, _c: string, iface: ContractInterface) => ({ iface }))
+      keepForCode.mockClear()
       vi.spyOn(ContractRegistryService, 'getInstance').mockReturnValue({
         get: async () => registered,
         list: async () => [],
         setInterface,
+        keepForCode,
+        keptInterfaces: async () => [],
       } as never)
       InterfaceResolver.getInstance().clear()
       return setInterface
@@ -213,7 +219,32 @@ describe('useContract', () => {
       expect(observe).not.toHaveBeenCalled()
       c.tag.value = 'latest'
       await c.load()
-      expect(observe).toHaveBeenCalledWith(1, ID, vault.code_hash)
+      expect(observe).toHaveBeenCalledWith(1, ID, vault.code_hash, '22'.repeat(32), 4n)
+    })
+
+    it('keeps the interface with the CodeHash read beside its code_hash, on a load and on an import', async () => {
+      serve([() => answer(vault.code_hash)])
+      await open().load()
+      expect(keepForCode).toHaveBeenLastCalledWith('22'.repeat(32), vault)
+
+      const saved = { ...counter, methods: [] }
+      serve([() => answer(counter.code_hash)], { iface: saved })
+      await open().load()
+      expect(keepForCode).toHaveBeenLastCalledWith('22'.repeat(32), saved)
+
+      const own = '33'.repeat(32)
+      serve([() => answer(own)])
+      const c = open()
+      await c.load()
+      expect(keepForCode).not.toHaveBeenCalled()
+      await c.importInterface(file({ ...counter, code_hash: own }))
+      expect(keepForCode).toHaveBeenCalledWith('22'.repeat(32), expect.objectContaining({ code_hash: own }))
+    })
+
+    it('keeps no interface of a view that is not checked', async () => {
+      serve([() => answer(vault.code_hash, { proofs: 3, rootChecked: false, pathsChecked: true })])
+      await open().load()
+      expect(keepForCode).not.toHaveBeenCalled()
     })
 
     it('gives no interface and no checked hash for a view whose root was not checked', async () => {

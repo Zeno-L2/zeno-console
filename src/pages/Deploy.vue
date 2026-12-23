@@ -38,6 +38,7 @@ import { ContractRegistryService, describeReceipt, fieldsChecked, formatZnn, use
 import { TriangleAlertIcon } from '@lucide/vue'
 import DomainSelect from '@/components/DomainSelect.vue'
 import DryRunPanel from '@/components/DryRunPanel.vue'
+import { InterfaceResolver } from '@/core/interface-resolver'
 import { MAX_MODULE_BYTES, useDeploy } from '@/core/composables/useDeploy'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -100,6 +101,28 @@ const domainId = computed(() => {
   return typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : defaultDomainId.value
 })
 const isUpgrade = computed(() => deploy.mode.value === 'upgrade')
+
+// The interface file loaded with a module is kept for it from the send on, because the receipt can
+// come after the user has left this page.
+watch(deploy.step, async (step) => {
+  const iface = deploy.iface.value
+  if (step >= 4 && iface) await InterfaceResolver.getInstance().keep(iface.code_hash, iface)
+})
+
+// With the receipt it is kept for the code the module gave the contract. After an upgrade it also
+// takes the place of the one saved for the old module, unless the user has removed the contract.
+watch(deployedId, async (id) => {
+  const journal = deploy.journal.value
+  const iface = deploy.iface.value
+  const code = outcome.value?.deployer?.codeHash
+  if (!id || !journal || !iface || iface.code_hash.toLowerCase() !== journal.codeHash.toLowerCase()) return
+  if (tracker.state.value?.sendHash !== lastStepHash.value) return
+  if (code) await InterfaceResolver.getInstance().keep(code, iface)
+  const registry = ContractRegistryService.getInstance()
+  if (journal.kind === 'upgrade' && (await registry.get(journal.domainId, id))) {
+    await registry.setInterface(journal.domainId, id, iface, journal.codeHash)
+  }
+})
 
 function selectDomain(id: number) {
   router.replace({ path: route.path, query: { ...route.query, domain: String(id) } })
@@ -283,7 +306,6 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
           </DescriptionItem>
         </div>
         <FileDropzone
-          v-if="!isUpgrade"
           :model-value="deploy.interfaceFile.value"
           accept=".json"
           :max-size="1024 * 1024"
