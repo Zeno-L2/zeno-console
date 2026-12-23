@@ -64,18 +64,18 @@ A contract must declare its storage in its interface file. Without the file the 
 
 ### What do fees collected, burned and credited mean?
 
-Fees collected is the ZNN that deploys and storage purchases have paid to Settlement. Burned and credited split those fees after each epoch ends, so both read 0 until the first epoch ends.
+Fees collected is the ZNN that deploys and storage purchases have paid to Settlement. Burned and credited split those fees after each epoch ends, so both read 0 until the first epoch ends. The Network page shows all four counters.
 
 | Counter | Meaning |
 |---|---|
-| Collected | ZNN attached to a deploy finalize, an upgrade or a storage purchase, counted when Settlement receives the send. The Network page shows this one. |
+| Collected | ZNN attached to a deploy finalize, an upgrade or a storage purchase, counted when Settlement receives the send. |
 | Burned | The burned share of settled epochs. |
 | Credited | The share added to executor pillars' reward deposits. |
-| Paid | Credited ZNN that a pillar's reward address has withdrawn. |
+| Rewards collected | Credited ZNN that the pillars' reward addresses have withdrawn. |
 
-Fees are grouped by epoch. An epoch is 8,640 momentums (24 hours) on a mainnet build and 60 momentums (10 minutes) on a devnet build, and a fee belongs to the epoch in which its batch was submitted. An epoch settles only after it has ended and every batch in it is final. Pillars send the permissionless `SettlementUpdate` call, which settles the oldest queued epoch.
+Fees are grouped by epoch. An epoch is 8,640 momentums (24 hours) on a mainnet build and 60 momentums (10 minutes) on a devnet build, and a fee belongs to the epoch in which its batch was submitted. An epoch settles only after it has ended and every batch in it is final. Pillars send Settlement its permissionless `Update` call, which settles the oldest queued epoch.
 
-On settlement, 30% of each pillar's fees is burned and 70% is credited to the reward deposit of the executor pillar that submitted the batch. If that pillar is not an active pillar at settlement, all of its fees are burned. The pillar's reward address then withdraws its deposit with the collect-reward call. Settlement and collection both wait while relaying is paused.
+On settlement, 30% of each pillar's fees is burned and 70% is credited to the reward deposit of the executor pillar that submitted the batch. If that pillar is not an active pillar at settlement, all of its fees are burned. The pillar's reward address then withdraws its deposit with the collect-reward call. Settlement and collection both wait while relaying is paused for every domain. A pause of one domain does not hold them back.
 
 ### Why does the console say "Cannot deploy yet: the payload price is not set"?
 
@@ -84,11 +84,11 @@ The Settlement administrator has not set the prices yet, and Settlement rejects 
 The change takes two steps, because it is time-challenged:
 
 1. The administrator proposes the prices. The price per byte of payload, the price per byte of state and the fallback delay are set together.
-2. After the minimum soft delay, the administrator sends the same values again. Settlement applies them on that second send.
+2. After the minimum soft delay, the administrator sends the same values again. Settlement applies them on that second send. It has to come within 8,640 momentums (24 hours) after the delay, on a devnet build too. A later one starts the delay over.
 
 The Network page shows the open proposal under "Pending time challenges". The soft delay is 8,640 momentums (24 hours) on a mainnet build and 6 momentums (1 minute) on a devnet build. A different value in the second send restarts the delay.
 
-Each price is between 1 base unit and 1 ZNN per byte (ZNN has 8 decimals). The fallback delay is at least 60 momentums (6 on a devnet build).
+Each price is between 1 base unit and 1 ZNN per byte (ZNN has 8 decimals). The fallback delay is between 60 and 2,160 momentums (6 and 15 on a devnet build).
 
 A domain also needs an asset limit for every ZNN, QSR or embedded-contract-owned token it takes. Settlement refuses a deposit of such an asset until it has a limit ("Set an asset limit" in the Admin area, another time-challenged change with the same two steps). The limit caps what a domain's contracts can withdraw of that asset in one batch, so set it high enough for the withdrawals you expect. A refund of a rejected deposit is bounded by that batch's deposits instead. The limit is between 1 and 100,000,000,000,000 base units, and it can be raised but not lowered. A user-issued token takes no limit and its deposits are uncapped. The console refuses to propose a limit for one.
 
@@ -98,7 +98,7 @@ A deploy costs the payload's size in bytes times the price per byte of payload, 
 
 A deploy is three kinds of send: Start, Chunk and Finalize, Settlement's chunked-input sends to the `WASM_DEPLOYER` target. Start and every Chunk carry no ZNN. Finalize carries the whole fee, and Settlement requires the exact amount. The Deploy page shows the fee in its review step, before the wallet asks you to sign.
 
-A module can be 256 KiB at most and goes out in chunks of up to 15 KiB. A chunked input expires 2,880 momentums (8 hours, `ChunkedInputExpiryWindow`) after its Start, so send the Finalize before then. An upgrade pays the payload fee for its own payload.
+A payload can be 256 KiB at most, the default limit of a domain, so a module can be 262,080 bytes for a deploy and 262,103 for an upgrade. It goes out in chunks of up to 15 KiB. A chunked input expires 2,880 momentums (8 hours, `ChunkedInputExpiryWindow`) after its Start, so send the Finalize before then. An upgrade pays the payload fee for its own payload.
 
 ### Why do I need to buy storage?
 
