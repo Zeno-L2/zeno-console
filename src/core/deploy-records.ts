@@ -1,7 +1,6 @@
 import { newTxTracker } from './composables/useTxTracker'
 import { ContractRegistryService } from './contract-registry-service'
-import type { RegisteredContract } from './contract-registry-service'
-import { STORAGE_KEY_DEPLOY_JOURNALS } from './deploy-service'
+import { STORAGE_KEY_DEPLOY_JOURNALS, journalId } from './deploy-service'
 import type { DeployJournal } from './deploy-service'
 import { InterfaceResolver } from './interface-resolver'
 import { storageService } from './storage/storage-service'
@@ -38,18 +37,19 @@ function openFinalize(journal: DeployJournal): string | undefined {
  * the checked receipt of its finalize. The Deploy page saves it too,
  * but the receipt comes a batch after the send, and the user can have
  * left that page by then. Gives true when it saved something. A deploy
- * that failed is not looked up again. `before` are the contracts saved
- * when the look-up began: one that is gone since was removed.
+ * that failed is not looked up again, and a contract that the user has
+ * removed stays away.
  */
-export async function recordDeploy(state: TrackState, before: RegisteredContract[] = []): Promise<boolean> {
+export async function recordDeploy(state: TrackState): Promise<boolean> {
   const receipt = fieldsChecked(state.proof) ? state.receipt : undefined
   if (!receipt && !state.refused) return false
   const journal = Object.values(await readJournals()).find((j) => openFinalize(j) === state.sendHash.toLowerCase())
   if (!journal) return false
   if (!receipt) {
-    // Settlement refused it, so the deploy is unfinished and can be continued.
+    // Settlement refused it, so the deploy is unfinished and can be continued, unless an equal one has its id by now.
+    const { id, domainId, deployer, payloadHash } = journal
     const steps = journal.steps.map((s, i) => (i === journal.steps.length - 1 ? { ...s, status: 'failed' as const, error: state.error } : s))
-    await update(journal.id, { steps })
+    await update(id, id === journalId(domainId, deployer, payloadHash) ? { steps } : { deployedId: null })
     return false
   }
   if (receipt.receipt.status !== 'SUCCESS') {
@@ -60,9 +60,8 @@ export async function recordDeploy(state: TrackState, before: RegisteredContract
   const contractId = receipt.receipt.contractId.toLowerCase()
   const registry = ContractRegistryService.getInstance()
   const saved = await registry.get(domainId, contractId)
-  const removed = !saved && before.some((c) => c.contractId === contractId)
   // One saved with its interface may run other code by now.
-  const missing = !saved?.iface && !removed
+  const missing = saved ? !saved.iface : !(await registry.wasRemoved(domainId, contractId))
   if (missing) {
     const iface = (await InterfaceResolver.getInstance().byCodeHash()).get(codeHash.toLowerCase())
     const name = saved?.name ?? journal.name
@@ -74,14 +73,13 @@ export async function recordDeploy(state: TrackState, before: RegisteredContract
 
 /** Looks up the deploys to `domainId` whose outcome is not known yet, the newest first, and saves what it finds. */
 export async function recordDeploys(domainId: number): Promise<boolean> {
-  const before = await ContractRegistryService.getInstance().list(domainId)
   const open = Object.values(await readJournals())
     .filter((j) => j.domainId === domainId && openFinalize(j))
     .sort((a, b) => b.createdAt - a.createdAt)
     .slice(0, DEPLOY_LOOKUP_LIMIT)
   let saved = false
   for (const journal of open) {
-    if (await recordDeploy(await newTxTracker().snapshot(openFinalize(journal) as string), before)) saved = true
+    if (await recordDeploy(await newTxTracker().snapshot(openFinalize(journal) as string))) saved = true
   }
   return saved
 }
