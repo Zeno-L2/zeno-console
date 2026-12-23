@@ -10,6 +10,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { AccountService, ContractRegistryService, SettlementService, ZenonService } from '@/core'
 import { DOMAIN_RUNTIME_CONFIG, connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
 import { useNetwork } from '@/core/composables/useNetwork'
+import { loadedInterfaces } from '@/core/loaded-interfaces'
 import { setTrackerFactory } from '@/core/composables/useTxTracker'
 import { setDeployService, useDeploy } from '@/core/composables/useDeploy'
 import type { TrackStage, TxTrackerService } from '@/core/tx-tracker-service'
@@ -310,6 +311,7 @@ describe('Deploy page domain', () => {
     if (sameModule) codeHash = useDeploy().moduleHash.value as string
     const w = await render('/deploy?domain=2')
     await toReview(w)
+    expect(await loadedInterfaces()).toEqual([])
     await button(w, 'Send')!.trigger('click')
     await vi.waitFor(() => expect(add).toHaveBeenCalledTimes(1))
     expect(iface).not.toBeNull()
@@ -320,6 +322,9 @@ describe('Deploy page domain', () => {
       sourceCodeHash: codeHash,
       iface: sameModule ? iface : undefined,
     })
+    // Kept from the first send on, for a user who leaves before the contract is known.
+    expect(await loadedInterfaces()).toEqual([iface])
+    localStorage.clear()
     w.unmount()
   })
 

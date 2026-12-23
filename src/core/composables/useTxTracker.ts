@@ -23,6 +23,9 @@ export function setTrackerFactory(next: (() => TxTrackerService) | null) {
   factory = next ?? createTxTracker
 }
 
+/** A tracker for a single read, outside a component that follows a send. */
+export const newTxTracker = (): TxTrackerService => factory()
+
 /** Follows one send. Stops when the component unmounts. */
 export function useTxTracker(tracker: TxTrackerService = factory()) {
   const state = shallowRef<TrackState | null>(null)

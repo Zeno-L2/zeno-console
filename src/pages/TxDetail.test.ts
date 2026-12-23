@@ -3,7 +3,8 @@ import { flushPromises } from '@vue/test-utils'
 import { Address, BlockTypeEnum, Hash, SETTLEMENT_ADDRESS, SettlementContract, ZNN_ZTS } from 'znn-typescript-sdk'
 import { NotFoundError, ZenoWriter, merkleRoot } from 'zeno-client'
 import type { ReceiptResult } from 'zeno-client'
-import { InterfaceResolver, TxTrackerService, setTrackerFactory } from '@/core'
+import { ContractRegistryService, InterfaceResolver, TxTrackerService, setTrackerFactory } from '@/core'
+import { STORAGE_KEY_DEPLOY_JOURNALS } from '@/core/deploy-service'
 import { useDomainHeads } from '@/core'
 import { altered, call, finalizeSend, result, settlementOf } from '../../test/replay-client'
 import type { RecordedCall } from '../../test/replay-client'
@@ -69,6 +70,19 @@ describe('TxDetail', () => {
     expect(w.find('a[href="/batches/1/0"]').exists()).toBe(true)
     expect(w.find(`a[href="/address/${receipt.sender}?domain=1"]`).exists()).toBe(true)
     w.unmount()
+  })
+
+  it('saves the contract of a deploy sent from this browser once its receipt is checked', async () => {
+    useRecordedGateway()
+    tracker(gatewayService)
+    const steps = [{ id: 'finalize', kind: 'finalize', status: 'published', hash: SEND }]
+    const journal = { id: 'j', kind: 'deploy', domainId: 1, deployer: receipt.sender, codeHash: 'cc'.repeat(32), createdAt: 1, steps }
+    localStorage.setItem(STORAGE_KEY_DEPLOY_JOURNALS, JSON.stringify({ j: journal }))
+    const w = await render()
+    const registry = ContractRegistryService.getInstance()
+    await vi.waitFor(async () => expect(await registry.list(1)).toMatchObject([{ contractId: receipt.receipt.contractId, sourceCodeHash: 'cc'.repeat(32) }]))
+    w.unmount()
+    localStorage.clear()
   })
 
   it('shows a pending badge for a pending receipt whose batch Settlement does not hold', async () => {

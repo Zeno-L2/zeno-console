@@ -3,6 +3,7 @@ import type { ContractInterface } from 'zeno-client'
 import { ContractRegistryService } from './contract-registry-service'
 import { GatewayService } from './gateway-service'
 import { answerOf, verificationState } from './verification'
+import { loadedInterfaces } from './loaded-interfaces'
 import counter from './known-interfaces/counter.interface.json'
 import counterV2 from './known-interfaces/counter-v2.interface.json'
 import vault from './known-interfaces/vault.interface.json'
@@ -27,9 +28,10 @@ export const CODE_HASH_TTL_MS = 60_000
  * interface is used only while its code_hash equals the contract's
  * checked code hash; otherwise the interface whose code_hash is the
  * contract's code: one saved for another contract running the same
- * module, or a reference contract's. A built-in reference interface
- * wins over a saved one with the same code_hash. The code hash counts
- * only when the gateway's answer passed the console's check.
+ * module, one loaded for a deploy of it, or a reference contract's. A
+ * built-in reference interface wins over the others with the same
+ * code_hash. The code hash counts only when the gateway's answer passed
+ * the console's check.
  */
 export class InterfaceResolver {
   private static instance: InterfaceResolver | null = null
@@ -65,6 +67,7 @@ export class InterfaceResolver {
   /** Every known interface by code_hash; built-in ones win. */
   async byCodeHash(): Promise<Map<string, ContractInterface>> {
     const map = new Map<string, ContractInterface>()
+    for (const iface of await loadedInterfaces()) map.set(iface.code_hash.toLowerCase(), iface)
     for (const contract of await this.registry.list()) {
       if (contract.iface) map.set(contract.iface.code_hash.toLowerCase(), contract.iface)
     }

@@ -1,0 +1,111 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ContractInterface } from 'zeno-client'
+import { setTrackerFactory } from './composables/useTxTracker'
+import { ContractRegistryService } from './contract-registry-service'
+import { DEPLOY_LOOKUP_LIMIT, recordDeploy, recordDeploys } from './deploy-records'
+import { STORAGE_KEY_DEPLOY_JOURNALS } from './deploy-service'
+import type { DeployJournal } from './deploy-service'
+import { knownInterfaces } from './interface-resolver'
+import { keepLoadedInterface } from './loaded-interfaces'
+import type { TrackState } from './tx-tracker-service'
+
+const MODULE = 'cc'.repeat(32)
+const CONTRACT = 'ab'.repeat(32)
+const DEPLOYER = 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp'
+const send = (n: number) => n.toString(16).padStart(64, 'a')
+
+const iface = (codeHash = MODULE): ContractInterface => ({ ...(knownInterfaces()[0] as ContractInterface), code_hash: codeHash })
+
+const journal = (n: number, over: Partial<DeployJournal> = {}) =>
+  ({
+    id: `j${n}`,
+    kind: 'deploy',
+    domainId: 1,
+    deployer: DEPLOYER,
+    codeHash: MODULE,
+    createdAt: n,
+    steps: [
+      { id: 'start', kind: 'start', status: 'published', hash: 'ee'.repeat(32) },
+      { id: 'finalize', kind: 'finalize', status: 'published', hash: send(n).toUpperCase() },
+    ],
+    ...over,
+  }) as DeployJournal
+
+const store = (...journals: DeployJournal[]) =>
+  localStorage.setItem(STORAGE_KEY_DEPLOY_JOURNALS, JSON.stringify(Object.fromEntries(journals.map((j) => [j.id, j]))))
+const stored = (id: string): DeployJournal => JSON.parse(localStorage.getItem(STORAGE_KEY_DEPLOY_JOURNALS) as string)[id]
+const saved = () => new ContractRegistryService().list()
+
+const checked = (n: number, over: Partial<TrackState> = {}, status = 'SUCCESS') =>
+  ({
+    sendHash: send(n),
+    stage: 'submitted',
+    proof: { state: 'verified' },
+    receipt: { receipt: { status, contractId: CONTRACT.toUpperCase() } },
+    ...over,
+  }) as unknown as TrackState
+
+describe('recordDeploy', () => {
+  beforeEach(() => localStorage.clear())
+  afterEach(() => setTrackerFactory(null))
+
+  it('saves the contract of a checked finalize with the interface loaded for it, once', async () => {
+    store(journal(1), journal(2))
+    await keepLoadedInterface(iface())
+    expect(await recordDeploy(checked(1))).toBe(true)
+    expect(await saved()).toMatchObject([
+      { contractId: CONTRACT, domainId: 1, deployer: DEPLOYER, sourceCodeHash: MODULE, iface: { code_hash: MODULE } },
+    ])
+    expect(stored('j1').deployedId).toBe(CONTRACT)
+    expect(stored('j2').deployedId).toBeUndefined()
+    expect(await recordDeploy(checked(1))).toBe(false)
+  })
+
+  it('saves a contract without an interface when none was loaded', async () => {
+    store(journal(1))
+    expect(await recordDeploy(checked(1))).toBe(true)
+    expect((await saved())[0].iface).toBeUndefined()
+  })
+
+  it.each<[string, DeployJournal, TrackState]>([
+    ['an unchecked receipt', journal(1), checked(1, { proof: { state: 'bound' } })],
+    ['no receipt', journal(1), checked(1, { receipt: undefined })],
+    ['a deploy that failed', journal(1), checked(1, {}, 'STORAGE_QUOTA_EXCEEDED')],
+    ['the send of someone else', journal(1), checked(2)],
+    ['an upgrade', journal(1, { kind: 'upgrade' }), checked(1)],
+    [
+      'a finalize that is not published',
+      journal(1, { steps: [{ id: 'finalize', kind: 'finalize', status: 'failed', hash: send(1) }] }),
+      checked(1),
+    ],
+  ])('saves nothing for %s', async (_name, of, state) => {
+    store(of)
+    expect(await recordDeploy(state)).toBe(false)
+    expect(await saved()).toEqual([])
+    expect(stored('j1').deployedId).toBeUndefined()
+  })
+
+  it('leaves a contract alone that is saved with its interface, which an upgrade can have changed', async () => {
+    store(journal(1))
+    const upgraded = 'dd'.repeat(32)
+    await new ContractRegistryService().setInterface(1, CONTRACT, iface(upgraded), upgraded)
+    await keepLoadedInterface(iface())
+    expect(await recordDeploy(checked(1))).toBe(false)
+    expect(await saved()).toMatchObject([{ sourceCodeHash: upgraded, iface: { code_hash: upgraded } }])
+    expect(stored('j1').deployedId).toBe(CONTRACT)
+  })
+
+  it('looks up the newest deploys of the domain that are not saved, up to the limit', async () => {
+    const many = Array.from({ length: DEPLOY_LOOKUP_LIMIT + 1 }, (_, i) => journal(i + 1))
+    store(...many, journal(90, { domainId: 2 }), journal(91, { deployedId: CONTRACT }), journal(92, { kind: 'upgrade' }))
+    const snapshot = vi.fn(async (hash: string) => (hash === send(4) ? checked(4) : ({ sendHash: hash, stage: 'published' } as TrackState)))
+    setTrackerFactory(() => ({ snapshot }) as never)
+    expect(await recordDeploys(1)).toBe(true)
+    expect(snapshot.mock.calls.map(([hash]) => hash)).toEqual([6, 5, 4, 3, 2].map(send))
+    expect(await saved()).toHaveLength(1)
+
+    snapshot.mockClear()
+    expect(await recordDeploys(1)).toBe(false)
+    expect(snapshot.mock.calls.map(([hash]) => hash)).toEqual([6, 5, 3, 2, 1].map(send))
+  })
+})

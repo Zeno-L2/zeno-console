@@ -55,6 +55,8 @@ export interface DeployJournal {
   owner?: string
   createdAt: number
   steps: DeployStep[]
+  /** The contract a deploy made, once it is saved in the registry from the checked receipt. */
+  deployedId?: string
 }
 
 /** What the user reviewed. Every deploy block is built from it. */
