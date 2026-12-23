@@ -146,6 +146,12 @@ function toReview() {
   deploy.buildPlan(domainId.value)
 }
 
+/** The list of unfinished deploys can still hold one that has finished since. */
+function deployAnother() {
+  deploy.reset()
+  void deploy.loadPending()
+}
+
 const planRows = computed(() => {
   const p = deploy.plan.value
   if (!p) return null
@@ -162,6 +168,10 @@ const planRows = computed(() => {
 
 const expiryMinutes = Math.round((settlement.ChunkedInputExpiryWindow * 10) / 60)
 const phaseFailed = computed(() => deploy.phase.value === 'failed')
+const foundLate = computed(() => {
+  const last = deploy.journal.value?.steps[deploy.journal.value.steps.length - 1]
+  return last?.foundAs !== undefined && last.foundAs === last.hash
+})
 </script>
 
 <template>
@@ -470,6 +480,9 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
         </CardDescription>
       </CardHeader>
       <CardContent v-if="deploy.journal.value" class="space-y-4">
+        <p v-if="foundLate" class="text-sm" data-slot="found-late">
+          The finalize of this {{ deploy.journal.value.contractId ? 'upgrade' : 'deploy' }} was on L1 already, so nothing was sent again.
+        </p>
         <DescriptionItem label="Domain">
           <span class="font-mono tabular-nums" data-slot="journal-domain-result">{{ deploy.journal.value.domainId }}</span>
         </DescriptionItem>
@@ -524,7 +537,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
         </Alert>
       </CardContent>
       <CardFooter class="justify-end">
-        <Button variant="outline" @click="deploy.reset()">Deploy another</Button>
+        <Button variant="outline" @click="deployAnother">Deploy another</Button>
       </CardFooter>
     </Card>
   </div>

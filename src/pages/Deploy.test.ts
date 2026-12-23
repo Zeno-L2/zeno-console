@@ -387,9 +387,33 @@ describe('Deploy page domain', () => {
     w.unmount()
   })
 
+  it('says so when nothing was sent because the finalize was on L1, and then lists the unfinished deploys again', async () => {
+    const w = await render('/deploy?domain=1')
+    await toReview(w)
+    await button(w, 'Send')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().step.value).toBe(5))
+    expect(w.find('[data-slot="found-late"]').exists()).toBe(false)
+    const { journal } = useDeploy()
+    const last = journal.value!.steps[0]
+    journal.value = { ...journal.value!, steps: [{ ...last, foundAs: last.hash }] }
+    await flushPromises()
+    expect(w.find('[data-slot="found-late"]').text()).toBe('The finalize of this deploy was on L1 already, so nothing was sent again.')
+    // A later send of it has another hash.
+    journal.value = { ...journal.value!, steps: [{ ...last, foundAs: 'ff'.repeat(32) }] }
+    await flushPromises()
+    expect(w.find('[data-slot="found-late"]').exists()).toBe(false)
+
+    const loadAgain = vi.fn(async () => [])
+    setDeployService({ journals: loadAgain } as unknown as DeployService)
+    await button(w, 'Deploy another')!.trigger('click')
+    await flushPromises()
+    expect([useDeploy().step.value, loadAgain.mock.calls.length]).toEqual([1, 1])
+    w.unmount()
+  })
+
   it('says why an upgrade would be rejected and offers no send', async () => {
     const problem = { kind: 'sameModule', message: 'The contract already runs this module.' }
-    setDeployService({ journals: async () => [], preflight: async () => [problem] } as unknown as DeployService)
+    setDeployService({ journals: async () => [], journal: async () => null, preflight: async () => [problem] } as unknown as DeployService)
     const w = await render(`/deploy?upgrade=${CONTRACT}&domain=1`)
     await useDeploy().loadModule(WASM)
     await flushPromises()

@@ -76,8 +76,8 @@ interface Rig {
     contract: Awaited<ReturnType<DeployContracts['getContract']>>
     /** The arguments of each contract read. */
     contractReads: unknown[][]
-    /** The finalize that Settlement has, whatever the journal says. */
-    finalize: string | null
+    /** The finalize that Settlement has, whatever the journal says. Undefined while the node is behind the start. */
+    finalize: string | null | undefined
     /** The arguments of each search for it. */
     finds: Parameters<DeploySends['find']>[]
   }
@@ -762,7 +762,7 @@ describe('DeployService', () => {
         expect(await r.service.resume(journal, rvOf(journal, plan), { onUpdate })).toBe('submitted')
         expect(r.sent).toEqual([])
         expect(onUpdate).toHaveBeenCalledWith(journal)
-        expect((await r.service.journal(journal.id))?.steps[4]).toMatchObject({ status: 'published', hash: FINALIZE })
+        expect((await r.service.journal(journal.id))?.steps[4]).toMatchObject({ status: 'published', hash: FINALIZE, foundAs: FINALIZE })
         expect((await r.service.journal(journal.id))?.steps[4].error).toBeUndefined()
         const [[address, data, after]] = r.state.finds
         expect([address, after]).toEqual([DEPLOYER, start.hash])
@@ -778,6 +778,57 @@ describe('DeployService', () => {
         r.state.record = null
         expect(await r.service.resume(fresh.journal, rvOf(fresh.journal, fresh.plan))).toBe('submitted')
         expect(r.state.finds).toEqual([])
+      })
+
+      it.each<[string, (r: Rig) => void]>([
+        ['shows the finalize late', (r) => (r.state.finalize = null)],
+        ['is behind the start at first', (r) => (r.state.finalize = undefined)],
+      ])('makes no send again when the node %s', async (_name, before) => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        journal.steps[4].status = 'failed'
+        before(r)
+        // The finalize has taken the record away, so the node never shows one.
+        r.deps.sleep = async () => {
+          if (++r.state.sleeps === r.deps.recordWaitPolls) r.state.finalize = FINALIZE
+        }
+        expect(await r.service.resume(journal, rvOf(journal, plan))).toBe('submitted')
+        expect([r.sent, r.state.sleeps, journal.steps[4].hash]).toEqual([[], r.deps.recordWaitPolls, FINALIZE])
+      })
+
+      it('does not start over on a node that does not show the start as received', async () => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        journal.steps[4].status = 'failed'
+        const before = structuredClone(journal)
+        r.state.finalize = undefined
+        await expect(r.service.resume(journal, rvOf(journal, plan))).rejects.toThrow(
+          'The node does not show that Settlement received the first send of this deploy'
+        )
+        expect([r.sent, r.state.sleeps]).toEqual([[], r.deps.recordWaitPolls])
+        expect(journal).toEqual(before)
+        // It does once the node shows the start with no record and no finalize.
+        r.state.finalize = null
+        r.state.onPoll = () => {
+          if (r.sent.length > 0) r.state.record = record(plan.payloadHash, 3)
+        }
+        expect(await r.service.resume(journal, rvOf(journal, plan))).toBe('submitted')
+        expect(sendNames(r.sent)[0]).toBe('ChunkedInputStart')
+      })
+
+      it('starts over when the node shows the start while it waits, and no finalize', async () => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        journal.steps[4].status = 'failed'
+        r.state.finalize = undefined
+        r.deps.sleep = async () => {
+          if (++r.state.sleeps === 2) r.state.finalize = null
+        }
+        r.state.onPoll = () => {
+          if (r.sent.length > 0) r.state.record = record(plan.payloadHash, 3)
+        }
+        expect(await r.service.resume(journal, rvOf(journal, plan))).toBe('submitted')
+        expect(r.sent).toHaveLength(5)
       })
 
       it('sends nothing when it cannot be looked for', async () => {
@@ -813,7 +864,7 @@ describe('DeployService', () => {
       const other = (height: number) => block(height, { data: Buffer.from([9]) })
 
       /** Searches the account's `blocks`, whose start has height 10. Gives the height found and the pages read. */
-      async function search(blocks: { height: number }[], start: unknown = { height: 10 }) {
+      async function search(blocks: { height: number }[], start: unknown = { height: 10, pairedAccountBlock: status(1) }) {
         const pages: unknown[][] = []
         const ledger = {
           getAccountBlockByHash: vi.fn(async () => start),
@@ -834,7 +885,11 @@ describe('DeployService', () => {
         expect((await search([block(11, { pairedAccountBlock: status(2) }), block(12, { pairedAccountBlock: status(1) })])).found).toBe(12)
         expect((await search([block(11, { pairedAccountBlock: status(2) })])).found).toBeNull()
         expect((await search([block(11, { toAddress: Address.parse(DEPLOYER) })])).found).toBeNull()
-        expect(await search([block(12)], null)).toEqual({ found: null, pages: [] })
+      })
+
+      it('tells nothing while the node does not show that Settlement received the start', async () => {
+        expect(await search([block(12)], null)).toEqual({ found: undefined, pages: [] })
+        expect(await search([block(12)], { height: 10 })).toEqual({ found: undefined, pages: [] })
       })
 
       it('reads the blocks since the start, a page at a time', async () => {

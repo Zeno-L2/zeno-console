@@ -31,6 +31,8 @@ export interface DeployStep {
   status: StepStatus
   /** The published account block hash. */
   hash?: string
+  /** The hash under which the console found the send on L1 after it had taken it for failed. */
+  foundAs?: string
   error?: string
 }
 
@@ -122,9 +124,10 @@ export interface DeployContracts {
 export interface DeploySends {
   /**
    * The hash of a send with `data` that `address` made to Settlement after its send `after`.
-   * Null when the node shows none, or only ones that Settlement refused.
+   * Null when the node shows none, or only ones that Settlement refused. Undefined while it does
+   * not show that Settlement received `after`: what came next can be missing then too.
    */
-  find(address: string, data: Uint8Array, after: string): Promise<string | null>
+  find(address: string, data: Uint8Array, after: string): Promise<string | null | undefined>
 }
 
 export interface DeployDeps {
@@ -384,29 +387,39 @@ export class DeployService {
    *   `recordWaitPolls` times at most, before the deploy starts over.
    *
    * A finalize takes the record away. One that the journal does not hold
-   * as published is looked for first, because the deploy would start over
-   * otherwise and cost its fee again. An upgrade that the runtime would
-   * reject by now is not continued.
+   * as published is looked for first, and again before the deploy starts
+   * over, because that costs its fee again. On a node that does not show
+   * the start as received it does not start over. An upgrade that the
+   * runtime would reject by now is not continued.
    */
   async resume(journal: DeployJournal, reviewed: ReviewedPlan, options: RunOptions = {}): Promise<DeployPhase> {
     this.requireMatch(journal, reviewed)
-    if (await this.isFinalized(journal, reviewed)) {
-      await this.save(journal)
+    const last = journal.steps[journal.steps.length - 1]
+    let record = await this.record(journal)
+    let finalize = await this.findFinalize(journal, reviewed)
+    const submitted = (): DeployPhase => {
       options.onUpdate?.(journal)
       return 'submitted'
     }
+    if (finalize === 'found') return submitted()
     if (journal.contractId) {
       // The review can be old by now.
       const upgrade = { contractId: journal.contractId, codeHash: journal.codeHash }
       const [problem] = await this.upgradeProblems(journal.domainId, journal.deployer, upgrade)
       if (problem) throw new Error(problem.message)
     }
-    const last = journal.steps[journal.steps.length - 1]
-    let record = await this.record(journal)
     if (!record && last.status !== 'published' && journal.steps[0].status === 'published') {
       for (let i = 0; i < this.deps.recordWaitPolls && !record; i++) {
         await this.deps.sleep(this.deps.pollIntervalMs)
+        // Before the record: once the start is received, a missing record means that a finalize took it.
+        if (finalize === 'unknown') finalize = await this.findFinalize(journal, reviewed)
         record = await this.record(journal)
+      }
+      if (!record && (await this.findFinalize(journal, reviewed)) === 'found') return submitted()
+      if (!record && finalize === 'unknown') {
+        throw new Error(
+          'The node does not show that Settlement received the first send of this deploy, so the console cannot tell whether the deploy went through. Nothing was sent. Try again in a minute, or with another node. If that does not help, discard the deploy and start a new one.'
+        )
       }
     }
 
@@ -441,20 +454,23 @@ export class DeployService {
   }
 
   /**
-   * Finds a finalize that failed for the console only: the node showed it
-   * late, the wallet answered late, or the page was closed before it did.
-   * Marks it as published then.
+   * Looks for a finalize that failed for the console only: the node showed
+   * it late, the wallet answered late, or the page was closed before it
+   * did. One that is found is published in the journal from then on.
+   * `unknown` means that the node can be behind.
    */
-  private async isFinalized(journal: DeployJournal, reviewed: ReviewedPlan): Promise<boolean> {
+  async findFinalize(journal: DeployJournal, reviewed: ReviewedPlan): Promise<'found' | 'none' | 'unknown'> {
     const last = journal.steps[journal.steps.length - 1]
     const start = journal.steps[0].hash
-    if (last.status === 'published' || !start) return false
+    if (last.status === 'published' || !start) return 'none'
     const hash = await this.deps.sends.find(journal.deployer, this.template(reviewed, last).data, start)
-    if (hash === null) return false
+    if (!hash) return hash === null ? 'none' : 'unknown'
     last.status = 'published'
     last.hash = hash
+    last.foundAs = hash
     last.error = undefined
-    return true
+    await this.save(journal)
+    return 'found'
   }
 
   private restart(journal: DeployJournal): void {
@@ -572,7 +588,7 @@ const liveSends: DeploySends = {
     await zenonService.ensureInitialized()
     const { ledger } = zenonService.getZenon()
     const start = await ledger.getAccountBlockByHash(Hash.parse(after))
-    if (!start) return null
+    if (!start?.pairedAccountBlock) return undefined
     for (let height = start.height + 1; ; height += SENDS_PAGE_SIZE) {
       const { list } = await ledger.getAccountBlocksByHeight(Address.parse(address), height, SENDS_PAGE_SIZE)
       const found = list.find((block) => {

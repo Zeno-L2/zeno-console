@@ -155,6 +155,14 @@ export function useDeploy() {
     }
   }
 
+  /** The stored journal of the plan when its finalize is on L1 although the journal did not say so. */
+  async function finishedAfterAll(r: ReviewedPlan): Promise<DeployJournal | null> {
+    const svc = deployService()
+    const stored = await svc.journal(journalId(r.domainId, r.deployer, r.plan.payloadHash.toString()))
+    if (!stored || !svc.matches(stored, r)) return null
+    return (await svc.findFinalize(stored, r)) === 'found' ? stored : null
+  }
+
   /** Drops the plan and the domain it was checked against. */
   function clearPlan() {
     planRequest++
@@ -265,6 +273,14 @@ export function useDeploy() {
         owner: ownerAddress ? ownerAddress.toString() : null,
         plasmaLimit: config.maxInputGas,
         plan: built,
+      }
+      const finished = await finishedAfterAll(reviewed.value)
+      if (request !== planRequest) return
+      if (finished) {
+        journal.value = finished
+        phase.value = 'submitted'
+        step.value = 5
+        return
       }
       problems.value = found
       step.value = 3
@@ -401,7 +417,7 @@ export function useDeploy() {
     }))
   )
 
-  const blocked = computed(() => problems.value.length > 0)
+  const blocked = computed(() => isBuilding.value || problems.value.length > 0)
 
   return {
     step,
