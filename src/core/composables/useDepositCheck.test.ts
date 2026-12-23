@@ -56,11 +56,21 @@ describe('useDepositCheck', () => {
     const rig = useSimulateGateway()
     rig.answers.pending = simulation({ status })
     const check = useDepositCheck(ref(null))
+    const text = 'The account or the contract changed before the wallet was asked, so nothing was sent.'
+    const signal = check.start()
     const answer = check.allows(request)
     check.reset()
-    await expect(answer).rejects.toThrow('The account or the contract changed while the gateway was asked, so nothing was sent.')
-    expect(check.expected.value).toBeNull()
+    await expect(answer).rejects.toThrow(text)
+    expect([signal.aborted, check.expected.value]).toEqual([true, null])
+    // Before the gateway is asked at all.
+    check.start()
+    check.reset()
+    await expect(check.allows(request)).rejects.toThrow(text)
+    expect([rig.requests.length, check.isAsking.value]).toEqual([1, false])
     // The next one is judged as usual.
+    const first = check.start()
+    expect(check.start()).not.toBe(first)
+    expect(first.aborted).toBe(true)
     expect(await check.allows(request)).toBe(status === 'SUCCESS')
   })
 

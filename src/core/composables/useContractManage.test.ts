@@ -118,6 +118,20 @@ describe('useContractManage', () => {
       for (const data of sent()) expect(data.slice(8, 72)).toBe(word(2))
     })
 
+    it('sends nothing from an account the wallet switched to after the click', async () => {
+      const stub = await connectWallet()
+      const m = make()
+      let frontier: (() => void) | null = null
+      vi.spyOn(AccountService.prototype, 'getFrontierBlockHeight').mockImplementationOnce(() => new Promise((resolve) => (frontier = () => resolve(0))))
+      const sending = m.transferOwnership('z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7')
+      await vi.waitFor(() => expect(frontier).not.toBeNull())
+      stub.emit('accountsChanged', ['z1qzal6c5s9rjnnxd2z7dvdhjxpmmj4fmw56a0mz'])
+      frontier!()
+      await sending
+      expect(m.error.value).toBe('The wallet switched to another account, so nothing was sent.')
+      expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
+    })
+
     it('keeps the domain of the click when the route changes during the send', async () => {
       const stub = await connectWallet()
       const domainId = ref(2)

@@ -71,7 +71,7 @@ export function useContractManage(ctx: ManageContext) {
   /** The domain and contract of the click, so a route change during an await cannot redirect the send. */
   const captured = () => ({ domainId: ctx.domainId.value, contractId: ctx.contractId.value })
 
-  async function run(build: () => Promise<ReturnType<typeof writer.buyStorage>>) {
+  async function run(build: () => Promise<ReturnType<typeof writer.buyStorage>>, signal?: AbortSignal) {
     error.value = null
     lastHash.value = null
     const signer = wallet.address.value
@@ -81,10 +81,11 @@ export function useContractManage(ctx: ManageContext) {
     }
     isSending.value = true
     try {
-      const template = await build()
-      // The reads before it take a while. The wallet signs with the account it is on by now.
-      if (wallet.address.value !== signer) throw new Error('The wallet switched to another account, so nothing was sent.')
-      const published = await (await loadWallet()).send(template, signer)
+      const published = await (await loadWallet()).send(await build(), signer, () => {
+        // The reads before this take a while. The wallet signs with the account it is on by now.
+        signal?.throwIfAborted()
+        if (wallet.address.value !== signer) throw new Error('The wallet switched to another account, so nothing was sent.')
+      })
       const hash = (published as { hash?: unknown } | null)?.hash
       lastHash.value = typeof hash === 'string' ? hash : null
     } catch (err) {
@@ -97,9 +98,10 @@ export function useContractManage(ctx: ManageContext) {
 
   /**
    * A ZTS deposit with no payload. `amount` is typed in the token's own
-   * units. With `anyway`, `beforeDeposit` is not asked.
+   * units. With `anyway`, `beforeDeposit` is not asked. Nothing is sent
+   * once `signal` is aborted.
    */
-  function deposit(token: string, amount: string, plasmaLimit: bigint, anyway = false) {
+  function deposit(token: string, amount: string, plasmaLimit: bigint, anyway = false, signal?: AbortSignal) {
     const sender = wallet.address.value as string // Without one, `run` stops.
     const { domainId, contractId } = captured()
     return run(async () => {
@@ -109,7 +111,7 @@ export function useContractManage(ctx: ManageContext) {
       const asks = anyway ? undefined : ctx.beforeDeposit
       if (asks && !(await asks({ domainId, contractId, sender, ...typed, plasmaLimit }))) throw new HeldBack()
       return writer.deposit(domainId, Hash.parse(contractId), plasmaLimit, typed.token, typed.amount)
-    })
+    }, signal)
   }
 
   /** The fee for `bytes` of storage, or null when the price is unset. */

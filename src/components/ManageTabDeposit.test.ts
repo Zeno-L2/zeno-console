@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { h, reactive } from 'vue'
 import { TooltipProvider } from 'nom-ui-vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { GatewayService, SettlementService } from '@/core'
+import { AccountService, GatewayService, SettlementService } from '@/core'
 import { ADDRESS, CONTRACT_ID, connectWallet, disconnectWallet, simulation, useSimulateGateway } from '@/core/composables/call-test-helpers'
 import ManageTab from './ManageTab.vue'
 
@@ -124,9 +124,41 @@ describe('a deposit from the Manage tab', () => {
       change()
       await flushPromises()
       answer()
-      await vi.waitFor(() => expect(alert()).toBe('The account or the contract changed while the gateway was asked, so nothing was sent.'))
+      await vi.waitFor(() => expect(alert()).toBe('The account or the contract changed before the wallet was asked, so nothing was sent.'))
     }
     expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
+  })
+
+  describe.each(['Deposit', 'Deposit anyway'])('with "%s"', (label) => {
+    const held: [string, () => { mockImplementationOnce: (wait: () => Promise<never>) => unknown }][] = [
+      ['the node reads the token', () => vi.spyOn(SettlementService.prototype, 'getAssetInfo') as never],
+      ['the node reads the account', () => vi.spyOn(AccountService.prototype, 'getFrontierBlockHeight') as never],
+    ]
+    const changes = ['the tab is left', 'another contract is opened', 'the account changes']
+    const cases = held.flatMap(([what, read]) => changes.map((change) => [change, what, read] as const))
+
+    it.each(cases)('is not sent when %s while %s', async (change, _what, reads) => {
+      const stub = await connectWallet()
+      const rig = useSimulateGateway()
+      rig.answers.pending = simulation({ status: 'STORAGE_QUOTA_EXCEEDED' })
+      const { w, props, press, alert } = await render()
+      await w.find('#m-amount').setValue('1')
+      if (label === 'Deposit anyway') await press('Deposit')
+      rig.answers.pending = simulation()
+      let answer: (() => void) | null = null
+      reads().mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve({} as never))))
+      await press(label)
+      await vi.waitFor(() => expect(answer).not.toBeNull())
+      if (change === 'the tab is left') w.unmount()
+      else if (change === 'the account changes') stub.emit('accountsChanged', [OTHER])
+      else props.contractId = 'ef'.repeat(32)
+      await flushPromises()
+      answer!()
+      const text = 'The account or the contract changed before the wallet was asked, so nothing was sent.'
+      if (change !== 'the tab is left') await vi.waitFor(() => expect(alert()).toBe(text))
+      for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve))
+      expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
+    })
   })
 
   it('is not sent once its tab is left before the gateway has answered', async () => {
@@ -139,24 +171,6 @@ describe('a deposit from the Manage tab', () => {
     w.unmount()
     answer()
     for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve))
-    expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
-  })
-
-  it.each(['Deposit', 'Deposit anyway'])('is not sent with "%s" when the account changes while the node is read', async (label) => {
-    const stub = await connectWallet()
-    const rig = useSimulateGateway()
-    rig.answers.pending = simulation({ status: 'STORAGE_QUOTA_EXCEEDED' })
-    const { w, press, alert } = await render()
-    await w.find('#m-amount').setValue('1')
-    if (label === 'Deposit anyway') await press('Deposit')
-    rig.answers.pending = simulation()
-    let read: () => void = () => undefined
-    vi.spyOn(SettlementService.prototype, 'getAssetInfo').mockImplementationOnce(() => new Promise((resolve) => (read = () => resolve({} as never))))
-    await press(label)
-    stub.emit('accountsChanged', [OTHER])
-    await flushPromises()
-    read()
-    await vi.waitFor(() => expect(alert()).toBe('The wallet switched to another account, so nothing was sent.'))
     expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
   })
 

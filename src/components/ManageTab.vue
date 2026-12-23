@@ -79,7 +79,7 @@ const noDepositHandler = computed(() => !!props.iface && props.iface.on_deposit 
 const payableMethods = computed(() => (props.iface?.methods ?? []).filter((m) => m.payable).map((m) => m.name))
 
 // What the gateway expects is about one deposit from one account to one contract. A deposit whose
-// tab is left before the answer is not sent: nobody would see what became of it.
+// tab is left before the wallet is asked is not sent: nobody would see what became of it.
 watch(
   [depositToken, depositAmount, depositPlasma, () => props.domainId, () => props.contractId, wallet.address],
   depositCheck.reset
@@ -92,10 +92,10 @@ async function previewFee() {
 
 async function sendDeposit(anyway: boolean) {
   if (!/^\d+$/.test(depositPlasma.value)) return
-  depositCheck.reset()
+  const signal = depositCheck.start()
   isDepositing.value = true
   try {
-    await manage.deposit(depositToken.value, depositAmount.value, BigInt(depositPlasma.value), anyway)
+    await manage.deposit(depositToken.value, depositAmount.value, BigInt(depositPlasma.value), anyway, signal)
   } finally {
     isDepositing.value = false
   }

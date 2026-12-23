@@ -144,6 +144,24 @@ describe('WalletProviderService', () => {
       expect(Buffer.from(block.data, 'base64').length).toBeGreaterThan(4)
     })
 
+    it('asks its caller once more right before the wallet, and does not ask the wallet when that throws', async () => {
+      setup()
+      let frontier: () => void = () => undefined
+      checks.frontierBlockHeight.mockImplementationOnce(() => new Promise((resolve) => (frontier = () => resolve(0))))
+      const check = vi.fn(() => {
+        throw new Error('changed')
+      })
+      const sent = service.send(sendTemplate(), SIGNER, check).catch((err: Error) => err.message)
+      await vi.waitFor(() => expect(checks.frontierBlockHeight).toHaveBeenCalled())
+      expect(check).not.toHaveBeenCalled()
+      frontier()
+      expect(await sent).toBe('changed')
+      expect(sendCalls()).toHaveLength(0)
+      // The next send is not held up by it.
+      await service.send(sendTemplate(), SIGNER, () => undefined)
+      expect(sendCalls()).toHaveLength(1)
+    })
+
     it('rejects a block that is not a send', () => {
       expect(() => toWalletBlock(AccountBlockTemplate.receive(Hash.parse('22'.repeat(32))))).toThrow(WalletError)
     })

@@ -16,15 +16,23 @@ export function useDepositCheck(iface: Ref<ContractInterface | null | undefined>
   /** What the gateway expects of the deposit held back last, which would fail. */
   const expected = shallowRef<ReceiptDetails | null>(null)
   const isAsking = ref(false)
-  /** The deposit the page is still about. */
-  let current: DepositRequest | null = null
+  /** The deposit the page is about. */
+  let current = new AbortController()
+
+  /** Starts a deposit. `reset` aborts its signal, and so does the next one. */
+  function start(): AbortSignal {
+    reset()
+    current = new AbortController()
+    return current.signal
+  }
 
   /**
    * False for a deposit the gateway expects to fail. One it cannot judge
-   * goes. Throws after a `reset` meanwhile, whatever the answer is.
+   * goes. Throws once the deposit is aborted, whatever the answer is.
    */
   async function allows(d: DepositRequest): Promise<boolean> {
-    current = d
+    const { signal } = current
+    signal.throwIfAborted()
     isAsking.value = true
     let failure: ReceiptDetails | null = null
     try {
@@ -49,18 +57,16 @@ export function useDepositCheck(iface: Ref<ContractInterface | null | undefined>
     } finally {
       isAsking.value = false
     }
-    if (current !== d) {
-      throw new Error('The account or the contract changed while the gateway was asked, so nothing was sent.')
-    }
+    signal.throwIfAborted()
     expected.value = failure
     return failure === null
   }
 
   /** For another deposit, account or contract, which the answer is not about. */
   function reset() {
-    current = null
+    current.abort(new Error('The account or the contract changed before the wallet was asked, so nothing was sent.'))
     expected.value = null
   }
 
-  return { expected, isAsking, allows, reset }
+  return { expected, isAsking, start, allows, reset }
 }

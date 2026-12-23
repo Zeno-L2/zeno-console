@@ -294,9 +294,10 @@ export class WalletProviderService {
    * published block as JSON. Throws SignerMismatchError when the reply
    * or the node names another account than `signer`, and
    * SendUnconfirmedError when the reply names no block or the node does
-   * not show it as asked for.
+   * not show it as asked for. `check` runs right before the prompt, and
+   * what it throws ends the send.
    */
-  async send(template: AccountBlockTemplate, signer: string): Promise<unknown> {
+  async send(template: AccountBlockTemplate, signer: string, check?: () => void): Promise<unknown> {
     const block = toWalletBlock(template)
     let frontier = 0
     const sent = this.queue.then(async () => {
@@ -309,6 +310,7 @@ export class WalletProviderService {
           'unknown'
         )
       }
+      check?.()
       return this.requestWithinTimeout(block)
     })
     this.queue = sent.catch(() => undefined)
