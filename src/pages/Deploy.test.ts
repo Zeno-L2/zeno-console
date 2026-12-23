@@ -360,6 +360,18 @@ describe('Deploy page domain', () => {
     w.unmount()
   })
 
+  it('says what each upgrade policy means before one is chosen for good', async () => {
+    const w = await render('/deploy?domain=2')
+    await useDeploy().loadModule(WASM)
+    await flushPromises()
+    await button(w, 'Continue')!.trigger('click')
+    await flushPromises()
+    expect(useDeploy().step.value).toBe(2)
+    expect(w.text()).toContain('Nobody can ever replace the code. This cannot be changed after the deploy.')
+    expect(w.text()).toContain('The owner can replace the code')
+    w.unmount()
+  })
+
   it('writes the chosen domain to the query from the Configure select', async () => {
     const w = await render('/deploy')
     await useDeploy().loadModule(WASM)
@@ -372,6 +384,63 @@ describe('Deploy page domain', () => {
     await button(w, 'Review')!.trigger('click')
     await vi.waitFor(() => expect(useDeploy().step.value).toBe(3))
     expect(preflight).toEqual([5])
+    w.unmount()
+  })
+
+  it('says so when nothing was sent because the finalize was on L1, and then lists the unfinished deploys again', async () => {
+    const w = await render('/deploy?domain=1')
+    await toReview(w)
+    await button(w, 'Send')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().step.value).toBe(5))
+    expect(w.find('[data-slot="found-late"]').exists()).toBe(false)
+    const { journal } = useDeploy()
+    const last = journal.value!.steps[0]
+    journal.value = { ...journal.value!, steps: [{ ...last, foundAs: last.hash }] }
+    await flushPromises()
+    expect(w.find('[data-slot="found-late"]').text()).toBe('The finalize of this deploy was on L1 already, so nothing was sent again.')
+    // A later send of it has another hash.
+    journal.value = { ...journal.value!, steps: [{ ...last, foundAs: 'ff'.repeat(32) }] }
+    await flushPromises()
+    expect(w.find('[data-slot="found-late"]').exists()).toBe(false)
+
+    const loadAgain = vi.fn(async () => [])
+    setDeployService({ journals: loadAgain } as unknown as DeployService)
+    await button(w, 'Deploy another')!.trigger('click')
+    await flushPromises()
+    expect([useDeploy().step.value, loadAgain.mock.calls.length]).toEqual([1, 1])
+    w.unmount()
+  })
+
+  it('offers no second retry while one reads what it needs', async () => {
+    const w = await render('/deploy?domain=1')
+    await toReview(w)
+    await button(w, 'Send')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().step.value).toBe(5))
+    useDeploy().step.value = 4
+    useDeploy().phase.value = 'failed'
+    await flushPromises()
+    expect(button(w, 'Retry')!.attributes('disabled')).toBeUndefined()
+    useDeploy().isRetrying.value = true
+    await flushPromises()
+    expect(button(w, 'Retry')!.attributes('disabled')).toBeDefined()
+    useDeploy().isRetrying.value = false
+    w.unmount()
+  })
+
+  it('says why an upgrade would be rejected and offers no send', async () => {
+    const problem = { kind: 'sameModule', message: 'The contract already runs this module.' }
+    setDeployService({ journals: async () => [], journal: async () => null, preflight: async () => [problem] } as unknown as DeployService)
+    const w = await render(`/deploy?upgrade=${CONTRACT}&domain=1`)
+    await useDeploy().loadModule(WASM)
+    await flushPromises()
+    await button(w, 'Continue')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().step.value).toBe(3))
+    await flushPromises()
+    expect(w.text()).toContain('Cannot upgrade')
+    expect(w.text()).not.toContain('Cannot deploy yet')
+    expect(w.text()).toContain(problem.message)
+    expect(button(w, 'Send')!.attributes('disabled')).toBeDefined()
+    expect(w.find('[data-slot="fee-note"]').text()).toBe('Not returned if the runtime refuses the module.')
     w.unmount()
   })
 

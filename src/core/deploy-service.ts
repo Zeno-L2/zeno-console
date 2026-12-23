@@ -1,13 +1,19 @@
-import { Hash, settlement } from 'znn-typescript-sdk'
+import { Address, Hash, SETTLEMENT_ADDRESS, settlement } from 'znn-typescript-sdk'
 import type { SettlementChunkedInputRecord, SettlementPauseInfo } from 'znn-typescript-sdk'
 import { storageService } from './storage/storage-service'
 import type { StorageAdapter } from '../types/index'
 import { SettlementWriteService } from './settlement-write-service'
 import { inForce } from './pause'
+import { GatewayService } from './gateway-service'
+import { answerOf, verificationState } from './verification'
+import { isRefusedStatus } from './tx-tracker-service'
+import { ZenonService } from './zenon-service'
 import { WalletError } from './wallet-provider'
 import type { WalletProviderService } from './wallet-provider-service'
 import { lazyWallet } from './wallet-loader'
 import type { AccountBlockTemplate } from 'znn-typescript-sdk'
+import { NotFoundError, StaleAnswerError } from 'zeno-client'
+import type { ContractView } from 'zeno-client'
 
 export const STORAGE_KEY_DEPLOY_JOURNALS = 'zeno-chunked-input-journals'
 
@@ -25,6 +31,8 @@ export interface DeployStep {
   status: StepStatus
   /** The published account block hash. */
   hash?: string
+  /** The hash under which the console found the send on L1 after it had taken it for failed. */
+  foundAs?: string
   error?: string
 }
 
@@ -54,6 +62,8 @@ export interface DeployJournal {
   /** A deploy's owner address, as encoded. */
   owner?: string
   createdAt: number
+  /** The starts that came before the one in `steps`, oldest first. A finalize after any of them has paid for this deploy. */
+  earlierStarts?: string[]
   steps: DeployStep[]
 }
 
@@ -74,7 +84,16 @@ export interface ReviewedPlan {
   plan: settlement.ChunkedInputPlan
 }
 
-export type PreflightProblemKind = 'peripheryUnset' | 'domainPaused' | 'insufficientZnn' | 'unknownDomain'
+export type PreflightProblemKind =
+  | 'peripheryUnset'
+  | 'domainPaused'
+  | 'insufficientZnn'
+  | 'unknownDomain'
+  | 'contractUnchecked'
+  | 'noContract'
+  | 'immutable'
+  | 'notOwner'
+  | 'sameModule'
 
 export interface PreflightProblem {
   kind: PreflightProblemKind
@@ -99,9 +118,31 @@ export interface DeployAccounts {
   getBalance(address: string): Promise<bigint>
 }
 
+export interface DeployContracts {
+  /** The contract at the latest tag, and whether the console could check it. */
+  getContract(domainId: number, contractId: string): Promise<{ view: ContractView | null; checked: boolean }>
+}
+
+export interface SendSearch {
+  /** The hash of the send. Null when the node shows none, or only ones that Settlement refused. */
+  hash: string | null
+  /**
+   * What the node shows of the last start. The sends of an account are in order, so a node that has
+   * it also has every send before it. Once it is `received`, a missing L1 record says something too.
+   */
+  start: 'missing' | 'sent' | 'received'
+}
+
+export interface DeploySends {
+  /** Looks for a send with `data` that `address` made to Settlement after `first`, the first start of a deploy. `last` is its last one. */
+  find(address: string, data: Uint8Array, first: string, last: string): Promise<SendSearch>
+}
+
 export interface DeployDeps {
   reads: DeployReads
   accounts: DeployAccounts
+  contracts: DeployContracts
+  sends: DeploySends
   writer: Pick<SettlementWriteService, 'start' | 'chunk' | 'finalize'>
   wallet: Pick<WalletProviderService, 'send'>
   storage: StorageAdapter
@@ -137,8 +178,14 @@ export class DeployService {
 
   // --- Preflight ---
 
-  /** What blocks a deploy before any send. An empty list means go. */
-  async preflight(input: { domainId: number; deployer: string; fee: bigint }): Promise<PreflightProblem[]> {
+  /** What blocks a deploy or an upgrade before any send. An empty list means go. */
+  async preflight(input: {
+    domainId: number
+    deployer: string
+    fee: bigint
+    /** The contract an upgrade replaces, and the SHA3-256 of its new module. */
+    upgrade?: { contractId: string; codeHash: string }
+  }): Promise<PreflightProblem[]> {
     const problems: PreflightProblem[] = []
     const [domain, periphery, balance] = await Promise.all([
       this.deps.reads.getDomain(input.domainId),
@@ -161,6 +208,40 @@ export class DeployService {
         kind: 'insufficientZnn',
         message: 'The account does not hold enough ZNN for the payload fee.',
       })
+    }
+    if (domain && input.upgrade) {
+      problems.push(...(await this.upgradeProblems(input.domainId, input.deployer, input.upgrade)))
+    }
+    return problems
+  }
+
+  /** Why the runtime would reject an upgrade. The fee is paid on L1 before it does, and is not returned. */
+  private async upgradeProblems(
+    domainId: number,
+    deployer: string,
+    upgrade: { contractId: string; codeHash: string }
+  ): Promise<PreflightProblem[]> {
+    const { view, checked } = await this.deps.contracts.getContract(domainId, upgrade.contractId)
+    if (!checked) {
+      return [
+        {
+          kind: 'contractUnchecked',
+          message:
+            "The console has not checked this contract against Settlement yet, so it cannot tell whether the upgrade would be accepted. Try again once the contract's batch is checked.",
+        },
+      ]
+    }
+    const lost = 'The upgrade would be rejected and its fee kept.'
+    if (!view?.codeHash) return [{ kind: 'noContract', message: `Domain ${domainId} has no such contract. ${lost}` }]
+    if (view.upgradePolicy !== 'OWNER_UPGRADEABLE') {
+      return [{ kind: 'immutable', message: `The contract is immutable. ${lost}` }]
+    }
+    const problems: PreflightProblem[] = []
+    if (view.owner !== deployer) {
+      problems.push({ kind: 'notOwner', message: `The contract's owner is ${view.owner}, not the connected address. ${lost}` })
+    }
+    if (view.sourceCodeHash?.toLowerCase() === upgrade.codeHash.toLowerCase()) {
+      problems.push({ kind: 'sameModule', message: `The contract already runs this module. ${lost}` })
     }
     return problems
   }
@@ -282,7 +363,19 @@ export class DeployService {
       step.error = undefined
       await update()
       try {
-        const published = await this.deps.wallet.send(this.template(reviewed, step), reviewed.deployer)
+        const template = this.template(reviewed, step)
+        if (step.kind === 'finalize') {
+          // Only this send pays the fee. A node that has the last start also has any finalize before it. It can take a
+          // momentum to have it, when the L1 record is still the one of an equal deploy that has just gone out.
+          let paid = await this.findFinalize(journal, template)
+          for (let i = 0; i < this.deps.recordWaitPolls && paid.start === 'missing'; i++) {
+            await this.deps.sleep(this.deps.pollIntervalMs)
+            paid = await this.findFinalize(journal, template)
+          }
+          if (paid.hash) return await this.finish(journal, paid.hash, options)
+          if (paid.start === 'missing') throw new Error(NODE_BEHIND)
+        }
+        const published = await this.deps.wallet.send(template, reviewed.deployer)
         step.hash = hashOf(published)
         step.status = 'published'
         await update()
@@ -312,16 +405,38 @@ export class DeployService {
    * - With no record, a published start and a last step not published,
    *   the node may not show the start yet: the record is read again,
    *   `recordWaitPolls` times at most, before the deploy starts over.
+   *
+   * A finalize takes the record away. One that the journal does not hold
+   * as published is looked for first, and again before the deploy starts
+   * over. A node that is behind the last start cannot tell, so there the
+   * deploy does not start over. An upgrade that the runtime would reject
+   * by now is not continued.
    */
   async resume(journal: DeployJournal, reviewed: ReviewedPlan, options: RunOptions = {}): Promise<DeployPhase> {
     this.requireMatch(journal, reviewed)
     const last = journal.steps[journal.steps.length - 1]
     let record = await this.record(journal)
+    const template = this.template(reviewed, last)
+    let finalize = await this.findFinalize(journal, template)
+    if (finalize.hash) return this.finish(journal, finalize.hash, options)
+    if (journal.contractId) {
+      // The review can be old by now.
+      const upgrade = { contractId: journal.contractId, codeHash: journal.codeHash }
+      const [problem] = await this.upgradeProblems(journal.domainId, journal.deployer, upgrade)
+      if (problem) throw new Error(problem.message)
+    }
     if (!record && last.status !== 'published' && journal.steps[0].status === 'published') {
       for (let i = 0; i < this.deps.recordWaitPolls && !record; i++) {
         await this.deps.sleep(this.deps.pollIntervalMs)
+        finalize = await this.findFinalize(journal, template)
+        if (finalize.hash) return this.finish(journal, finalize.hash, options)
         record = await this.record(journal)
       }
+    }
+    if ((!record || record.isExpired) && last.status !== 'published') {
+      finalize = await this.findFinalize(journal, template)
+      if (finalize.hash) return this.finish(journal, finalize.hash, options)
+      if (finalize.start !== 'received') throw new Error(NODE_BEHIND)
     }
 
     if (!record) {
@@ -354,7 +469,38 @@ export class DeployService {
     return this.run(journal, reviewed, options)
   }
 
+  /**
+   * Looks for a finalize of this deploy that failed for the console only:
+   * the node showed it late, the wallet answered late, or the page was
+   * closed before it did.
+   */
+  private async findFinalize(journal: DeployJournal, finalize: AccountBlockTemplate): Promise<SendSearch> {
+    const last = journal.steps[journal.steps.length - 1]
+    const starts = [...(journal.earlierStarts ?? []), journal.steps[0].hash].filter((hash) => !!hash) as string[]
+    if (last.status === 'published' || starts.length === 0) return { hash: null, start: 'received' }
+    return this.deps.sends.find(journal.deployer, finalize.data, starts[0], starts[starts.length - 1])
+  }
+
+  /** Ends the journal with a finalize that was on L1 already. */
+  private async finish(journal: DeployJournal, hash: string, options: RunOptions): Promise<DeployPhase> {
+    markFinalized(journal, hash)
+    await this.save(journal)
+    options.onUpdate?.(journal)
+    return 'submitted'
+  }
+
+  /**
+   * The journal as finished when its finalize is on L1 although the journal
+   * does not say so, else null. It is not stored: whoever shows it does that.
+   */
+  async finishedLate(journal: DeployJournal, reviewed: ReviewedPlan): Promise<DeployJournal | null> {
+    const { hash } = await this.findFinalize(journal, this.template(reviewed, journal.steps[journal.steps.length - 1]))
+    return hash ? markFinalized(structuredClone(journal), hash) : null
+  }
+
   private restart(journal: DeployJournal): void {
+    const start = journal.steps[0].hash
+    if (start) journal.earlierStarts = [...(journal.earlierStarts ?? []), start]
     for (const step of journal.steps) {
       step.status = 'waiting'
       step.hash = undefined
@@ -446,6 +592,57 @@ function hashOf(published: unknown): string {
   return typeof hash === 'string' ? hash : ''
 }
 
+const NODE_BEHIND =
+  'The node does not show that Settlement received the last start of this deploy, so the console cannot tell whether the deploy is paid for already. It has sent nothing more. Try again in a minute, or with another node. If you discard the deploy instead, a new one can cost the fee a second time.'
+
+function markFinalized(journal: DeployJournal, hash: string): DeployJournal {
+  const last = journal.steps[journal.steps.length - 1]
+  Object.assign(last, { status: 'published', hash, foundAs: hash, error: undefined })
+  return journal
+}
+
+const liveContracts: DeployContracts = {
+  async getContract(domainId, contractId) {
+    const contracts = await (await GatewayService.getInstance().client()).contracts(domainId)
+    try {
+      const answer = answerOf(await contracts.contract(contractId, 'latest'))
+      return { view: answer.result, checked: verificationState({ check: answer.check ?? null }) === 'verified' }
+    } catch (err) {
+      // For a moment after a batch is accepted, the gateway or the node does not have it yet.
+      if (err instanceof NotFoundError || err instanceof StaleAnswerError) return { view: null, checked: false }
+      throw err
+    }
+  },
+}
+
+/** The blocks of an account that are read at a time. */
+const SENDS_PAGE_SIZE = 50
+
+const liveSends: DeploySends = {
+  async find(address, data, first, last) {
+    const zenonService = ZenonService.getInstance()
+    await zenonService.ensureInitialized()
+    const { ledger } = zenonService.getZenon()
+    const from = await ledger.getAccountBlockByHash(Hash.parse(first))
+    const upTo = last === first ? from : await ledger.getAccountBlockByHash(Hash.parse(last))
+    if (!from || !upTo) return { hash: null, start: 'missing' }
+    const start = upTo.pairedAccountBlock ? 'received' : 'sent'
+    for (let height = from.height + 1; ; height += SENDS_PAGE_SIZE) {
+      const { list } = await ledger.getAccountBlocksByHeight(Address.parse(address), height, SENDS_PAGE_SIZE)
+      const found = list.find((block) => {
+        const received = block.pairedAccountBlock
+        return (
+          block.toAddress.toString() === SETTLEMENT_ADDRESS.toString() &&
+          Buffer.from(data).equals(block.data) &&
+          !(received && isRefusedStatus(received.data))
+        )
+      })
+      if (found) return { hash: found.hash.toString(), start }
+      if (list.length < SENDS_PAGE_SIZE) return { hash: null, start }
+    }
+  },
+}
+
 /** The service wired to the live singletons. */
 export function createDeployService(deps: {
   reads: DeployReads
@@ -454,6 +651,8 @@ export function createDeployService(deps: {
   return new DeployService({
     reads: deps.reads,
     accounts: deps.accounts,
+    contracts: liveContracts,
+    sends: liveSends,
     writer: SettlementWriteService.getInstance(),
     wallet: lazyWallet,
     storage: storageService,

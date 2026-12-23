@@ -146,6 +146,12 @@ function toReview() {
   deploy.buildPlan(domainId.value)
 }
 
+/** The list of unfinished deploys can still hold one that has finished since. */
+function deployAnother() {
+  deploy.reset()
+  void deploy.loadPending()
+}
+
 const planRows = computed(() => {
   const p = deploy.plan.value
   if (!p) return null
@@ -162,6 +168,10 @@ const planRows = computed(() => {
 
 const expiryMinutes = Math.round((settlement.ChunkedInputExpiryWindow * 10) / 60)
 const phaseFailed = computed(() => deploy.phase.value === 'failed')
+const foundLate = computed(() => {
+  const last = deploy.journal.value?.steps[deploy.journal.value.steps.length - 1]
+  return last?.foundAs !== undefined && last.foundAs === last.hash
+})
 </script>
 
 <template>
@@ -319,13 +329,19 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
         <Field>
           <FieldLabel>Upgrade policy</FieldLabel>
           <RadioGroup v-model="deploy.policy.value">
-            <div class="flex items-center gap-2">
-              <RadioGroupItem id="policy-immutable" value="IMMUTABLE" />
-              <Label for="policy-immutable">Immutable</Label>
+            <div class="flex items-start gap-2">
+              <RadioGroupItem id="policy-immutable" value="IMMUTABLE" class="mt-1" />
+              <div class="space-y-1">
+                <Label for="policy-immutable">Immutable</Label>
+                <FieldDescription>Nobody can ever replace the code. This cannot be changed after the deploy.</FieldDescription>
+              </div>
             </div>
-            <div class="flex items-center gap-2">
-              <RadioGroupItem id="policy-owner" value="OWNER_UPGRADEABLE" />
-              <Label for="policy-owner">Owner upgradeable</Label>
+            <div class="flex items-start gap-2">
+              <RadioGroupItem id="policy-owner" value="OWNER_UPGRADEABLE" class="mt-1" />
+              <div class="space-y-1">
+                <Label for="policy-owner">Owner upgradeable</Label>
+                <FieldDescription>The owner can replace the code, hand the contract on, or give it up for good.</FieldDescription>
+              </div>
             </div>
           </RadioGroup>
         </Field>
@@ -351,7 +367,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
         <Alert v-for="p in deploy.problems.value" :key="p.kind" variant="destructive">
           <TriangleAlertIcon />
           <div>
-            <AlertTitle>Cannot deploy yet</AlertTitle>
+            <AlertTitle>{{ isUpgrade ? 'Cannot upgrade' : 'Cannot deploy yet' }}</AlertTitle>
             <AlertDescription>{{ p.message }}</AlertDescription>
           </div>
         </Alert>
@@ -361,8 +377,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
             <AlertTitle>The protocol does not check state layout</AlertTitle>
             <AlertDescription>
               An upgrade keeps the contract's storage as it is. Make sure the new module reads it the
-              way the old one wrote it. Upgrading to the module the contract already runs is rejected
-              and the fee is kept.
+              way the old one wrote it.
             </AlertDescription>
           </div>
         </Alert>
@@ -393,6 +408,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
           </DescriptionItem>
           <DescriptionItem label="Payload fee">
             <Amount :value="planRows.fee" symbol="ZNN" />
+            <p class="mt-1 text-xs text-muted-foreground" data-slot="fee-note">Not returned if the runtime refuses the module.</p>
           </DescriptionItem>
           <DescriptionItem label="Available plasma">
             <span class="font-mono tabular-nums">{{ deploy.availablePlasma.value }}</span>
@@ -450,7 +466,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
       </CardContent>
       <CardFooter v-if="phaseFailed" class="justify-between">
         <Button variant="outline" @click="deploy.discard()">Discard</Button>
-        <Button @click="deploy.retry()">Retry from the failed send</Button>
+        <Button :disabled="deploy.isRetrying.value" @click="deploy.retry()">Retry from the failed send</Button>
       </CardFooter>
     </Card>
 
@@ -464,6 +480,9 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
         </CardDescription>
       </CardHeader>
       <CardContent v-if="deploy.journal.value" class="space-y-4">
+        <p v-if="foundLate" class="text-sm" data-slot="found-late">
+          The finalize of this {{ deploy.journal.value.contractId ? 'upgrade' : 'deploy' }} was on L1 already, so nothing was sent again.
+        </p>
         <DescriptionItem label="Domain">
           <span class="font-mono tabular-nums" data-slot="journal-domain-result">{{ deploy.journal.value.domainId }}</span>
         </DescriptionItem>
@@ -518,7 +537,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
         </Alert>
       </CardContent>
       <CardFooter class="justify-end">
-        <Button variant="outline" @click="deploy.reset()">Deploy another</Button>
+        <Button variant="outline" @click="deployAnother">Deploy another</Button>
       </CardFooter>
     </Card>
   </div>

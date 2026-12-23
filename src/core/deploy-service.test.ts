@@ -1,13 +1,16 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { Address, Hash, SettlementContract, Zenon, settlement } from 'znn-typescript-sdk'
+import { Address, Hash, SETTLEMENT_ADDRESS, SettlementContract, Zenon, settlement } from 'znn-typescript-sdk'
 import type { AccountBlockTemplate, SettlementChunkedInputRecord } from 'znn-typescript-sdk'
-import { WASM_DEPLOYER, encodeDeployCall, encodeUpgradeCall, sha3 } from 'zeno-client'
+import { NotFoundError, StaleAnswerError, WASM_DEPLOYER, encodeDeployCall, encodeUpgradeCall, sha3 } from 'zeno-client'
+import type { ContractView } from 'zeno-client'
 import { DeployService, STORAGE_KEY_DEPLOY_JOURNALS, createDeployService, journalId } from './deploy-service'
-import type { DeployDeps, DeployJournal, ReviewedPlan } from './deploy-service'
+import type { DeployContracts, DeployDeps, DeployJournal, DeploySends, ReviewedPlan } from './deploy-service'
+import { GatewayService } from './gateway-service'
 import { SettlementWriteService } from './settlement-write-service'
 import { StubProvider } from './stub-provider'
 import { SignerMismatchError, WalletError } from './wallet-provider'
 import { WalletProviderService } from './wallet-provider-service'
+import { ZenonService } from './zenon-service'
 
 const DEPLOYER = 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp'
 const MODULE = Uint8Array.from({ length: 40_000 }, (_, i) => (i * 7) % 251) // 3 chunks
@@ -70,7 +73,22 @@ interface Rig {
     pause: { global: { submitPaused: boolean; submitEndHeight: number } | null; domains: { domainId: number; submitPaused: boolean; submitEndHeight: number }[] }
     frontier: number
     sleeps: number
+    contract: Awaited<ReturnType<DeployContracts['getContract']>>
+    /** The arguments of each contract read. */
+    contractReads: unknown[][]
+    /** The finalize that the node shows, whatever the journal says. Undefined while it does not show the last start. */
+    finalize: string | null | undefined
+    /** The node has the last start, but not yet in a momentum that Settlement received it. */
+    isUnpaired?: boolean
+    /** The arguments of each search for it. */
+    finds: Parameters<DeploySends['find']>[]
   }
+}
+
+/** A contract the deployer owns and can upgrade, running another module. */
+const owned: ContractView = {
+  codeHash: '44'.repeat(32), sourceCodeHash: '55'.repeat(32), upgradePolicy: 'OWNER_UPGRADEABLE', owner: DEPLOYER,
+  ownerCaller: null, quota: null, nativeAddress: null,
 }
 
 const planOf = (writer: SettlementWriteService, upgrade = false, module = MODULE) =>
@@ -98,6 +116,10 @@ function rig(): Rig {
     pause: { global: null, domains: [] },
     frontier: 100,
     sleeps: 0,
+    contract: { view: owned, checked: true },
+    contractReads: [],
+    finalize: null,
+    finds: [],
   }
   const deps: DeployDeps = {
     reads: {
@@ -112,6 +134,14 @@ function rig(): Rig {
       },
     },
     accounts: { getBalance: async () => state.balance },
+    contracts: { getContract: async (...args) => (state.contractReads.push(args), state.contract) },
+    sends: {
+      find: async (...args) => {
+        state.finds.push(args)
+        const start = state.finalize === undefined ? 'missing' : state.isUnpaired ? 'sent' : 'received'
+        return { hash: state.finalize ?? null, start }
+      },
+    },
     writer,
     wallet: {
       send: async (template, signer) => {
@@ -188,6 +218,73 @@ describe('DeployService', () => {
       r.state.domain = null
       const unknown = await r.service.preflight({ domainId: 9, deployer: DEPLOYER, fee: 1n })
       expect(unknown.map((p) => p.kind)).toContain('unknownDomain')
+    })
+
+    describe('of an upgrade', () => {
+      const TARGET = '11'.repeat(32)
+      const input = { domainId: 1, deployer: DEPLOYER, fee: 1n, upgrade: { contractId: TARGET, codeHash: MODULE_HASH } }
+      const kinds = (problems: { kind: string }[]) => problems.map((p) => p.kind)
+
+      it('passes for the owner of an upgradeable contract that runs another module', async () => {
+        const r = rig()
+        expect(await r.service.preflight(input)).toEqual([])
+        expect(r.state.contractReads).toEqual([[1, TARGET]])
+      })
+
+      it.each<[string, Partial<ContractView>, string[]]>([
+        ['a contract that does not exist', { codeHash: null, sourceCodeHash: null, upgradePolicy: null, owner: null }, ['noContract']],
+        ['an immutable contract', { upgradePolicy: 'IMMUTABLE', owner: null }, ['immutable']],
+        ["another account's contract", { owner: ZERO_OWNER }, ['notOwner']],
+        ['the module the contract runs', { sourceCodeHash: MODULE_HASH.toUpperCase() }, ['sameModule']],
+        ["the module another account's contract runs", { owner: ZERO_OWNER, sourceCodeHash: MODULE_HASH }, ['notOwner', 'sameModule']],
+      ])('blocks %s, which would be rejected after the fee is paid', async (_name, over, expected) => {
+        const r = rig()
+        r.state.contract = { view: { ...owned, ...over }, checked: true }
+        const problems = await r.service.preflight(input)
+        expect(kinds(problems)).toEqual(expected)
+        for (const p of problems) expect(p.message).toContain('The upgrade would be rejected and its fee kept.')
+        if (expected.includes('notOwner')) expect(problems[0].message).toContain(ZERO_OWNER)
+      })
+
+      it('blocks while the contract is not checked, whatever the answer says', async () => {
+        const r = rig()
+        r.state.contract = { view: owned, checked: false }
+        expect(kinds(await r.service.preflight(input))).toEqual(['contractUnchecked'])
+        r.state.contract = { view: null, checked: true }
+        expect(kinds(await r.service.preflight(input))).toEqual(['noContract'])
+      })
+
+      it('reads no contract for a deploy or in an unknown domain', async () => {
+        const r = rig()
+        await r.service.preflight({ ...input, upgrade: undefined })
+        r.state.domain = null
+        expect(kinds(await r.service.preflight(input))).toEqual(['unknownDomain'])
+        expect(r.state.contractReads).toEqual([])
+      })
+
+      it('reads the contract at the latest tag and its check from the live gateway', async () => {
+        const check = { proofs: 3, rootChecked: true, pathsChecked: true }
+        const contract = vi.fn(async () => ({ result: owned, check }))
+        const contracts = vi.fn(async () => ({ contract }))
+        vi.spyOn(GatewayService, 'getInstance').mockReturnValue({ client: async () => ({ contracts }) } as never)
+        const live = createDeployService({
+          reads: rig().deps.reads as never,
+          accounts: { getBalance: async () => 10n },
+        })
+        expect(await live.preflight(input)).toEqual([])
+        expect(contracts).toHaveBeenCalledWith(1)
+        expect(contract).toHaveBeenCalledWith(TARGET, 'latest')
+        check.rootChecked = false
+        expect(kinds(await live.preflight(input))).toEqual(['contractUnchecked'])
+
+        // At `latest` the client throws while one of the two does not have the newest batch yet.
+        for (const err of [new NotFoundError('batch 4 not found', -32004), new StaleAnswerError('zeno_read', 'Settlement holds no batch 4 yet')]) {
+          contract.mockRejectedValueOnce(err)
+          expect(kinds(await live.preflight(input))).toEqual(['contractUnchecked'])
+        }
+        contract.mockRejectedValueOnce(new Error('the gateway does not answer'))
+        await expect(live.preflight(input)).rejects.toThrow('the gateway does not answer')
+      })
     })
   })
 
@@ -658,6 +755,305 @@ describe('DeployService', () => {
     it('waits for the record 6 reads on the live service before it starts over', () => {
       const live = createDeployService({ reads: {} as never, accounts: {} as never })
       expect((live as unknown as { deps: DeployDeps }).deps.recordWaitPolls).toBe(6)
+    })
+
+    describe('with a finalize that Settlement got after all', () => {
+      const FINALIZE = 'fe'.repeat(32)
+
+      it.each(['failed', 'approving', 'waiting'] as const)('makes no send again when it is %s in the journal', async (status) => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        const [start, last] = [journal.steps[0], journal.steps[4]]
+        Object.assign(last, { status, error: 'Your node does not show the send.' })
+        r.state.finalize = FINALIZE
+        const onUpdate = vi.fn()
+        expect(await r.service.resume(journal, rvOf(journal, plan), { onUpdate })).toBe('submitted')
+        expect(r.sent).toEqual([])
+        expect(onUpdate).toHaveBeenCalledWith(journal)
+        expect((await r.service.journal(journal.id))?.steps[4]).toMatchObject({ status: 'published', hash: FINALIZE, foundAs: FINALIZE })
+        expect((await r.service.journal(journal.id))?.steps[4].error).toBeUndefined()
+        const [[address, data, first, latest]] = r.state.finds
+        expect([address, first, latest]).toEqual([DEPLOYER, start.hash, start.hash])
+        expect(Buffer.from(data)).toEqual(r.deps.writer.finalize(1, plan).data)
+      })
+
+      it('looks for none before the start is sent, or once the finalize is published', async () => {
+        const r = rig()
+        const fresh = await journalWith(r, 0)
+        r.state.record = record(fresh.plan.payloadHash, 3)
+        r.state.onPoll = () => expect(r.state.finds).toEqual([])
+        await r.service.resume(fresh.journal, rvOf(fresh.journal, fresh.plan))
+        expect(r.sent).toHaveLength(5)
+        r.state.onPoll = undefined
+        r.state.finds = []
+        r.state.record = null
+        expect(await r.service.resume(fresh.journal, rvOf(fresh.journal, fresh.plan))).toBe('submitted')
+        expect(r.state.finds).toEqual([])
+      })
+
+      it.each<[string, string | undefined, string, object]>([
+        ['takes one that the node shows by then', FINALIZE, 'submitted', { status: 'published', hash: FINALIZE, foundAs: FINALIZE }],
+        ['pays nothing where the node cannot tell', undefined, 'failed', { status: 'failed', error: expect.stringContaining('cannot tell whether the deploy is paid for already') }],
+      ])('looks once more right before the send that pays, and %s', async (_name, shown, phase, last) => {
+        const r = rig()
+        // The last chunk and the finalize are left.
+        const { plan, journal } = await journalWith(r, 3)
+        r.state.record = record(plan.payloadHash, 3)
+        const send = r.deps.wallet.send
+        r.deps.wallet.send = async (template, signer) => {
+          r.state.finalize = shown
+          return send(template, signer)
+        }
+        expect(await r.service.resume(journal, rvOf(journal, plan))).toBe(phase)
+        expect(sendNames(r.sent)).toEqual(['ChunkedInputChunk'])
+        expect(r.state.sleeps).toBe(shown ? 0 : r.deps.recordWaitPolls)
+        expect(journal.steps[4]).toMatchObject(last)
+        expect((await r.service.journal(journal.id))?.steps[4].status).toBe(phase === 'submitted' ? 'published' : 'failed')
+      })
+
+      it('waits for a node that is about to have the last start, and pays then', async () => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        // The record of an equal deploy, whose finalize is on its way.
+        r.state.record = record(plan.payloadHash, 3)
+        const find = r.deps.sends.find
+        r.deps.sends.find = async (...args) => {
+          r.state.finalize = r.state.sleeps < 2 ? undefined : null
+          return find(...args)
+        }
+        expect(await r.service.resume(journal, rvOf(journal, plan))).toBe('submitted')
+        expect([sendNames(r.sent), r.state.sleeps]).toEqual([['ChunkedInputFinalize'], 2])
+      })
+
+      it('pays once the node has the last start, but starts over only once it shows it as received', async () => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        // Settlement's receive block is in the pool: the record counts it, the send does not name it yet.
+        r.state.isUnpaired = true
+        r.state.record = record(plan.payloadHash, 3)
+        expect(await r.service.resume(journal, rvOf(journal, plan))).toBe('submitted')
+        expect(sendNames(r.sent)).toEqual(['ChunkedInputFinalize'])
+
+        const other = await journalWith(r, 4)
+        other.journal.steps[4].status = 'failed'
+        r.state.record = null
+        await expect(r.service.resume(other.journal, rvOf(other.journal, other.plan))).rejects.toThrow('The node does not show that Settlement received')
+        expect(r.sent).toHaveLength(1)
+      })
+
+      it('remembers the starts of a deploy that started over, and looks since the first one', async () => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        const first = journal.steps[0].hash
+        r.state.record = record(plan.payloadHash, 3, true)
+        // The user rejects the new start.
+        r.state.failSendAt = new Set([0])
+        expect(await r.service.resume(journal, rvOf(journal, plan))).toBe('failed')
+        expect((await r.service.journal(journal.id))?.earlierStarts).toEqual([first])
+        expect(journal.steps[0].hash).toBeUndefined()
+
+        r.state.finds = []
+        r.state.onPoll = () => {
+          if (r.sent.length > 0) r.state.record = record(plan.payloadHash, 3)
+        }
+        expect(await r.service.resume(journal, rvOf(journal, plan))).toBe('submitted')
+        const looks = r.state.finds.map(([, , since, latest]) => [since, latest])
+        // Before it starts over, and before the send that pays.
+        expect(looks[0]).toEqual([first, first])
+        const second = journal.steps[0].hash
+        expect(looks[looks.length - 1]).toEqual([first, second])
+
+        // It expires once more.
+        Object.assign(journal.steps[4], { status: 'failed', hash: undefined })
+        r.state.onPoll = undefined
+        r.state.record = record(plan.payloadHash, 3, true)
+        r.state.failSendAt = new Set([r.sent.length])
+        await r.service.resume(journal, rvOf(journal, plan))
+        expect(journal.earlierStarts).toEqual([first, second])
+      })
+
+      it('makes no send again when the node shows it between two looks', async () => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        r.state.record = record(plan.payloadHash, 3, true)
+        r.deps.sends.find = vi
+          .fn(async () => ({ hash: FINALIZE as string | null, start: 'received' as const }))
+          .mockResolvedValueOnce({ hash: null, start: 'received' })
+        expect(await r.service.resume(journal, rvOf(journal, plan))).toBe('submitted')
+        expect([r.sent, journal.steps[4].hash]).toEqual([[], FINALIZE])
+      })
+
+      it('takes an upgrade that is in place for done, not for one the runtime would reject', async () => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4, true)
+        r.state.contract = { view: { ...owned, sourceCodeHash: MODULE_HASH }, checked: true }
+        r.state.finalize = FINALIZE
+        expect(await r.service.resume(journal, rvUp(plan))).toBe('submitted')
+        expect(r.sent).toEqual([])
+      })
+
+      it.each<[string, null | undefined, number]>([
+        ['shows the finalize late', null, 3],
+        ['is behind the start until the end', undefined, 3],
+        ['is behind the start at first', undefined, 1],
+      ])('makes no send again when the node %s', async (_name, before, polls) => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        journal.steps[4].status = 'failed'
+        r.state.finalize = before
+        // The finalize has taken the record away, so the node never shows one.
+        r.deps.sleep = async () => {
+          if (++r.state.sleeps === polls) r.state.finalize = FINALIZE
+        }
+        const onUpdate = vi.fn()
+        expect(await r.service.resume(journal, rvOf(journal, plan), { onUpdate })).toBe('submitted')
+        expect([r.sent, r.state.sleeps, journal.steps[4].hash]).toEqual([[], polls, FINALIZE])
+        expect(onUpdate).toHaveBeenLastCalledWith(journal)
+      })
+
+      it('does not start over on a node that does not show the start as received', async () => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        journal.steps[4].status = 'failed'
+        const hashes = journal.steps.map((s) => s.hash)
+        r.state.finalize = undefined
+        await expect(r.service.resume(journal, rvOf(journal, plan))).rejects.toThrow(
+          'The node does not show that Settlement received the last start of this deploy'
+        )
+        expect([r.sent, r.state.sleeps]).toEqual([[], r.deps.recordWaitPolls])
+        expect(journal.steps.map((s) => s.hash)).toEqual(hashes)
+        // It does once the node shows the start with no record and no finalize.
+        r.state.finalize = null
+        r.state.onPoll = () => {
+          if (r.sent.length > 0) r.state.record = record(plan.payloadHash, 3)
+        }
+        expect(await r.service.resume(journal, rvOf(journal, plan))).toBe('submitted')
+        expect(sendNames(r.sent)[0]).toBe('ChunkedInputStart')
+      })
+
+      it.each<[string, boolean, null | undefined]>([
+        ['with an expired record', true, undefined],
+        ['that falls behind while it waits', false, null],
+      ])('does not start over on a node %s that cannot tell', async (_name, isExpired, before) => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        journal.steps[4].status = 'failed'
+        r.state.record = isExpired ? record(plan.payloadHash, 3, true) : null
+        r.state.finalize = before
+        r.deps.sleep = async () => {
+          r.state.finalize = undefined
+        }
+        await expect(r.service.resume(journal, rvOf(journal, plan))).rejects.toThrow('The node does not show that Settlement received')
+        expect([r.sent, journal.earlierStarts]).toEqual([[], undefined])
+      })
+
+      it('starts over when the node shows the start while it waits, and no finalize', async () => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        journal.steps[4].status = 'failed'
+        r.state.finalize = undefined
+        r.deps.sleep = async () => {
+          if (++r.state.sleeps === 2) r.state.finalize = null
+        }
+        r.state.onPoll = () => {
+          if (r.sent.length > 0) r.state.record = record(plan.payloadHash, 3)
+        }
+        expect(await r.service.resume(journal, rvOf(journal, plan))).toBe('submitted')
+        expect(r.sent).toHaveLength(5)
+      })
+
+      it('gives the finished journal to whoever shows it, and stores nothing itself', async () => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        const last = journal.steps[4]
+        Object.assign(last, { status: 'failed', error: 'late' })
+        await r.service.save(journal)
+        for (const none of [null, undefined]) {
+          r.state.finalize = none
+          expect(await r.service.finishedLate(journal, rvOf(journal, plan))).toBeNull()
+        }
+        r.state.finalize = FINALIZE
+        const finished = await r.service.finishedLate(journal, rvOf(journal, plan))
+        expect(finished?.steps[4]).toMatchObject({ status: 'published', hash: FINALIZE, foundAs: FINALIZE })
+        expect(finished?.steps[4].error).toBeUndefined()
+        expect([last.status, (await r.service.journal(journal.id))?.steps[4].status]).toEqual(['failed', 'failed'])
+      })
+
+      it('sends nothing when it cannot be looked for', async () => {
+        const r = rig()
+        const { plan, journal } = await journalWith(r, 4)
+        r.deps.sends.find = async () => {
+          throw new Error('The node does not answer.')
+        }
+        await expect(r.service.resume(journal, rvOf(journal, plan))).rejects.toThrow('The node does not answer.')
+        expect(r.sent).toEqual([])
+      })
+    })
+
+    it('continues no upgrade that the runtime would reject by now', async () => {
+      const r = rig()
+      const plan = planOf(r.deps.writer as SettlementWriteService, true)
+      const journal = await r.service.begin(rvUp(plan))
+      r.state.contract = { view: { ...owned, sourceCodeHash: MODULE_HASH }, checked: true }
+      await expect(r.service.resume(journal, rvUp(plan))).rejects.toThrow('The contract already runs this module. The upgrade would be rejected and its fee kept.')
+      expect(r.sent).toEqual([])
+      r.state.contract = { view: owned, checked: true }
+      r.state.record = record(plan.payloadHash, 3)
+      expect(await r.service.resume(journal, rvUp(plan))).toBe('submitted')
+      expect(r.state.contractReads).toEqual([[1, '11'.repeat(32)], [1, '11'.repeat(32)]])
+    })
+
+    describe('the search of the live service for a send', () => {
+      const [START, DATA] = ['5a'.repeat(32), Uint8Array.from([1, 2, 3])]
+      const status = (code: number) => ({ data: Buffer.from([0, 0, 0, 0, 0, 0, 0, code]) })
+      const block = (height: number, over: Record<string, unknown> = {}) => ({
+        hash: Hash.parse(height.toString(16).padStart(64, '0')), height, toAddress: SETTLEMENT_ADDRESS, data: Buffer.from(DATA), ...over,
+      })
+      const other = (height: number) => block(height, { data: Buffer.from([9]) })
+
+      const received = (height: number) => ({ height, pairedAccountBlock: status(1) })
+      const LATER = '6b'.repeat(32)
+      /** Searches the account's `blocks`, whose start has height 10. Gives the height found and the pages read. */
+      async function search(blocks: { height: number }[], start: unknown = received(10), later?: unknown) {
+        const pages: unknown[][] = []
+        const ledger = {
+          getAccountBlockByHash: vi.fn(async (hash: Hash) => (hash.toString() === LATER ? later : start)),
+          getAccountBlocksByHeight: async (address: Address, height: number, count: number) => {
+            pages.push([address.toString(), height, count])
+            return { list: blocks.filter((b) => b.height >= height && b.height < height + count) }
+          },
+        }
+        vi.spyOn(ZenonService, 'getInstance').mockReturnValue({ ensureInitialized: async () => undefined, getZenon: () => ({ ledger }) } as never)
+        const live = createDeployService({ reads: {} as never, accounts: {} as never }) as unknown as { deps: DeployDeps }
+        const { hash, start: shown } = await live.deps.sends.find(DEPLOYER, DATA, START, later === undefined ? START : LATER)
+        expect(ledger.getAccountBlockByHash.mock.calls.toString()).toBe(later === undefined ? START : `${START},${LATER}`)
+        return { found: hash && parseInt(hash, 16), start: shown, pages }
+      }
+
+      it('takes one that is on its way or was taken, and no other', async () => {
+        expect((await search([other(11), block(12), other(13)])).found).toBe(12)
+        expect((await search([block(11, { pairedAccountBlock: status(2) }), block(12, { pairedAccountBlock: status(1) })])).found).toBe(12)
+        expect((await search([block(11, { pairedAccountBlock: status(2) })])).found).toBeNull()
+        expect((await search([block(11, { toAddress: Address.parse(DEPLOYER) })])).found).toBeNull()
+      })
+
+      it('says what the node shows of the last start, and looks since the first one', async () => {
+        const pages = [[DEPLOYER, 11, 50]]
+        expect(await search([block(12)], received(10))).toEqual({ found: 12, start: 'received', pages })
+        expect(await search([block(12)], { height: 10 })).toEqual({ found: 12, start: 'sent', pages })
+        expect(await search([], { height: 10 }, received(20))).toEqual({ found: null, start: 'received', pages })
+        expect(await search([], received(10), { height: 20 })).toEqual({ found: null, start: 'sent', pages })
+        for (const [first, last] of [[null, undefined], [received(10), null], [null, received(20)]]) {
+          expect(await search([block(12)], first, last)).toEqual({ found: null, start: 'missing', pages: [] })
+        }
+      })
+
+      it('reads the blocks since the start, a page at a time', async () => {
+        const blocks = Array.from({ length: 70 }, (_, i) => other(i + 1))
+        const pages = [[DEPLOYER, 11, 50], [DEPLOYER, 61, 50]]
+        expect(await search([block(9), ...blocks, block(71)])).toMatchObject({ found: 71, pages })
+        expect(await search(blocks)).toMatchObject({ found: null, pages })
+      })
     })
   })
 

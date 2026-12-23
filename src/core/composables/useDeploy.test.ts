@@ -1,12 +1,16 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Address, Hash, Zenon, settlement } from 'znn-typescript-sdk'
+import { Address, Hash, SETTLEMENT_ADDRESS, Zenon, settlement } from 'znn-typescript-sdk'
 import { WASM_DEPLOYER, encodeDeployCall, encodeUpgradeCall, sha3 } from 'zeno-client'
 import { AccountService } from '../account-service'
+import { GatewayService } from '../gateway-service'
 import { SettlementService } from '../settlement-service'
+import { SettlementWriteService } from '../settlement-write-service'
 import { DeployService, createDeployService } from '../deploy-service'
 import { StubProvider } from '../stub-provider'
+import { ZenonService } from '../zenon-service'
+import { contractModule } from '../../../test/wasm'
 import { DOMAIN_RUNTIME_CONFIG, stubNodeReads } from './call-test-helpers'
 import { setDeployService, useDeploy } from './useDeploy'
 import { useSettings } from './useSettings'
@@ -14,7 +18,7 @@ import { useWalletProvider } from './useWalletProvider'
 
 const ADDRESS = 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp'
 const file = (bytes: Uint8Array, name = 'm.wasm') => new File([bytes as BlobPart], name)
-const MODULE = Uint8Array.from({ length: 40_000 }, (_, i) => (i * 3) % 251)
+const MODULE = contractModule(40_000)
 const fixture = (name: string) => readFileSync(join(__dirname, '../../../test/fixtures', name))
 
 const getChunkedInputRecords = vi.fn<(domainId: number, caller: string) => Promise<{ list: unknown[] }>>(async () => ({ list: [] }))
@@ -30,12 +34,20 @@ const configWith = (maxChunkedPayload: number) =>
     maxChunkedPayload,
   }))
 
+/** A checked contract that the test wallet owns and can upgrade. */
+const OWNED = {
+  result: { codeHash: '44'.repeat(32), sourceCodeHash: '55'.repeat(32), upgradePolicy: 'OWNER_UPGRADEABLE', owner: ADDRESS },
+  check: { proofs: 3, rootChecked: true, pathsChecked: true },
+}
+
 function mockReads(opts: {
   periphery?: { znnPerByteOfPayload: bigint } | null
   balance?: bigint
   domainStatus?: number
   config?: Buffer
   domain?: null
+  /** The account's blocks since the start of a deploy, which Settlement has received. */
+  blocks?: () => unknown[]
 } = {}) {
   const periphery = 'periphery' in opts ? opts.periphery : { znnPerByteOfPayload: 100n }
   vi.spyOn(SettlementService, 'getInstance').mockReturnValue({
@@ -55,9 +67,31 @@ function mockReads(opts: {
       getBalance: async () => opts.balance ?? 10n ** 12n,
     })
   )
+  vi.spyOn(GatewayService, 'getInstance').mockReturnValue({
+    client: async () => ({ contracts: async () => ({ contract: async () => OWNED }) }),
+  } as never)
+  const ledger = {
+    getAccountBlockByHash: async () => ({ height: 1, pairedAccountBlock: {} }),
+    getAccountBlocksByHeight: async () => ({ list: opts.blocks?.() ?? [] }),
+  }
+  vi.spyOn(ZenonService, 'getInstance').mockReturnValue({
+    ensureInitialized: async () => undefined,
+    getZenon: () => Object.assign(Object.create(Zenon.getInstance()), { ledger }),
+  } as never)
 }
 
 describe('useDeploy', () => {
+  it('takes no module the runtime would refuse, and takes one after it', async () => {
+    const d = useDeploy()
+    await d.loadModule(file(Uint8Array.from([1, 2, 3])))
+    expect(d.loadError.value).toBe('The file is not a WebAssembly module.')
+    expect(d.moduleBytes.value).toBeNull()
+    await d.loadModule(file(MODULE))
+    expect(d.loadError.value).toBeNull()
+    expect(d.moduleBytes.value).toEqual(MODULE)
+    d.reset()
+  })
+
   beforeEach(async () => {
     Zenon.setChainID(1)
     const stub = new StubProvider()
@@ -188,6 +222,24 @@ describe('useDeploy', () => {
     expect(d.mode.value).toBe('upgrade')
     expect(d.plan.value?.totalSize).toBe(40_041n)
     expect(d.plan.value?.payloadHash.toString()).toBe(hashOf(encodeUpgradeCall(Hash.parse('11'.repeat(32)), MODULE)))
+    expect(d.blocked.value).toBe(false)
+  })
+
+  it('has the contract and the module of an upgrade checked, and neither for a deploy', async () => {
+    mockReads()
+    const preflight = vi.fn(async () => [{ kind: 'sameModule' as const, message: 'x' }])
+    setDeployService({ preflight, journal: async () => null } as unknown as DeployService)
+    const d = useDeploy()
+    d.configureUpgrade('11'.repeat(32))
+    await d.loadModule(file(MODULE))
+    await d.buildPlan(1)
+    const codeHash = d.moduleHash.value
+    expect(preflight).toHaveBeenLastCalledWith(expect.objectContaining({ upgrade: { contractId: '11'.repeat(32), codeHash } }))
+    expect(d.blocked.value).toBe(true)
+    d.configureUpgrade(null)
+    await d.loadModule(file(MODULE))
+    await d.buildPlan(1)
+    expect(preflight).toHaveBeenLastCalledWith(expect.objectContaining({ upgrade: undefined }))
   })
 
   it("checks the payload against the domain's max_chunked_payload", async () => {
@@ -267,6 +319,7 @@ describe('useDeploy', () => {
           return []
         },
         matches: () => true,
+        finishedLate: async () => null,
         journal: async (id: string) => {
           calls.journal.push(id)
           return stored ? ({ id, domainId: 2, steps: stored }) as never : null
@@ -483,6 +536,105 @@ describe('useDeploy', () => {
       expect(d.upgradeContractId.value).toBe(B)
       await d.send()
       expect(sends()).toEqual([])
+    })
+
+    /** A stored deploy whose finalize the journal takes for failed. `arrive` puts that finalize on L1. */
+    async function lateFinalize() {
+      let blocks: unknown[] = []
+      mockReads({ blocks: () => blocks })
+      const svc = live()
+      const d = useDeploy()
+      await d.loadModule(file(MODULE))
+      await d.buildPlan(1)
+      const stored = await svc.begin(d.reviewed.value!)
+      stored.steps.forEach((s, i) => Object.assign(s, { status: 'published', hash: String(i).padStart(64, '0') }))
+      Object.assign(stored.steps[stored.steps.length - 1], { status: 'failed', hash: undefined, error: 'late' })
+      await svc.save(stored)
+      const { data } = SettlementWriteService.getInstance().finalize(1, d.plan.value!)
+      const arrive = () => (blocks = [{ hash: Hash.parse('fe'.repeat(32)), toAddress: SETTLEMENT_ADDRESS, data }])
+      return { d, svc, stored, arrive, blocks: () => blocks }
+    }
+
+    it('leaves a finalize that a replaced review found for the next review to find', async () => {
+      const { d, svc, arrive } = await lateFinalize()
+      arrive()
+      const find = svc.finishedLate.bind(svc)
+      let go: () => void = () => undefined
+      vi.spyOn(svc, 'finishedLate').mockImplementationOnce(async (...args) => {
+        await new Promise<void>((resolve) => (go = resolve))
+        return find(...args)
+      })
+      const first = d.buildPlan(1)
+      await vi.waitFor(() => expect(svc.finishedLate).toHaveBeenCalled())
+      d.clearPlan()
+      go()
+      await first
+      expect((await svc.journals())[0].steps.at(-1)?.status).toBe('failed')
+      await d.buildPlan(1)
+      expect([d.step.value, (await svc.journals())[0].steps.at(-1)?.status]).toEqual([5, 'published'])
+      expect(sends()).toEqual([])
+      d.reset()
+    })
+
+    it('says nothing of a new plan when a retry finds the finalize, though the price has changed', async () => {
+      const { d, stored, arrive, blocks } = await lateFinalize()
+      Object.assign(d.journal, { value: stored })
+      d.step.value = 4
+      d.phase.value = 'failed'
+      arrive()
+      mockReads({ blocks, periphery: { znnPerByteOfPayload: 200n } })
+      await d.retry()
+      expect([d.step.value, d.phase.value, d.error.value]).toEqual([5, 'submitted', null])
+      d.reset()
+    })
+
+    it('offers no send when it cannot look for the finalize', async () => {
+      const { d, svc } = await lateFinalize()
+      vi.spyOn(svc, 'finishedLate').mockRejectedValue(new Error('The node does not answer.'))
+      await d.buildPlan(1)
+      expect([d.reviewed.value, d.error.value]).toEqual([null, 'The node does not answer.'])
+      await d.send()
+      expect(sends()).toEqual([])
+      d.reset()
+    })
+
+    it('goes to the result instead of a review when the finalize is on L1 after all', async () => {
+      const { d, svc, stored, arrive, blocks } = await lateFinalize()
+      await d.buildPlan(1)
+      expect([d.step.value, d.journal.value]).toEqual([3, null])
+      arrive()
+      // A journal that is not this plan's says nothing about it.
+      await svc.save({ ...stored, domainId: 2 })
+      await d.buildPlan(1)
+      expect(d.step.value).toBe(3)
+      await svc.save(stored)
+      // It holds for an account that could not pay for another deploy, too.
+      mockReads({ balance: 1n, blocks })
+      await d.buildPlan(1)
+      expect([d.step.value, d.phase.value, d.problems.value]).toEqual([5, 'submitted', []])
+      expect(d.journal.value?.steps[stored.steps.length - 1]).toMatchObject({ status: 'published', hash: 'fe'.repeat(32), foundAs: 'fe'.repeat(32) })
+      expect(sends()).toEqual([])
+      d.reset()
+    })
+
+    it('offers no send while the review is still built', async () => {
+      mockReads()
+      const svc = live()
+      const d = useDeploy()
+      d.configureUpgrade(A)
+      await d.loadModule(file(MODULE))
+      let go: () => void = () => undefined
+      vi.spyOn(svc, 'journal')
+        .mockResolvedValueOnce(null)
+        .mockImplementationOnce(() => new Promise((resolve) => (go = () => resolve(null))))
+      d.step.value = 3
+      const built = d.buildPlan(1)
+      await vi.waitFor(() => expect(d.plan.value).not.toBeNull())
+      expect(d.blocked.value).toBe(true)
+      go()
+      await built
+      expect(d.blocked.value).toBe(false)
+      d.reset()
     })
 
     it('keeps the plan for the same target and ignores a new target while sending', async () => {
