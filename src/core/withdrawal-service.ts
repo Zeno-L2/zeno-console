@@ -6,6 +6,8 @@ import type { OutboxCheck, WithdrawalList, WithdrawalReads } from './withdrawal-
 import { SettlementWriteService } from './settlement-write-service'
 import type { WalletProviderService } from './wallet-provider-service'
 import { lazyWallet } from './wallet-loader'
+import { liveLedger } from './tracker-ledger'
+import type { TrackerLedger } from './tx-tracker-service'
 
 const fromHex = (hex: string): Uint8Array => Uint8Array.from(Buffer.from(hex, 'hex'))
 
@@ -14,9 +16,10 @@ export interface WithdrawalDeps {
   reads: WithdrawalReads
   writer: Pick<SettlementWriteService, 'relayMessage' | 'releaseWithdrawals'>
   wallet: Pick<WalletProviderService, 'send'>
+  ledger: TrackerLedger
 }
 
-/** Raised when a relay is refused before any send. */
+/** Raised when a relay or a release is refused before any send. */
 export class RelayRefusedError extends Error {
   constructor(message: string) {
     super(message)
@@ -24,7 +27,7 @@ export class RelayRefusedError extends Error {
   }
 }
 
-/** Settlement has relaying paused for the domain at the click. */
+/** Settlement has relaying paused for the domain at the click, and releases with it. */
 export class RelayPausedError extends RelayRefusedError {
   constructor(message: string) {
     super(message)
@@ -45,7 +48,7 @@ export class WithdrawalService {
     return this.reader.list(domainId, recipient)
   }
 
-  /** True when relay sends are paused for the domain, globally or for it alone. */
+  /** True when relays and releases are paused for the domain, globally or for it alone. */
   relayPaused(domainId: number): Promise<boolean> {
     return this.reader.relayPaused(domainId)
   }
@@ -122,8 +125,31 @@ export class WithdrawalService {
     return hashOf(await this.deps.wallet.send(template, signer))
   }
 
-  /** The permissionless crank that pays out the withdrawals whose delay has passed. */
+  /** True once Settlement has received the send at `hash`, whether it accepted or refused it. */
+  async received(hash: string): Promise<boolean> {
+    return (await this.deps.ledger.getSend(hash))?.received === true
+  }
+
+  /** True while Settlement holds a withdrawal of the domain for release. */
+  async hasQueued(domainId: number): Promise<boolean> {
+    return (await this.deps.reads.getReleaseQueue(domainId, 0, 1)).list.length > 0
+  }
+
+  /**
+   * The permissionless crank that pays out the oldest queued withdrawals
+   * of a domain. Settlement refuses it while relaying is paused and while
+   * the queue is empty, so both are read first: it throws
+   * `RelayPausedError` or `RelayRefusedError` and sends nothing.
+   */
   async release(domainId: number, signer: string): Promise<string> {
+    if (await this.relayPaused(domainId)) {
+      throw new RelayPausedError(
+        'Settlement has relaying paused for this domain, so it would refuse this release. Release the queue once the pause ends.'
+      )
+    }
+    if (!(await this.hasQueued(domainId))) {
+      throw new RelayRefusedError('No withdrawal of this domain waits for release, so Settlement would refuse this send.')
+    }
     return hashOf(await this.deps.wallet.send(this.deps.writer.releaseWithdrawals(domainId), signer))
   }
 }
@@ -138,5 +164,6 @@ export function createWithdrawalService(deps: Pick<WithdrawalDeps, 'gateway' | '
     ...deps,
     writer: SettlementWriteService.getInstance(),
     wallet: lazyWallet,
+    ledger: liveLedger(),
   })
 }

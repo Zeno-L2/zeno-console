@@ -3,20 +3,31 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
 import { TooltipProvider } from 'nom-ui-vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { SettlementService, useSettings } from '@/core'
+import { Hash, SettlementTimeChallenge } from 'znn-typescript-sdk'
+import { SettlementService, ZenonService, useNetwork, useSettings } from '@/core'
 import { fakeZenonService } from '../../test/rpc-fixture'
 import { DEVNET_ADMIN, connectWallet, disconnectWallet, setNodeChain } from '@/core/composables/call-test-helpers'
 import { useNavItems } from '@/nav'
-import { NETWORK_RULES } from '@/config'
+import { BLOCK_TIME_SECONDS, NETWORK_RULES } from '@/config'
 import { actionFor } from '@/core/admin-actions'
 import { AdminSendError } from '@/core/admin-service'
 import { setAdminService } from '@/core/composables/useAdmin'
 import type { AdminService } from '@/core/admin-service'
 import Admin from './Admin.vue'
 
+let height = 1000
+const mounted: { unmount(): void }[] = []
+
 async function render() {
+  // The page polls the node for its height; the node stays on the chain the test set.
+  const chainIdentifier = useNetwork().nodeChainId.value ?? undefined
+  vi.spyOn(ZenonService, 'getInstance').mockReturnValue({
+    ensureInitialized: async () => undefined,
+    getZenon: () => ({ ledger: { getFrontierMomentum: async () => ({ height, chainIdentifier }) } }),
+  } as never)
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { render: () => null } }] })
   const wrapper = mount({ render: () => h(TooltipProvider, null, () => h(Admin)) }, { global: { plugins: [router] } })
+  mounted.push(wrapper)
   await flushPromises()
   return wrapper
 }
@@ -27,6 +38,9 @@ describe('Admin page', () => {
     vi.spyOn(SettlementService, 'getInstance').mockReturnValue(new SettlementService(service))
   })
   afterEach(async () => {
+    // A page left mounted would keep polling the node.
+    mounted.splice(0).forEach((w) => w.unmount())
+    vi.useRealTimers()
     await useSettings().reset()
     await disconnectWallet()
     await setNodeChain(null)
@@ -37,13 +51,13 @@ describe('Admin page', () => {
   const HASH = 'cd'.repeat(32)
   const texts = { znnPerByteOfPayload: '100', znnPerByteOfState: '200', fallbackDelay: '10' }
 
-  /** An AdminService whose send and pause run `send`. */
-  function fakeAdmin(send: () => Promise<string>) {
+  /** An AdminService whose send and pause run `send`, and whose saved proposals come from `saved`. */
+  function fakeAdmin(send: () => Promise<string>, saved: (key: string) => Promise<unknown> = async () => null) {
     setAdminService({
       parse: (a: ReturnType<typeof actionFor>, t: Record<string, string>) => ({ params: a.parse(t as never, NETWORK_RULES[69]), hashed: { key: 'k', hash: 'h' } }),
       send,
       pause: send,
-      saved: async () => null,
+      saved,
     } as unknown as AdminService)
   }
 
@@ -83,6 +97,81 @@ describe('Admin page', () => {
     expect(w.find('[data-slot="pause-panel"]').exists()).toBe(true)
     expect(w.find('[data-slot="pause-table"]').exists()).toBe(true)
     expect(w.find('[data-slot="admin-action"]').exists()).toBe(true)
+  })
+
+  it('counts a pending challenge down with each momentum', async () => {
+    const settlement = SettlementService.getInstance()
+    vi.spyOn(settlement, 'getFrontierHeight').mockImplementation(async () => height)
+    vi.spyOn(settlement, 'getTimeChallenges').mockResolvedValue({
+      count: 1,
+      list: [new SettlementTimeChallenge('SetPeripheryConfig', Hash.parse(HASH), height - 4, height + 2, height + 1000, false)],
+    } as never)
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const w = await render()
+    const remaining = () => w.find('[data-slot="time-challenges"]').text()
+    expect(remaining()).toContain('2 momentums')
+    for (const want of ['1 momentums', 'Ready to apply']) {
+      height++
+      await vi.advanceTimersByTimeAsync(BLOCK_TIME_SECONDS * 1000)
+      await flushPromises()
+      expect(remaining()).toContain(want)
+    }
+  })
+
+  describe('Open on a pending challenge', () => {
+    const ASSET = '00'.repeat(22) + '14e66318c6318c6318c6'
+    const LIMIT = { domainId: '3', assetId: ASSET, maxBatchWithdrawal: '500' }
+    const values = (w: Awaited<ReturnType<typeof render>>) =>
+      Object.fromEntries(w.findAll('[data-slot="admin-action"] input').map((i) => [i.attributes('id')!.slice(2), (i.element as HTMLInputElement).value]))
+    const scrolled = vi.fn()
+
+    /** The page over two pending challenges, with `saved` as what this browser sent. */
+    async function renderWith(saved: (key: string) => Promise<unknown>) {
+      const pending = (key: string) => new SettlementTimeChallenge(key, Hash.parse(HASH), 990, 1100, 2100, false)
+      vi.spyOn(SettlementService.getInstance(), 'getTimeChallenges').mockResolvedValue({
+        count: 2,
+        list: [pending(`SetAssetConfig/3/${ASSET}`), pending('SetDomainConfig/4')],
+      } as never)
+      await setNodeChain(69)
+      await connectWallet(DEVNET_ADMIN)
+      fakeAdmin(async () => HASH, saved)
+      const w = await render()
+      scrolled.mockReset()
+      w.find('[data-slot="admin-action"]').element.parentElement!.scrollIntoView = scrolled
+      const open = async (row: number) => {
+        await w.findAll('[data-slot="time-challenges"] button')[row].trigger('click')
+        await flushPromises()
+      }
+      return { w, open }
+    }
+
+    it('brings its form into view with the domain and asset it names', async () => {
+      const { w, open } = await renderWith(async () => ({ texts: LIMIT, hash: 'ef'.repeat(32) }))
+      await open(0)
+      expect(w.find('[data-slot="admin-action"]').text()).toContain('Set an asset limit')
+      expect(values(w)).toEqual({ domainId: '3', assetId: ASSET, maxBatchWithdrawal: '' })
+      expect(scrolled).toHaveBeenCalledTimes(1)
+    })
+
+    it('fills in every value when this browser sent the proposal', async () => {
+      const { w, open } = await renderWith(async (key) => (key.startsWith('SetAssetConfig') ? { texts: LIMIT, hash: HASH } : null))
+      await open(0)
+      expect(values(w)).toEqual(LIMIT)
+    })
+
+    it('keeps the values of an earlier Open out of the form of a later one', async () => {
+      const waiting: ((saved: unknown) => void)[] = []
+      const { w, open } = await renderWith((key) =>
+        key.startsWith('SetAssetConfig') ? new Promise((resolve) => waiting.push(resolve)) : Promise.resolve(null)
+      )
+      await open(0)
+      await open(1)
+      waiting.forEach((resolve) => resolve({ texts: LIMIT, hash: HASH }))
+      await flushPromises()
+      expect(values(w)).toEqual({ domainId: '4', withdrawalDelay: '', runtimeUpgradeDelay: '' })
+    })
   })
 
   it('shows a lifted pause as a cooldown from the network cooldown on the admin page', async () => {

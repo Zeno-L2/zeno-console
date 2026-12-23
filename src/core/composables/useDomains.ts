@@ -14,7 +14,20 @@ const error = ref<string | null>(null)
 
 // Only the latest load may write state, so a slow read of a previous node cannot overwrite it.
 let requestId = 0
+let isRefreshing = false
 let watching = false
+
+async function readAll(): Promise<SettlementDomainInfo[]> {
+  const service = SettlementService.getInstance()
+  const all: SettlementDomainInfo[] = []
+  for (let page = 0; ; page++) {
+    const result = await service.getDomains(page, PAGE_SIZE)
+    all.push(...result.list)
+    if (result.list.length === 0 || all.length >= result.count) return all
+  }
+}
+
+const reasonOf = (err: unknown) => (err instanceof Error ? err.message : 'Failed to load the domains')
 
 async function load() {
   const id = ++requestId
@@ -22,22 +35,40 @@ async function load() {
   isLoading.value = true
   error.value = null
   try {
-    const service = SettlementService.getInstance()
-    const all: SettlementDomainInfo[] = []
-    for (let page = 0; ; page++) {
-      const result = await service.getDomains(page, PAGE_SIZE)
-      all.push(...result.list)
-      if (result.list.length === 0 || all.length >= result.count) break
-    }
+    const all = await readAll()
     if (id !== requestId) return
     domains.value = all
     isLoaded.value = true
   } catch (err) {
     if (id !== requestId) return
-    error.value = err instanceof Error ? err.message : 'Failed to load the domains'
+    error.value = reasonOf(err)
     console.error('Failed to load the domains:', err)
   } finally {
     if (id === requestId) isLoading.value = false
+  }
+}
+
+/**
+ * Reads the list again without taking it off the screen, for a domain
+ * registered since and for the inputs each has received. A read that
+ * fails keeps the list: the caller refreshes again.
+ */
+async function refresh() {
+  if (isLoading.value || isRefreshing) return
+  const id = requestId
+  isRefreshing = true
+  try {
+    const all = await readAll()
+    if (id !== requestId) return
+    domains.value = all
+    isLoaded.value = true
+    error.value = null
+  } catch (err) {
+    // With no list on screen, the reason is, and it may be another one by now.
+    if (id === requestId && !isLoaded.value) error.value = reasonOf(err)
+    console.error('Failed to refresh the domains:', err)
+  } finally {
+    isRefreshing = false
   }
 }
 
@@ -64,5 +95,5 @@ export function useDomains() {
     return ids.length > 0 ? Math.min(...ids) : settings.value.domainId
   })
 
-  return { domains, defaultDomainId, isLoaded, isLoading, error, load }
+  return { domains, defaultDomainId, isLoaded, isLoading, error, load, refresh }
 }

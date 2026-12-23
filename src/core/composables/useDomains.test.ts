@@ -99,6 +99,73 @@ describe('useDomains', () => {
     expect(d.domains.value.map((x) => x.domainId)).toEqual([2])
   })
 
+  it('refreshes the list without taking it off the screen', async () => {
+    register([1])
+    const d = useDomains()
+    await d.load()
+    register([1, 2])
+    const refreshing = d.refresh()
+    expect(d.isLoaded.value).toBe(true)
+    expect(d.isLoading.value).toBe(false)
+    expect(d.domains.value).toHaveLength(1)
+    await refreshing
+    expect(d.domains.value.map((x) => x.domainId)).toEqual([1, 2])
+    expect(d.isLoaded.value).toBe(true)
+  })
+
+  it('keeps the list when a refresh fails, and a later one makes up for a load that failed', async () => {
+    register([1])
+    const d = useDomains()
+    await d.load()
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const down = { getDomains: vi.fn().mockRejectedValue(new Error('node unreachable')) }
+    vi.spyOn(SettlementService, 'getInstance').mockReturnValue(down as never)
+    await d.refresh()
+    expect(d.domains.value).toHaveLength(1)
+    expect([d.isLoaded.value, d.error.value]).toEqual([true, null])
+
+    await d.load()
+    expect([d.isLoaded.value, d.error.value]).toEqual([false, 'node unreachable'])
+    down.getDomains.mockRejectedValue(new Error('no such method'))
+    await d.refresh()
+    expect([d.isLoaded.value, d.error.value]).toEqual([false, 'no such method'])
+    register([3])
+    await d.refresh()
+    expect(d.domains.value.map((x) => x.domainId)).toEqual([3])
+    expect([d.isLoaded.value, d.error.value]).toEqual([true, null])
+  })
+
+  it('does not refresh during a load or another refresh, and drops a refresh a load overtakes', async () => {
+    const answers: ((ids: number[]) => void)[] = []
+    const getDomains = vi.fn(
+      () => new Promise((resolve) => answers.push((ids) => resolve({ count: ids.length, list: ids.map(domain) })))
+    )
+    vi.spyOn(SettlementService, 'getInstance').mockReturnValue({ getDomains } as never)
+    const d = useDomains()
+    const first = d.load()
+    await d.refresh()
+    expect(getDomains).toHaveBeenCalledTimes(1)
+    answers[0]([1])
+    await first
+
+    const refreshing = d.refresh()
+    await d.refresh()
+    expect(getDomains).toHaveBeenCalledTimes(2)
+    const second = d.load()
+    answers[2]([5])
+    await second
+    answers[1]([1, 2])
+    await refreshing
+    expect(d.domains.value.map((x) => x.domainId)).toEqual([5])
+    expect(d.error.value).toBeNull()
+
+    const last = d.refresh()
+    expect(getDomains).toHaveBeenCalledTimes(4)
+    answers[3]([5, 6])
+    await last
+    expect(d.domains.value.map((x) => x.domainId)).toEqual([5, 6])
+  })
+
   it('reloads when the L1 node changes', async () => {
     const getDomains = register([1, 2])
     const d = useDomains()

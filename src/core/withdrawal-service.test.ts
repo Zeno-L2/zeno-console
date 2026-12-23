@@ -61,6 +61,8 @@ interface Rig {
     batchMissing: boolean
     batchReads: number
     proofReads: number
+    /** What the node holds of each send. */
+    sends: Record<string, { received: boolean; refused?: boolean; createsInput: boolean }>
   }
 }
 
@@ -95,9 +97,11 @@ function rig(): Rig {
     batchMissing: false,
     batchReads: 0,
     proofReads: 0,
+    sends: {},
   }
   const writer = new SettlementWriteService({ getZenon: () => Zenon.getInstance(), ensureInitialized: async () => undefined })
   const deps: WithdrawalDeps = {
+    ledger: { getSend: async (hash) => state.sends[hash] ?? null },
     gateway: {
       client: async () =>
         ({
@@ -334,8 +338,38 @@ describe('WithdrawalService relay', () => {
 describe('WithdrawalService.release', () => {
   it('sends the ReleaseWithdrawals crank', async () => {
     const r = rig()
+    r.state.queue = [ID0]
+    expect(await r.service.hasQueued(1)).toBe(true)
     await r.service.release(1, SIGNER)
     expect(Buffer.from(r.sent[0].data).toString('hex').startsWith(sighash('ReleaseWithdrawals'))).toBe(true)
     expect(r.signers).toEqual([SIGNER])
+  })
+
+  it('sends nothing while the queue is empty, which Settlement refuses', async () => {
+    const r = rig()
+    expect(await r.service.hasQueued(1)).toBe(false)
+    const refused = r.service.release(1, SIGNER)
+    await expect(refused).rejects.toThrow(RelayRefusedError)
+    await expect(refused).rejects.toThrow('No withdrawal of this domain waits for release')
+    expect(r.sent).toEqual([])
+  })
+
+  it('sends nothing while relaying is paused, which Settlement refuses too', async () => {
+    const r = rig()
+    r.state.queue = [ID0]
+    r.state.pause = { global: { relayPaused: true, relayEndHeight: 200 }, domains: [] }
+    const refused = r.service.release(1, SIGNER)
+    await expect(refused).rejects.toThrow(RelayPausedError)
+    await expect(refused).rejects.toThrow('it would refuse this release')
+    expect(r.sent).toEqual([])
+  })
+
+  it('says whether Settlement received a send, accepted or refused', async () => {
+    const r = rig()
+    r.state.sends = { ab: { received: false, createsInput: false }, cd: { received: true, refused: true, createsInput: false }, ef: { received: true, refused: false, createsInput: false } }
+    expect(await r.service.received('missing')).toBe(false)
+    expect(await r.service.received('ab')).toBe(false)
+    expect(await r.service.received('cd')).toBe(true)
+    expect(await r.service.received('ef')).toBe(true)
   })
 })

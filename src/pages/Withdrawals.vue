@@ -25,7 +25,7 @@ import {
   TableRow,
 } from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
-import { WITHDRAWAL_STATE_LABEL, describeAsset, useDomains } from '@/core'
+import { WITHDRAWAL_STATE_LABEL, describeAsset, useDomains, useLiveHead, useMomentumTick } from '@/core'
 import { VerificationBadge } from '@/components'
 import DomainSelect from '@/components/DomainSelect.vue'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
@@ -60,6 +60,18 @@ watch(
   }
 )
 
+// Every state but these two can change with the next momentum: a batch becomes final, or
+// Settlement receives a relay or a release.
+const moving = computed(() => w.withdrawals.value.some((x) => x.state !== 'released' && x.state !== 'refused'))
+const refresh = () => w.refresh(domainId.value, recipient.value)
+useMomentumTick(() => {
+  if (moving.value || w.loadError.value || w.isStale.value) refresh()
+  // A release needs no list.
+  if (!moving.value) w.refreshRelease(domainId.value)
+})
+// A new batch can bring new withdrawals.
+useLiveHead(domainId, refresh)
+
 // The send carries the domain of the click. The reload uses the page's current domain.
 async function relay(outboxId: string) {
   await w.relay(domainId.value, outboxId)
@@ -74,6 +86,12 @@ const emptyText = computed(() => {
   return recipient.value ? 'No withdrawals are addressed to this address.' : 'No withdrawals in this domain.'
 })
 const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'queued').length)
+
+const releaseSent = computed(() => w.releasesSent.value.has(domainId.value))
+// Settlement refuses any other release, and it would still cost plasma.
+const canRelease = computed(
+  () => wallet.isConnected.value && w.hasQueued.value && !w.relayPaused.value && !w.isReleasing.value && !releaseSent.value
+)
 </script>
 
 <template>
@@ -87,8 +105,8 @@ const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'que
           <Label for="withdrawals-mine">Mine only</Label>
         </div>
       </div>
-      <Button variant="outline" :disabled="w.isReleasing.value || !wallet.isConnected.value" @click="w.release(domainId)">
-        {{ w.isReleasing.value ? 'Waiting for wallet' : 'Release withdrawals' }}
+      <Button variant="outline" :disabled="!canRelease" @click="w.release(domainId)">
+        {{ w.isReleasing.value ? 'Waiting for wallet' : releaseSent ? 'Release sent' : 'Release withdrawals' }}
       </Button>
     </div>
 
@@ -104,24 +122,31 @@ const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'que
       <TriangleAlertIcon />
       <div>
         <AlertTitle>Relaying is paused</AlertTitle>
-        <AlertDescription>Settlement rejects relays for this domain until the administrator lifts the pause.</AlertDescription>
+        <AlertDescription>
+          Settlement rejects relays and releases for this domain while the pause lasts. The
+          <RouterLink to="/network" class="underline">Network page</RouterLink> shows when it ends at the latest.
+        </AlertDescription>
       </div>
     </Alert>
 
     <p v-if="w.error.value" role="alert" class="text-sm text-destructive" data-slot="withdrawal-error">{{ w.error.value }}</p>
+    <p v-if="w.loadError.value" role="alert" class="text-sm text-destructive" data-slot="withdrawal-load-error">{{ w.loadError.value }}</p>
     <p v-if="w.lastHash.value" class="text-sm" data-slot="withdrawal-sent">
       Sent.
       <RouterLink :to="`/tx/${w.lastHash.value}`" class="font-mono text-xs break-all underline">{{ w.lastHash.value }}</RouterLink>
     </p>
 
-    <Card>
+    <Card v-if="!w.loadError.value">
       <CardHeader>
         <CardTitle>Withdrawals</CardTitle>
         <CardDescription>
-          A relay registers a withdrawal with Settlement. After the domain's delay, anyone can release
-          the queue. <span class="font-mono tabular-nums">{{ relayable }}</span> ready to relay,
-          <span class="font-mono tabular-nums">{{ awaitingFinality }}</span> waiting for finality,
-          <span class="font-mono tabular-nums">{{ queued }}</span> queued.
+          A withdrawal can be relayed once its batch is final. The relay registers it with Settlement, and
+          anyone can then release the queue.
+          <span v-if="w.withdrawals.value.length > 0" data-slot="withdrawal-counts">
+            <span class="font-mono tabular-nums">{{ relayable }}</span> ready to relay,
+            <span class="font-mono tabular-nums">{{ awaitingFinality }}</span> waiting for finality,
+            <span class="font-mono tabular-nums">{{ queued }}</span> queued.
+          </span>
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -157,10 +182,10 @@ const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'que
                 <Button
                   v-if="x.state === 'relayable'"
                   size="sm"
-                  :disabled="w.relayPaused.value || w.busyId.value !== null || !wallet.isConnected.value"
+                  :disabled="w.relayPaused.value || w.busyId.value !== null || w.relaysSent.value.has(x.item.outboxId) || !wallet.isConnected.value"
                   @click="relay(x.item.outboxId)"
                 >
-                  {{ w.busyId.value === x.item.outboxId ? 'Waiting for wallet' : 'Relay' }}
+                  {{ w.busyId.value === x.item.outboxId ? 'Waiting for wallet' : w.relaysSent.value.has(x.item.outboxId) ? 'Relay sent' : 'Relay' }}
                 </Button>
               </TableCell>
             </TableRow>

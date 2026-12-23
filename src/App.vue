@@ -45,8 +45,8 @@ watch(
   () => panel.value?.scrollTo({ top: 0 })
 )
 
-// Keeps the momentum height in the top bar current
-useMomentumTick(() => {})
+// Keeps the momentum height in the top bar current, and the domains every page reads from one list
+useMomentumTick(() => domains.refresh())
 
 onMounted(async () => {
   collapsed.value = (await storageService.get<boolean>(STORAGE_KEY_SIDEBAR_COLLAPSED)) ?? false

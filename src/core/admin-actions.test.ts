@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Hash, SettlementTimeChallenge, settlement } from 'znn-typescript-sdk'
 import { NETWORK_RULES } from '../config'
-import { TIMED_ACTIONS, actionFor, canExecute, delayText, evaluateProposal, executeProblem, hashOf, runtimeConfigProblem } from './admin-actions'
+import { TIMED_ACTIONS, actionFor, canExecute, challengeKeyOf, delayText, evaluateProposal, executeProblem, hashOf, runtimeConfigProblem } from './admin-actions'
 
 const R1 = NETWORK_RULES[1]
 const R69 = NETWORK_RULES[69]
@@ -329,6 +329,19 @@ describe('admin actions', () => {
       const a = actionFor('SetAssetConfig')
       const h = hashOf(a, a.parse({ domainId: '3', assetId: ASSET, maxBatchWithdrawal: '1' }, R1))
       expect(h.key).toBe(`SetAssetConfig/3/${ASSET}`)
+    })
+
+    it.each([
+      ['SetPeripheryConfig', {}, 'SetPeripheryConfig'],
+      ['SetDomainConfig', { domainId: '3' }, 'SetDomainConfig/3'],
+      ['SetApprovedDAModes', { domainId: '3', modes: 'x' }, 'SetApprovedDAModes/3'],
+      ['RegisterDomain', { domainId: '3' }, 'RegisterDomain/3'],
+      ['SetAssetConfig', { domainId: '3', assetId: ASSET }, `SetAssetConfig/3/${ASSET}`],
+      ['SetAssetConfig', { domainId: '3' }, null],
+      ['SetAssetConfig', { assetId: ASSET }, null],
+      ['SetDomainConfig', { domainId: 'x', withdrawalDelay: '40' }, null],
+    ] as const)('keys %s from %j alone', (method, texts, key) => {
+      expect(challengeKeyOf(actionFor(method), texts as Record<string, string>)).toBe(key)
     })
 
     it('changes the hash when a value changes and keeps the key', () => {

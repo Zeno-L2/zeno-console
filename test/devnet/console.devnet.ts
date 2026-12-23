@@ -373,7 +373,7 @@ describe(
       // step acts only on the one its own withdraw adds.
       const w = useWithdrawals()
       await w.load(DOMAIN, accountNine)
-      expect(w.error.value).toBeNull()
+      expect(w.loadError.value).toBeNull()
       const outboxesBefore = new Set(w.withdrawals.value.map((x) => x.item.outboxId))
       await call.send()
       expect(call.error.value).toBeNull()

@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
 import { RouterView, createMemoryHistory, createRouter } from 'vue-router'
-import { STORAGE_KEY_SETTINGS, STORAGE_KEY_SIDEBAR_COLLAPSED, STORAGE_KEY_WALLET_CONNECTED } from '@/config'
+import { BLOCK_TIME_SECONDS, STORAGE_KEY_SETTINGS, STORAGE_KEY_SIDEBAR_COLLAPSED, STORAGE_KEY_WALLET_CONNECTED } from '@/config'
 import { storageService } from '@/core/storage/storage-service'
-import { GatewayService, SettlementService, useNetwork, useSettings } from '@/core'
+import { GatewayService, SettlementService, useDomains, useNetwork, useSettings } from '@/core'
 import { useDomainHeads } from '@/core'
 import { call } from '../test/replay-client'
 import { anyRoute, useFakeNode } from '../test/helpers'
@@ -152,6 +152,27 @@ describe('App', () => {
     await wallet.disconnect()
     delete window.zenon
     network.isInitialized.value = false
+  })
+
+  it('reads the domain list again with a new momentum', async () => {
+    let height = 1000
+    const node = useFakeNode()
+    node.getZenon = () => ({ ledger: { getFrontierMomentum: async () => ({ height }) } })
+    let ids = [1]
+    vi.spyOn(SettlementService, 'getInstance').mockReturnValue({
+      getDomains: async () => ({ count: ids.length, list: ids.map((domainId) => ({ domainId })) }),
+    } as never)
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const { wrapper } = await mountApp('/x', [{ path: '/x', component: Page }])
+    const { domains } = useDomains()
+    await vi.waitFor(() => expect(domains.value.map((d) => d.domainId)).toEqual([1]))
+    ids = [1, 2]
+    height++
+    await vi.advanceTimersByTimeAsync(BLOCK_TIME_SECONDS * 1000)
+    await flushPromises()
+    expect(domains.value.map((d) => d.domainId)).toEqual([1, 2])
+    wrapper.unmount()
+    vi.useRealTimers()
   })
 
   it('sends no provider request until Connect is clicked', async () => {
