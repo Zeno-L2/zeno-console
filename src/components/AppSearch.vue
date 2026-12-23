@@ -31,12 +31,13 @@ async function submit(value: string) {
 </script>
 
 <template>
+  <!-- The error hangs below the field without taking room, and a phone breaks it into two lines or three. -->
   <SearchInput
     v-model="query"
     placeholder="Address, hash or batch number"
     :loading="isSearching"
     :error="error"
-    class="hidden w-56 md:block lg:w-72"
+    :class="error ? 'max-md:mb-14' : undefined"
     data-slot="app-search"
     @update:model-value="error = null"
     @submit="submit"

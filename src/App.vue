@@ -118,7 +118,7 @@ async function handleNetworkConfigChange(chainId: number, networkId: number) {
         </div>
 
         <div class="ml-auto flex items-center gap-0.5 sm:gap-2">
-          <AppSearch />
+          <AppSearch class="hidden w-56 md:block lg:w-72" />
           <WalletButton />
           <Popover>
             <PopoverTrigger as-child>

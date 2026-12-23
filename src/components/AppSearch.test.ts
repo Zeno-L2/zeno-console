@@ -46,6 +46,11 @@ describe('AppSearch', () => {
     })
     const { wrapper } = await search(HASH)
     expect(wrapper.text()).toContain('No matching send hash, contract, outbox message, batch or address')
+    // Room for the message on a phone, until the text changes.
+    expect(wrapper.find('form').classes()).toContain('max-md:mb-14')
+    await wrapper.find('input').setValue('ab')
+    expect(wrapper.text()).not.toContain('No matching')
+    expect(wrapper.find('form').classes()).not.toContain('max-md:mb-14')
     wrapper.unmount()
   })
 
