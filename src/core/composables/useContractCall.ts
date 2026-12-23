@@ -4,6 +4,7 @@ import { Hash, ZNN_ZTS, settlement } from 'znn-typescript-sdk'
 import { prepareCall } from 'zeno-client'
 import type { ContractFeatures, ContractInterface, SimulateResult, TagName } from 'zeno-client'
 import { readDeposit } from '../deposit'
+import { limitsOf } from '../domain-limits'
 import { GatewayService } from '../gateway-service'
 import { InterfaceResolver } from '../interface-resolver'
 import { describeSimulation } from '../receipt'
@@ -11,6 +12,7 @@ import { parseArgs } from '../arg-parser'
 import type { ReceiptDetails } from '../receipt'
 import { SettlementWriteService } from '../settlement-write-service'
 import { loadWallet } from '../wallet-loader'
+import { useDomains } from './useDomains'
 import { useWalletProvider } from './useWalletProvider'
 
 /** The address a read is simulated from when no wallet is connected. */
@@ -94,6 +96,9 @@ export function useContractCall(ctx: CallContext) {
 
   const args = computed(() => parseArgs(methodParams.value, argTexts.value))
 
+  const { domains } = useDomains()
+  const limits = computed(() => limitsOf(domains.value, ctx.domainId.value))
+
   /** The payload bytes, or the reason there are none yet. */
   const payload = computed<{ bytes: Uint8Array | null; problem: string | null }>(() => {
     let bytes: Uint8Array
@@ -110,8 +115,9 @@ export function useContractCall(ctx: CallContext) {
       if (!/^([0-9a-fA-F]{2})*$/.test(hex)) return { bytes: null, problem: 'Enter the payload as hex.' }
       bytes = fromHex(hex)
     }
-    if (bytes.length > settlement.MaxCallPayload) {
-      return { bytes: null, problem: `The payload is ${bytes.length} bytes, above MaxCallPayload ${settlement.MaxCallPayload}.` }
+    const { maxCallPayload } = limits.value
+    if (bytes.length > maxCallPayload) {
+      return { bytes: null, problem: `The payload is ${bytes.length} bytes, above MaxCallPayload ${maxCallPayload}.` }
     }
     return { bytes, problem: null }
   })
@@ -122,13 +128,14 @@ export function useContractCall(ctx: CallContext) {
     const text = plasmaLimit.value.trim()
     if (!/^\d+$/.test(text)) return { value: null, problem: 'Enter the plasma limit as a whole number.' }
     const value = BigInt(text)
-    if (value > settlement.MaxInputGas) return { value: null, problem: `The plasma limit is above MaxInputGas ${settlement.MaxInputGas}.` }
+    const { maxInputGas } = limits.value
+    if (value > maxInputGas) return { value: null, problem: `The plasma limit is above MaxInputGas ${maxInputGas}.` }
     return { value, problem: null }
   })
 
   /** The deposit in base units, or null when the form showed none. */
   const deposit = async (inputs: CallInputs) =>
-    inputs.canDeposit && inputs.depositEnabled ? readDeposit(inputs.depositToken, inputs.depositAmount) : null
+    inputs.canDeposit && inputs.depositEnabled ? readDeposit(inputs.domainId, inputs.depositToken, inputs.depositAmount) : null
 
   /** The form's values now, kept by the send or simulation. */
   function capture(bytes: Uint8Array, plasmaLimit: bigint): CallInputs {
@@ -175,7 +182,7 @@ export function useContractCall(ctx: CallContext) {
     const gas = simulation.value?.gasUsed
     if (gas === undefined || gas <= 0n || isOutdated.value) return null
     const suggested = (gas * GAS_MARGIN_PERCENT + 99n) / 100n
-    return suggested > settlement.MaxInputGas ? settlement.MaxInputGas : suggested
+    return suggested > limits.value.maxInputGas ? limits.value.maxInputGas : suggested
   })
 
   function applySuggestedPlasma() {
@@ -302,6 +309,7 @@ export function useContractCall(ctx: CallContext) {
     details,
     simulatedAt,
     isOutdated,
+    limits,
     isSimulating,
     isSending,
     error,

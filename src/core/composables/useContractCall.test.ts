@@ -8,13 +8,16 @@ import {
   connectWallet,
   disconnectWallet,
   iface,
+  runtimeConfig,
   selectorHex,
   simulation,
+  stubTakenTokens,
   useSimulateGateway,
 } from './call-test-helpers'
 import { AccountService } from '../account-service'
 import { InterfaceResolver } from '../interface-resolver'
 import { useContractCall } from './useContractCall'
+import { useDomains } from './useDomains'
 import { useSettings } from './useSettings'
 
 const features = (over: Partial<ContractFeatures> = {}): ContractFeatures => ({
@@ -117,6 +120,45 @@ describe('useContractCall', () => {
         const c = callWith(settlement.MaxCallPayload - overhead())
         expect(c.payload.value.problem).toBeNull()
         expect((c.payload.value.bytes as Uint8Array).length).toBe(settlement.MaxCallPayload)
+      })
+    })
+
+    describe('in a domain with limits of its own', () => {
+      const { domains } = useDomains()
+      beforeEach(() => {
+        domains.value = [
+          { domainId: 2, runtimeConfig: runtimeConfig({ maxCallPayload: 100, maxInputGas: 5000n }) },
+          { domainId: 3, runtimeConfig: runtimeConfig({ maxCallPayload: 16_000 }) },
+        ] as never
+      })
+      afterEach(() => {
+        domains.value = []
+      })
+      const problemOf = (domainId: number, bytes: number) => {
+        const c = make({ iface: null, domainId })
+        c.rawPayload.value = '00'.repeat(bytes)
+        return c.payload.value.problem
+      }
+
+      it('holds the payload against them, whether they are below or above the defaults', () => {
+        expect(problemOf(2, 100)).toBeNull()
+        expect(problemOf(2, 101)).toBe('The payload is 101 bytes, above MaxCallPayload 100.')
+        expect(problemOf(3, 16_000)).toBeNull()
+        expect(problemOf(1, 16_000)).toMatch(/above MaxCallPayload 8192/)
+        expect(make({ domainId: 2 }).limits.value.maxCallPayload).toBe(100)
+      })
+
+      it('holds the plasma limit and its suggestion against them', async () => {
+        const rig = useSimulateGateway()
+        rig.answers.latest = simulation({ gasUsed: 4900n })
+        const c = make({ domainId: 2 })
+        c.plasmaLimit.value = '5001'
+        expect(c.plasma.value.problem).toBe('The plasma limit is above MaxInputGas 5000.')
+        c.plasmaLimit.value = '5000'
+        expect(c.plasma.value.problem).toBeNull()
+        c.selectMethod('get')
+        await c.simulate()
+        expect(c.suggestedPlasma.value).toBe(5000n)
       })
     })
 
@@ -494,6 +536,25 @@ describe('useContractCall', () => {
       expect(c.error.value).toBe(message)
       await c.send()
       expect(c.error.value).toBe(message)
+      expect(rig.requests).toHaveLength(0)
+      expect(stub.calls.some((x) => x.method === 'sendAccountBlock')).toBe(false)
+    })
+
+    it('neither previews nor sends a deposit of a token Settlement does not take in the domain', async () => {
+      const rig = useSimulateGateway()
+      const stub = await connectWallet()
+      const taken = stubTakenTokens().mockResolvedValue(null)
+      const c = make({ domainId: 2 })
+      c.selectMethod('add')
+      c.argTexts.value = ['1']
+      c.depositEnabled.value = true
+      c.depositAmount.value = '1'
+      for (const act of [c.simulate, c.send]) {
+        c.error.value = null
+        await act()
+        expect(c.error.value).toBe('Settlement does not take ZNN in domain 2 yet: the administrator has to set a limit for it first.')
+      }
+      expect(taken.mock.calls.map((x) => x[0])).toEqual([2, 2])
       expect(rig.requests).toHaveLength(0)
       expect(stub.calls.some((x) => x.method === 'sendAccountBlock')).toBe(false)
     })

@@ -6,8 +6,9 @@ import type { ContractFeatures, ContractView } from 'zeno-client'
 import { AccountService } from '../account-service'
 import { SettlementService } from '../settlement-service'
 import type { Check } from '../verification'
-import { ADDRESS, CONTRACT_ID, connectWallet, disconnectWallet } from './call-test-helpers'
+import { ADDRESS, CONTRACT_ID, connectWallet, disconnectWallet, runtimeConfig, stubTakenTokens } from './call-test-helpers'
 import { useContractManage } from './useContractManage'
+import { useDomains } from './useDomains'
 import { useSettings } from './useSettings'
 
 const features = (over: Partial<ContractFeatures> = {}): ContractFeatures => ({
@@ -100,6 +101,7 @@ describe('useContractManage', () => {
     it('sends a deposit, a storage purchase and an ownership change to the context domain', async () => {
       vi.spyOn(SettlementService, 'getInstance').mockReturnValue({
         getPeripheryConfig: async () => ({ znnPerByteOfState: 200n }),
+        getAssetInfo: async () => ({}),
       } as never)
       expect(useSettings().settings.value.domainId).toBe(1)
       const stub = await connectWallet()
@@ -169,6 +171,29 @@ describe('useContractManage', () => {
       await m.deposit(m.ZNN, '1', settlement.MaxInputGas)
       expect(m.error.value).toBeNull()
       expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(true)
+    })
+
+    it("refuses a plasma limit above the domain's own MaxInputGas", async () => {
+      const { domains } = useDomains()
+      domains.value = [{ domainId: 2, runtimeConfig: runtimeConfig({ maxInputGas: 5000n }) }] as never
+      const stub = await connectWallet()
+      const m = make(view(), features(), 2)
+      await m.deposit(m.ZNN, '1', 5001n)
+      expect(m.error.value).toBe('The plasma limit is above MaxInputGas 5000 of domain 2.')
+      expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
+      await m.deposit(m.ZNN, '1', 5000n)
+      expect(m.error.value).toBeNull()
+      domains.value = []
+    })
+
+    it('asks Settlement for the token in the domain of the click before the wallet', async () => {
+      const stub = await connectWallet()
+      const taken = stubTakenTokens().mockResolvedValue(null)
+      const m = make(view(), features(), 2)
+      await m.deposit(m.ZNN, '1', 1000n)
+      expect(taken.mock.calls[0][0]).toBe(2)
+      expect(m.error.value).toBe('Settlement does not take ZNN in domain 2 yet: the administrator has to set a limit for it first.')
+      expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
     })
 
     it('refuses a deposit of zero and an unknown token', async () => {
@@ -249,6 +274,7 @@ describe('useContractManage', () => {
       stub.results.sendAccountBlock = { hash: 'cd'.repeat(32), address: 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7' }
       vi.spyOn(SettlementService, 'getInstance').mockReturnValue({
         getPeripheryConfig: async () => ({ znnPerByteOfState: 1n }),
+        getAssetInfo: async () => ({}),
       } as never)
       const m = make()
       for (const act of [

@@ -128,7 +128,7 @@ const receipt = computed(() => tracker.state.value?.receipt)
           </Field>
           <div class="space-y-1 text-sm">
             <p class="text-ledger text-muted-foreground">Payload</p>
-            <p class="font-mono tabular-nums">{{ call.payloadSize.value }} / {{ settlement.MaxCallPayload }} bytes</p>
+            <p class="font-mono tabular-nums">{{ call.payloadSize.value }} / {{ call.limits.value.maxCallPayload }} bytes</p>
             <p v-if="call.l1Plasma.value !== null && !call.isReadMethod.value" class="text-muted-foreground">
               Needs <span class="font-mono tabular-nums">{{ call.l1Plasma.value }}</span> L1 plasma<span v-if="call.l1Plasma.value > settlement.MAX_POW_PLASMA">, more than proof of work supplies. Fuse QSR first.</span>
             </p>

@@ -6,9 +6,11 @@ import type { ContractFeatures, ContractView } from 'zeno-client'
 import { verificationState } from '../verification'
 import type { Check } from '../verification'
 import { readDeposit } from '../deposit'
+import { limitsOf } from '../domain-limits'
 import { SettlementService } from '../settlement-service'
 import { SettlementWriteService } from '../settlement-write-service'
 import { loadWallet } from '../wallet-loader'
+import { useDomains } from './useDomains'
 import { useWalletProvider } from './useWalletProvider'
 
 const ZERO_ADDRESS = 'z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f'
@@ -40,6 +42,7 @@ class HeldBack extends Error {}
 export function useContractManage(ctx: ManageContext) {
   const wallet = useWalletProvider()
   const writer = SettlementWriteService.getInstance()
+  const { domains } = useDomains()
 
   const isSending = ref(false)
   const error = ref<string | null>(null)
@@ -94,7 +97,9 @@ export function useContractManage(ctx: ManageContext) {
       if (plasmaLimit > settlement.MaxInputGas) {
         throw new Error(`The plasma limit is above MaxInputGas ${settlement.MaxInputGas}.`)
       }
-      const typed = await readDeposit(token, amount)
+      const { maxInputGas } = limitsOf(domains.value, domainId)
+      if (plasmaLimit > maxInputGas) throw new Error(`The plasma limit is above MaxInputGas ${maxInputGas} of domain ${domainId}.`)
+      const typed = await readDeposit(domainId, token, amount)
       if (ctx.beforeDeposit && !(await ctx.beforeDeposit({ domainId, contractId, ...typed, plasmaLimit }))) throw new HeldBack()
       return writer.deposit(domainId, Hash.parse(contractId), plasmaLimit, typed.token, typed.amount)
     })
