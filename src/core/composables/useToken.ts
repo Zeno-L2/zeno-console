@@ -39,12 +39,13 @@ export function clearTokens() {
  * asks for again.
  */
 export function useToken(zts: Ref<string | null>): ComputedRef<TokenInfo | null | undefined> {
-  const { isChecking, currentMomentum } = useNetwork()
+  const { isChecking, currentMomentum, currentNode } = useNetwork()
   const token = computed(() => (zts.value === null ? null : tokens.get(keyOf(zts.value))))
   const ask = () => {
     if (zts.value !== null && !isChecking.value) void read(zts.value)
   }
   watch(zts, () => !token.value && ask(), { immediate: true })
-  watch([isChecking, currentMomentum], () => token.value === undefined && ask())
+  // At start a saved node is named only once the first check is over.
+  watch([isChecking, currentMomentum, currentNode], () => token.value === undefined && ask())
   return token
 }

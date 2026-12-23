@@ -116,6 +116,18 @@ describe('useToken', () => {
     expect([known.value?.symbol, unknown.value]).toEqual(['TEST', null])
   })
 
+  it('asks for a saved node that is named only after the first check', async () => {
+    const getToken = node({ [TEST]: { symbol: 'TEST', decimals: 6 } })
+    isChecking.value = true
+    const token = use(ref(TEST))
+    isChecking.value = false
+    await flushPromises()
+    currentNode.value = 'ws://saved'
+    await flushPromises()
+    expect(token.value?.symbol).toBe('TEST')
+    expect(getToken).toHaveBeenCalledTimes(2)
+  })
+
   it('drops an answer that arrives while the node is switched, or after', async () => {
     let answer!: (token: TokenInfo) => void
     const getToken = node({})
