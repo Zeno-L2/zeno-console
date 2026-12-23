@@ -271,7 +271,7 @@ describe('useNetwork, one pick of a node after another', () => {
     await vi.advanceTimersByTimeAsync(last === B ? 3100 : 150)
     expect(await later).toBe('connected')
     expect(state()).toEqual({ named: last, connected: last, height: last === B ? 2 : 3, ok: true, checking: false, stored: last })
-    expect(await earlier).not.toBe('connected')
+    expect(await earlier).toBe('Another node was picked meanwhile')
     await vi.advanceTimersByTimeAsync(20_000)
     expect(state().connected).toBe(last)
     expect(named).toEqual([[last, last]])
@@ -294,11 +294,16 @@ describe('useNetwork, one pick of a node after another', () => {
     ['leaves the stored node named when neither connects', DEAD, B, false],
   ])('picked during the start, %s', async (_, picked, ends, ok) => {
     const { state } = open({ [A]: FAST, [B]: DEAD, [C]: picked }, B)
+    network.isInitialized.value = false
     const start = useNetwork().initialize()
     await vi.advanceTimersByTimeAsync(1000)
     const pick = outcome(useNetwork().changeNode(C))
+    await vi.advanceTimersByTimeAsync(20)
+    // Until the pick is over, nobody knows which node the console will read from.
+    expect([network.isInitialized.value, named]).toEqual([false, []])
     await vi.advanceTimersByTimeAsync(20_000)
     await Promise.all([start, pick])
+    expect(network.isInitialized.value).toBe(true)
     expect(state()).toMatchObject({ named: ends, connected: ok ? ends : null, ok, checking: false })
     expect(named).toEqual([[ends, ok ? ends : null]])
   })

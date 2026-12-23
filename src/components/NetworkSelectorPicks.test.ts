@@ -34,8 +34,12 @@ describe('NetworkSelector, one pick after another', () => {
 
   it('shows how the last one went, and marks the node in use when that failed', async () => {
     const said = (['success', 'error', 'dismiss'] as const).map((kind) => vi.spyOn(toast, kind).mockReturnValue(1))
-    const w = mount(NetworkSelector, { props: { currentNode: HOME } })
-    await flushPromises()
+    const open = async () => {
+      const wrapper = mount(NetworkSelector, { props: { currentNode: HOME } })
+      await flushPromises()
+      return wrapper
+    }
+    let w = await open()
     const row = (url: string) => w.findAll('[data-slot="item"]').find((item) => item.text().includes(url))!
     const marked = () => w.findAll('[data-slot="item"]').filter((item) => item.classes('border-primary/50')).map((item) => item.text().replace(/^.*Node\s*/, ''))
     const pick = async (url: string) => {
@@ -44,6 +48,9 @@ describe('NetworkSelector, one pick after another', () => {
       await (cover.exists() ? cover : row(url)).trigger('click')
     }
     await pick(SLOW)
+    // The selector sits in a popover, which can close and open between two picks.
+    w.unmount()
+    w = await open()
     await pick(DEAD)
     ends[0](new Error('Connection stopped'))
     await flushPromises()

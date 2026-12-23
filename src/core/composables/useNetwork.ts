@@ -29,6 +29,15 @@ let startFailed = false
 let picks = 0
 /** Where a pick that fails goes back to: the node in use before the first of the picks under way. */
 let fallback: string | null = null
+/** Ends with the last pick, however that went. */
+let picking: Promise<unknown> = Promise.resolve()
+
+/** Another node was picked before this pick was over. That one says how it went. */
+export class PickReplacedError extends Error {
+  constructor() {
+    super('Another node was picked meanwhile')
+  }
+}
 
 /** Takes over what a read of the frontier says: the node answers. */
 function answered(momentum: { height: number; chainIdentifier?: unknown }) {
@@ -68,8 +77,14 @@ export function useNetwork() {
     }
   }
 
-  // Change node and persist. A pick rejects when another one follows before it is over.
-  async function changeNode(nodeUrl: string) {
+  // Change node and persist. Rejects with a PickReplacedError when another pick follows before this one is over.
+  function changeNode(nodeUrl: string): Promise<void> {
+    const switching = pickNode(nodeUrl)
+    picking = switching.catch(() => undefined)
+    return switching
+  }
+
+  async function pickNode(nodeUrl: string) {
     const pick = ++picks
     fallback ??= zenonService.getNodeUrl()
     isChecking.value = true
@@ -77,9 +92,7 @@ export function useNetwork() {
 
     try {
       await zenonService.changeNode(nodeUrl)
-      if (pick === picks) await checkConnection()
-      // The connection is the later pick's by now, and so is what a check says about it.
-      if (pick !== picks) throw new Error('Another node was picked meanwhile')
+      await checkConnection()
       if (!isConnected.value) {
         // checkConnection() swallows its error but records the reason in
         // error.value, so surface it for the caller to report the failure.
@@ -92,7 +105,7 @@ export function useNetwork() {
       // during the switch that read would meet the old node or no connection.
       currentNode.value = nodeUrl
     } catch (err) {
-      if (pick !== picks) throw err
+      if (pick !== picks) throw new PickReplacedError()
       isConnected.value = false
       error.value = err instanceof Error ? err.message : 'Failed to change node'
       // The service may have connected to the new (unverified) node before the
@@ -107,8 +120,6 @@ export function useNetwork() {
           // ignore: surfacing the original error is what matters
         }
       }
-      // The name follows the connection, also when the app had not named its first node yet.
-      if (pick === picks) currentNode.value = zenonService.getNodeUrl()
       throw err
     } finally {
       if (pick === picks) {
@@ -152,8 +163,13 @@ export function useNetwork() {
   // resolved values into reactive state for the UI.
   async function initialize() {
     await checkConnection()
-    // A node picked meanwhile is named once it answers.
-    if (fallback === null) currentNode.value = zenonService.getNodeUrl()
+    // A node picked meanwhile comes first: until that is over, nobody can name the node.
+    let pick: Promise<unknown>
+    do {
+      pick = picking
+      await pick
+    } while (pick !== picking)
+    currentNode.value = zenonService.getNodeUrl()
     chainId.value = zenonService.getChainId()
     networkId.value = zenonService.getNetworkId()
     isInitialized.value = true
