@@ -213,19 +213,25 @@ describe('AdminActionForm', () => {
       expect(doneText(w)).toBeNull()
     })
 
-    it('drops the hash and the error of the last send when another change is chosen', async () => {
+    it('shows the error of a send only in the form of its change, also when the form is opened again', async () => {
       fakeService(null, new AdminSendError('Settlement refused this send.', 'cd'.repeat(32), true))
       const shown = shallowRef(action)
-      const w = mount({ render: () => h(TooltipProvider, null, () => h(AdminActionForm, { action: shown.value })) })
+      const open = () => mount({ render: () => h(TooltipProvider, null, () => h(AdminActionForm, { action: shown.value })) })
+      const w = open()
       await fill(w, texts)
       await submit(w).trigger('click')
       await flushPromises()
-      const admin = useAdmin()
-      expect([admin.lastHash.value, admin.lastRefused.value]).toEqual(['cd'.repeat(32), true])
+      expect(w.text()).toContain('Settlement refused this send.')
       shown.value = actionFor('SetAssetConfig')
       await flushPromises()
-      expect([admin.lastHash.value, admin.error.value, admin.lastRefused.value]).toEqual([null, null, false])
       expect(w.text()).not.toContain('Settlement refused this send.')
+      w.unmount()
+
+      const admin = useAdmin()
+      expect(open().text()).not.toContain('Settlement refused this send.')
+      shown.value = action
+      expect(open().text()).toContain('Settlement refused this send.')
+      expect([admin.lastHash.value, admin.lastRefused.value, admin.lastSender.value]).toEqual(['cd'.repeat(32), true, action.method])
     })
   })
 

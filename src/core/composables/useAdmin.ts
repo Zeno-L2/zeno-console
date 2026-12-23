@@ -4,7 +4,7 @@ import type { SettlementDomainInfo } from 'znn-typescript-sdk'
 import { useNetwork } from './useNetwork'
 import { useSettlement } from './useSettlement'
 import { effectOf, evaluateProposal, executeProblem } from '../admin-actions'
-import type { AdminAction, ProposalState, SendEffect } from '../admin-actions'
+import type { AdminAction, ProposalState, SendEffect, TimedMethod } from '../admin-actions'
 import type { NetworkRules } from '../../config'
 import { isAdminAddress } from '../admin-gate'
 import { AdminSendError, AdminService, createAdminService } from '../admin-service'
@@ -16,8 +16,8 @@ const error = ref<string | null>(null)
 const lastHash = ref<string | null>(null)
 /** True when the last failed send is one the console knows Settlement refused. */
 const lastRefused = ref(false)
-/** The panel the last send came from, where its error belongs. */
-const lastSender = ref<'change' | 'pause' | null>(null)
+/** What the last send was: a pause, or a change by its method. Its outcome belongs there. */
+const lastSender = ref<TimedMethod | 'pause' | null>(null)
 
 /** Domain records for the due-call check, replaced on each write. */
 const records = shallowRef<Map<number, SettlementDomainInfo | null>>(new Map())
@@ -111,7 +111,7 @@ export function useAdmin() {
   }
 
   async function run(
-    sender: 'change' | 'pause',
+    sender: TimedMethod | 'pause',
     send: (rules: NetworkRules) => Promise<string>,
     precheck?: () => Promise<string | null>
   ) {
@@ -180,21 +180,14 @@ export function useAdmin() {
     return after.blocked
   }
 
-  /** Drops the hash and the error of the last send, which the page shows until the next one. */
-  function forgetLast() {
-    error.value = null
-    lastHash.value = null
-    lastRefused.value = false
-  }
-
   const send = (action: AdminAction, texts: Record<string, string>) =>
     run(
-      'change',
+      action.method,
       (rules) => adminService().send(action, texts, rules),
       () => recheck(action, texts)
     )
   const pause = (request: PauseRequest) => run('pause', (rules) => adminService().pause(request, rules))
   const saved = (key: string): Promise<SavedProposal | null> => adminService().saved(key)
 
-  return { administrator, records, loadDomain, isAdmin, isSending, error, lastHash, lastRefused, lastSender, forgetLast, challenges: settlement.challenges, frontierHeight: settlement.frontierHeight, evaluate, send, pause, saved, loadOverview: settlement.loadOverview }
+  return { administrator, records, loadDomain, isAdmin, isSending, error, lastHash, lastRefused, lastSender, challenges: settlement.challenges, frontierHeight: settlement.frontierHeight, evaluate, send, pause, saved, loadOverview: settlement.loadOverview }
 }

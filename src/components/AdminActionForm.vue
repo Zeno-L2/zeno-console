@@ -36,8 +36,6 @@ function reset() {
   for (const key of Object.keys(texts)) delete texts[key]
   for (const f of props.action.fields) texts[f.key] = f.default ?? ''
   sending.value = null
-  // The page would show the send of another form below this one.
-  admin.forgetLast()
 }
 watch(() => props.action, reset, { immediate: true })
 
@@ -206,7 +204,7 @@ const label = computed(() => {
         </Alert>
       </div>
 
-      <p v-if="admin.error.value && admin.lastSender.value === 'change'" role="alert" class="text-sm text-destructive">{{ admin.error.value }}</p>
+      <p v-if="admin.error.value && admin.lastSender.value === action.method" role="alert" class="text-sm text-destructive">{{ admin.error.value }}</p>
     </CardContent>
     <CardFooter class="justify-between">
       <Button variant="outline" :disabled="!evaluation.key" @click="loadSaved">Load saved values</Button>
