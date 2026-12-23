@@ -59,6 +59,16 @@ describe('AppSidebar', () => {
     expect(router.currentRoute.value.fullPath).toBe('/domains/2/batches')
   })
 
+  it('keeps the domain when Deploy is opened from its pages, and shows it there', async () => {
+    const { wrapper, router } = await mountSidebar('/domains/2/batches')
+    await wrapper.findAll('a').find((a) => a.text() === 'Deploy')!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/deploy?domain=2')
+    expect(wrapper.findComponent(DomainSelect).props('modelValue')).toBe(2)
+    expect(wrapper.find('a[aria-current="page"]').text()).toBe('Deploy')
+    expect(wrapper.findAll('a').find((a) => a.text() === 'Inputs')!.attributes('href')).toBe('/domains/2/inputs')
+  })
+
   it("opens the new domain's overview from a page outside the domain", async () => {
     const { wrapper, router } = await mountSidebar('/deploy')
     wrapper.findComponent(DomainSelect).vm.$emit('update:modelValue', 2)
