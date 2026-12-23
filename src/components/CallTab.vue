@@ -225,6 +225,9 @@ const receipt = computed(() => tracker.state.value?.receipt)
       </CardHeader>
       <CardContent>
         <ReceiptView v-if="receipt" :receipt="receipt" :iface="iface" :proof="tracker.state.value?.proof" />
+        <p v-else-if="tracker.state.value?.refused" role="alert" class="text-sm text-destructive" data-slot="call-refused">
+          {{ tracker.state.value.error }}
+        </p>
         <p v-else class="text-sm text-muted-foreground">Waiting for the receipt.</p>
       </CardContent>
     </Card>
