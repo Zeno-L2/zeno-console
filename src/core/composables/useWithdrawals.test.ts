@@ -230,6 +230,33 @@ describe('useWithdrawals refresh', () => {
     expect(w.hasQueued.value).toBe(false)
   })
 
+  it('keeps why a send failed apart from why the list could not be read', async () => {
+    let down = true
+    setWithdrawalService({
+      list: async () => {
+        if (down) throw 'no reason'
+        return { withdrawals: [], more: false }
+      },
+      relayPaused: async () => false,
+      hasQueued: async () => true,
+    } as unknown as WithdrawalService)
+    const w = useWithdrawals()
+    await w.load(1, null)
+    expect(w.loadError.value).toBe('The withdrawals could not be read.')
+    expect(w.error.value).toBeNull()
+    await w.release(1)
+    expect(w.error.value).toBe('Connect a wallet first.')
+    down = false
+    await w.refresh(1, null)
+    expect([w.loadError.value, w.error.value]).toEqual([null, 'Connect a wallet first.'])
+    down = true
+    await w.load(1, null)
+    expect([w.loadError.value, w.error.value]).toEqual(['The withdrawals could not be read.', null])
+    down = false
+    await w.load(1, null)
+    expect(w.loadError.value).toBeNull()
+  })
+
   it('shows a pause that a release met', async () => {
     setWithdrawalService({
       list: async () => ({ withdrawals: [], more: false }),

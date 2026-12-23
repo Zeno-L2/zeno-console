@@ -65,8 +65,9 @@ watch(
 const moving = computed(() => w.withdrawals.value.some((x) => x.state !== 'released' && x.state !== 'refused'))
 const refresh = () => w.refresh(domainId.value, recipient.value)
 useMomentumTick(() => {
-  if (moving.value) refresh()
-  else w.refreshRelease(domainId.value)
+  if (moving.value || w.loadError.value) refresh()
+  // A release needs no list.
+  if (!moving.value) w.refreshRelease(domainId.value)
 })
 // A new batch can bring new withdrawals.
 useLiveHead(domainId, refresh)
@@ -129,19 +130,23 @@ const canRelease = computed(
     </Alert>
 
     <p v-if="w.error.value" role="alert" class="text-sm text-destructive" data-slot="withdrawal-error">{{ w.error.value }}</p>
+    <p v-if="w.loadError.value" role="alert" class="text-sm text-destructive" data-slot="withdrawal-load-error">{{ w.loadError.value }}</p>
     <p v-if="w.lastHash.value" class="text-sm" data-slot="withdrawal-sent">
       Sent.
       <RouterLink :to="`/tx/${w.lastHash.value}`" class="font-mono text-xs break-all underline">{{ w.lastHash.value }}</RouterLink>
     </p>
 
-    <Card>
+    <Card v-if="!w.loadError.value">
       <CardHeader>
         <CardTitle>Withdrawals</CardTitle>
         <CardDescription>
           A withdrawal can be relayed once its batch is final. The relay registers it with Settlement, and
-          anyone can then release the queue. <span class="font-mono tabular-nums">{{ relayable }}</span> ready to relay,
-          <span class="font-mono tabular-nums">{{ awaitingFinality }}</span> waiting for finality,
-          <span class="font-mono tabular-nums">{{ queued }}</span> queued.
+          anyone can then release the queue.
+          <span v-if="w.withdrawals.value.length > 0" data-slot="withdrawal-counts">
+            <span class="font-mono tabular-nums">{{ relayable }}</span> ready to relay,
+            <span class="font-mono tabular-nums">{{ awaitingFinality }}</span> waiting for finality,
+            <span class="font-mono tabular-nums">{{ queued }}</span> queued.
+          </span>
         </CardDescription>
       </CardHeader>
       <CardContent>

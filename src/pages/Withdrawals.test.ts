@@ -71,7 +71,7 @@ async function render(path = '/withdrawals') {
   await router.push(path)
   await router.isReady()
   const wrapper = mount({ render: () => h(TooltipProvider, null, () => h(Withdrawals)) }, { global: { plugins: [router] } })
-  await vi.waitFor(() => expect(wrapper.find('table').exists() || wrapper.text().includes('No withdrawals')).toBe(true))
+  await vi.waitFor(() => expect(wrapper.find('table').exists() || /No withdrawals|could not be read/.test(wrapper.text())).toBe(true))
   await flushPromises()
   mounted.push(wrapper)
   return wrapper
@@ -308,7 +308,7 @@ describe('Withdrawals page', () => {
     expect(w.find('tr[data-state="relayable"]').exists()).toBe(true)
     await router.push('/withdrawals?domain=2')
     await flushPromises()
-    expect(w.find('[data-slot="withdrawal-error"]').exists()).toBe(true)
+    expect(w.find('[data-slot="withdrawal-load-error"]').text()).toBe('The withdrawals could not be read: boom')
     expect(w.find('tr[data-state="relayable"]').exists()).toBe(false)
     expect(relays).toEqual([])
   })
@@ -321,9 +321,12 @@ describe('Withdrawals page', () => {
     )
     const w = await render('/withdrawals?domain=1')
     expect(w.find('tr[data-state="relayable"]').exists()).toBe(true)
+    expect(w.find('[data-slot="withdrawal-counts"]').text()).toMatch(/^1\s+ready to relay/)
     await router.push('/withdrawals?domain=2')
     await flushPromises()
     expect(w.find('tr[data-state="relayable"]').exists()).toBe(false)
+    expect(w.text()).toContain('Reading the outbox.')
+    expect(w.find('[data-slot="withdrawal-counts"]').exists()).toBe(false)
     release([row('0b', 'relayable')])
     await flushPromises()
     expect(w.find('tr[data-state="relayable"]').exists()).toBe(true)
@@ -427,10 +430,13 @@ describe('Withdrawals page', () => {
     it('follows a withdrawal to its release, then stops reading', async () => {
       await connectWallet()
       let state: Withdrawal['state'] = 'pending'
-      fake(async () => [row('01', state)])
+      const queued = vi.fn(() => false)
+      fake(async () => [row('01', state)], { queued })
       const w = await render()
       for (state of ['awaitingFinality', 'relayable', 'queued', 'released'] as const) {
+        queued.mockClear()
         await momentum()
+        expect(queued).toHaveBeenCalledOnce()
         expect(w.find('tbody tr').attributes('data-state')).toBe(state)
         expect(w.find('tbody button').exists()).toBe(state === 'relayable')
       }
@@ -538,6 +544,40 @@ describe('Withdrawals page', () => {
       expect(w.findAll('tbody tr')).toHaveLength(1)
       expect(w.find('[data-slot="withdrawal-sent"]').exists()).toBe(true)
       expect(w.find('[data-slot="withdrawal-error"]').exists()).toBe(false)
+    })
+
+    it('says nothing of a list it could not read, and reads it again with the next momentum', async () => {
+      await connectWallet()
+      let down = true
+      fake(async () => {
+        if (down) throw new Error('boom')
+        return []
+      })
+      const w = await render()
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      for (let i = 0; i < 2; i++) {
+        expect(w.find('[data-slot="withdrawal-load-error"]').text()).toBe('The withdrawals could not be read: boom')
+        expect(w.text()).not.toMatch(/No withdrawals|Reading the outbox/)
+        await momentum()
+      }
+      down = false
+      await momentum()
+      expect(w.find('[data-slot="withdrawal-load-error"]').exists()).toBe(false)
+      expect(w.text()).toContain('No withdrawals are addressed to this address.')
+    })
+
+    it('offers the release while the list cannot be read', async () => {
+      await connectWallet()
+      fake(async () => {
+        throw new Error('boom')
+      })
+      const w = await render()
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      await momentum()
+      expect(releaseButton(w)).toEqual(['Release withdrawals', false])
+      await w.findAll('button').find((b) => /^Release/.test(b.text()))!.trigger('click')
+      await flushPromises()
+      expect(domains.released).toEqual([1])
     })
 
     it('keeps the refusal message of a relay while it follows the list', async () => {

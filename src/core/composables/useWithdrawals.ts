@@ -16,7 +16,10 @@ const hasQueued = ref(false)
 const isLoading = ref(false)
 const busyId = ref<string | null>(null)
 const isReleasing = ref(false)
+/** Why the last relay or release was not sent. */
 const error = ref<string | null>(null)
+/** Why the loaded domain's list could not be read. The list says nothing while this is set. */
+const loadError = ref<string | null>(null)
 const lastHash = ref<string | null>(null)
 /** The relays Settlement has not received yet: the send of each, by outbox id. A second one would be refused. */
 const relaysSent = shallowRef<ReadonlyMap<string, string>>(new Map())
@@ -70,6 +73,7 @@ export function useWithdrawals() {
   async function load(domainId: number, recipient: string | null) {
     const request = ++loadRequest
     error.value = null
+    loadError.value = null
     // Rows of another domain never stay on screen, where a Relay click would send them to this one.
     if (loadedDomainId !== domainId) {
       withdrawals.value = []
@@ -94,15 +98,15 @@ export function useWithdrawals() {
       more.value = false
       relayPaused.value = false
       hasQueued.value = false
-      error.value = err instanceof Error ? err.message : 'The withdrawals could not be read.'
+      loadError.value = `The withdrawals could not be read${err instanceof Error ? `: ${err.message}` : '.'}`
     } finally {
       if (request === loadRequest) isLoading.value = false
     }
   }
 
   /**
-   * Reads the rows on screen again. It leaves the last send's hash and error, and a read that fails
-   * keeps the rows: the caller refreshes again.
+   * Reads the rows on screen again, or a list that could not be read. It leaves the last send's hash
+   * and error, and a read that fails changes nothing: the caller refreshes again.
    */
   async function refresh(domainId: number, recipient: string | null) {
     if (isLoading.value || loadedDomainId !== domainId) return
@@ -122,6 +126,7 @@ export function useWithdrawals() {
       more.value = list.more
       relayPaused.value = paused
       hasQueued.value = queued
+      loadError.value = null
       relaysSent.value = without(relaysSent.value, relays)
       releasesSent.value = without(releasesSent.value, releases)
     } catch (err) {
@@ -197,6 +202,7 @@ export function useWithdrawals() {
     busyId,
     isReleasing,
     error,
+    loadError,
     lastHash,
     relaysSent,
     releasesSent,
