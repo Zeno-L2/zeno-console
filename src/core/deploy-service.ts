@@ -262,7 +262,7 @@ export class DeployService {
    * Sends every step that is not yet published, in order, one wallet prompt
    * at a time. Before the last step it waits until Settlement has received
    * every chunk. Stops at the first failure and leaves that step `failed`,
-   * and at a pause under which Settlement would refuse the step.
+   * and at a pause, under which Settlement refuses every step.
    */
   async run(journal: DeployJournal, reviewed: ReviewedPlan, options: RunOptions = {}): Promise<DeployPhase> {
     this.requireMatch(journal, reviewed)
@@ -275,18 +275,13 @@ export class DeployService {
     for (const step of journal.steps) {
       if (step.status === 'published') continue
 
-      // A pause can begin after the review, and also between two sends.
-      const paused = await this.pausedNow(journal.domainId)
-      if (paused) {
-        step.status = 'failed'
-        step.error = paused
-        await update()
-        return 'failed'
-      }
-
-      if (step.kind === 'finalize') {
+      // A pause can begin after the review, between two sends, and while Settlement receives the chunks.
+      let paused = await this.pausedNow(journal.domainId)
+      if (!paused && step.kind === 'finalize') {
         const ready = await this.waitForChunks(journal)
-        if (ready !== 'ready') {
+        if (typeof ready === 'object') {
+          paused = ready.paused
+        } else if (ready !== 'ready') {
           step.status = 'failed'
           step.error =
             ready === 'expired'
@@ -295,6 +290,11 @@ export class DeployService {
           await update()
           return 'failed'
         }
+      }
+      if (paused) {
+        await this.stopForPause(journal, paused)
+        await update()
+        return 'failed'
       }
 
       step.status = 'approving'
@@ -398,6 +398,24 @@ export class DeployService {
     }
   }
 
+  /**
+   * Marks the first step that has to go out after a pause as failed. The
+   * chunks still on their way are among those: Settlement will refuse
+   * them. It receives the chunks in the order of their sends, so its
+   * count tells which ones it has.
+   */
+  private async stopForPause(journal: DeployJournal, reason: string): Promise<void> {
+    const received = (await this.record(journal))?.receivedCount ?? 0
+    for (const step of journal.steps) {
+      if (step.kind !== 'chunk' || (step.index ?? 0) < received) continue
+      step.status = 'waiting'
+      step.hash = undefined
+    }
+    const next = journal.steps.find((s) => s.status !== 'published') as DeployStep
+    next.status = 'failed'
+    next.error = reason
+  }
+
   /** Why Settlement refuses every send of a deploy into the domain now, or null. */
   private async pausedNow(domainId: number): Promise<string | null> {
     const [pause, frontier] = await Promise.all([this.deps.reads.getPauseState(), this.deps.reads.getFrontierHeight()])
@@ -418,11 +436,13 @@ export class DeployService {
    * Polls the chunked-input record until Settlement has received every
    * chunk. An expired record ends the wait at once.
    */
-  private async waitForChunks(journal: DeployJournal): Promise<'ready' | 'expired' | 'timeout'> {
+  private async waitForChunks(journal: DeployJournal): Promise<'ready' | 'expired' | 'timeout' | { paused: string }> {
     for (let i = 0; i < this.deps.maxPolls; i++) {
       const record = await this.record(journal)
       if (record?.isExpired) return 'expired'
       if (record && record.receivedCount >= journal.chunkCount) return 'ready'
+      const paused = await this.pausedNow(journal.domainId)
+      if (paused) return { paused }
       await this.deps.sleep(this.deps.pollIntervalMs)
     }
     return 'timeout'

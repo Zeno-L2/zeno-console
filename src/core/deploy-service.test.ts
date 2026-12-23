@@ -498,14 +498,63 @@ describe('DeployService', () => {
       expect(r.sent).toHaveLength(5)
     })
 
-    it('does not wait for chunks that a pause refuses', async () => {
-      const r = rig()
-      const { plan, journal } = await start(r)
-      for (const step of journal.steps.slice(0, 4)) step.status = 'published'
-      r.state.pause = { global: { submitPaused: true, submitEndHeight: 500 }, domains: [] }
-      expect(await r.service.run(journal, rvOf(journal, plan))).toBe('failed')
-      expect(r.state.polls).toBe(0)
-      expect(journal.steps[4].error).toContain('Inputs are paused')
+    describe('when a pause begins while chunks are on their way', () => {
+      const PAUSE = { global: { submitPaused: true, submitEndHeight: 500 }, domains: [] }
+      const steps = (journal: DeployJournal) => journal.steps.map((s) => s.status)
+
+      it('sends the chunks again that Settlement refused under it, with the first retry', async () => {
+        const r = rig()
+        const { plan, journal } = await start(r)
+        // Settlement has the first chunk when the pause begins, and not the second.
+        r.state.record = record(plan.payloadHash, 1)
+        const send = r.deps.wallet.send
+        r.deps.wallet.send = async (template, signer) => {
+          const reply = await send(template, signer)
+          if (r.sent.length === 3) r.state.pause = PAUSE
+          if (r.sent.length === 5) r.state.record = record(plan.payloadHash, 3)
+          return reply
+        }
+        expect(await r.service.run(journal, rvOf(journal, plan))).toBe('failed')
+        expect(r.sent).toHaveLength(3)
+        const [stored] = await r.service.journals()
+        expect(steps(stored)).toEqual(['published', 'published', 'failed', 'waiting', 'waiting'])
+        expect(stored.steps[2]).toMatchObject({ error: expect.stringContaining('Inputs are paused') })
+        expect(stored.steps[2].hash).toBeUndefined()
+
+        r.state.pause = { global: null, domains: [] }
+        expect(await r.service.resume(journal, rvOf(journal, plan))).toBe('submitted')
+        expect(sendNames(r.sent.slice(3))).toEqual(['ChunkedInputChunk', 'ChunkedInputChunk', 'ChunkedInputFinalize'])
+        expect(r.state.sleeps).toBe(0)
+      })
+
+      it('names it instead of waiting for them', async () => {
+        const r = rig()
+        const { plan, journal } = await start(r)
+        for (const step of journal.steps.slice(0, 4)) step.status = 'published'
+        r.state.record = record(plan.payloadHash, 2)
+        r.deps.sleep = async () => {
+          r.state.sleeps++
+          r.state.pause = PAUSE
+        }
+        expect(await r.service.run(journal, rvOf(journal, plan))).toBe('failed')
+        expect(r.state.sleeps).toBe(1)
+        expect(steps(journal)).toEqual(['published', 'published', 'published', 'failed', 'waiting'])
+        expect(journal.steps[3].error).toContain('Inputs are paused')
+      })
+
+      it('takes none back that Settlement has, and none of them before it has the start', async () => {
+        const r = rig()
+        const { plan, journal } = await start(r)
+        for (const step of journal.steps.slice(0, 4)) step.status = 'published'
+        r.state.pause = PAUSE
+        r.state.record = record(plan.payloadHash, 3)
+        expect(await r.service.run(structuredClone(journal), rvOf(journal, plan))).toBe('failed')
+        expect(steps((await r.service.journals())[0])).toEqual(['published', 'published', 'published', 'published', 'failed'])
+        r.state.record = null
+        expect(await r.service.run(journal, rvOf(journal, plan))).toBe('failed')
+        expect(steps(journal)).toEqual(['published', 'failed', 'waiting', 'waiting', 'waiting'])
+        expect(r.state.sleeps).toBe(0)
+      })
     })
 
     it('persists the journal after every step', async () => {
