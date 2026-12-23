@@ -42,6 +42,20 @@ describe('NetworkMismatchAlert', () => {
     const alert = wrapper.find('[data-slot="network-mismatch"]')
     expect(alert.exists()).toBe(true)
     expect(alert.text()).toContain('69')
+    expect(alert.text()).toContain('The wallet is on a different network')
+    expect(alert.classes()).toContain('text-destructive')
+  })
+
+  it('does not call another node another network', async () => {
+    stub.results.getAccounts = [ACCOUNT]
+    stub.results.getNodeUrl = 'wss://wallet.example:35998'
+    await useWalletProvider().connect()
+    const alert = mount(NetworkMismatchAlert).find('[data-slot="network-mismatch"]')
+    const text = alert.text().replace(/\s+/g, ' ')
+    expect(text).toMatch(/^The wallet uses another node/)
+    expect(text).toContain("The wallet's node is wss://wallet.example:35998, but the console reads from ws://localhost:35998.")
+    expect(text).not.toContain('different network')
+    expect(alert.classes()).not.toContain('text-destructive')
   })
 
   it.each([

@@ -109,10 +109,11 @@ export interface NetworkCheck {
 }
 
 // Only the host is compared: the wallet may reach the same node over http
-// while the console uses its websocket port.
+// while the console uses its websocket port. This machine has several names.
 export const hostOf = (url: string): string => {
   try {
-    return new URL(url).hostname
+    const { hostname } = new URL(url)
+    return hostname === '127.0.0.1' || hostname === '[::1]' ? 'localhost' : hostname
   } catch {
     return url
   }
