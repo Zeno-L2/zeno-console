@@ -24,6 +24,7 @@ import { StaleAnswerError, UnsupportedEncodingError, interfaceEncoderFor } from 
 import type { ContractInterface, DomainStatus, InterfaceEncoder, Param, TagName, VerificationReport, Value } from 'zeno-client'
 import { GatewayService, STALE_NOTE, answerOf, formatValue, isFailedCheck, parseArgs } from '@/core'
 import { VerificationBadge } from '@/components'
+import DecodedValue from '@/components/DecodedValue.vue'
 
 const props = defineProps<{
   domainId: number
@@ -281,7 +282,7 @@ const fellBack = computed(() => Object.values(reads.value).some((r) => r.answere
           <DescriptionItem label="Value">
             <span v-if="!reads[card.name]!.present" class="text-muted-foreground" data-slot="storage-not-set">Not set</span>
             <HexView v-else-if="reads[card.name]!.value === null && reads[card.name]!.hex" :value="reads[card.name]!.hex!" label="Stored value" />
-            <span v-else class="font-mono tabular-nums break-all" data-slot="storage-value">{{ formatValue(reads[card.name]!.value!) }}</span>
+            <DecodedValue v-else :text="formatValue(reads[card.name]!.value!)" data-slot="storage-value" />
           </DescriptionItem>
           <DescriptionItem label="Batch">
             <span class="font-mono tabular-nums">{{ reads[card.name]!.batchId }}</span>, read at {{ reads[card.name]!.answeredTag }}

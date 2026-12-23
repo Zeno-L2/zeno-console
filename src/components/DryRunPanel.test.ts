@@ -174,7 +174,7 @@ describe('DryRunPanel', () => {
       contractId: CONTRACT,
       inputIndex: 2,
       eventIndex: 0,
-      topics: [DEPOSITED_TOPIC, 'aa'.repeat(32), 'bb'.repeat(32)],
+      topics: [DEPOSITED_TOPIC, 'aa'.repeat(32), '00'.repeat(22) + '14e66318c6318c6318c6'],
       data: DEPOSITED_1000_DATA,
     }
     const deploy = ok(receipt(), { contractId: CONTRACT })
@@ -195,6 +195,7 @@ describe('DryRunPanel', () => {
     await w.find('#step-1-amount').setValue('1000')
     await click(w, 'Run')
     await vi.waitFor(() => expect(w.text()).toContain('Deposited'))
+    expect(w.findAll('[data-slot="value-meaning"]').map((m) => m.text())).toEqual(['Token ZNN'])
     expect(w.text()).toContain('Deploy')
     expect(w.text()).toContain('Buy 65536 bytes of storage')
     expect(w.text()).toContain('Deposit')

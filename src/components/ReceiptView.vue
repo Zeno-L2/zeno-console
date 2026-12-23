@@ -8,6 +8,7 @@ import { describeReceipt, formatValue } from '../core/receipt'
 import { bindingsChecked, fieldsChecked } from '../core/tx-tracker-service'
 import type { ReceiptCheck } from '../core/tx-tracker-service'
 import AssetAmount from './AssetAmount.vue'
+import DecodedValue from './DecodedValue.vue'
 import EventList from './EventList.vue'
 import VerificationBadge from './VerificationBadge.vue'
 
@@ -97,7 +98,7 @@ const mark = (label: string, checked: boolean) => (checked ? label : `${label} (
       <p class="font-medium text-destructive">{{ mark(details.error.name, checked) }}</p>
       <div class="grid gap-3 sm:grid-cols-2">
         <DescriptionItem v-for="(value, name) in details.error.fields" :key="name" :label="String(name)">
-          <span class="font-mono tabular-nums break-all">{{ formatValue(value) }}</span>
+          <DecodedValue :text="formatValue(value)" :sender="receipt.sender" />
         </DescriptionItem>
       </div>
     </div>
@@ -113,7 +114,7 @@ const mark = (label: string, checked: boolean) => (checked ? label : `${label} (
       <p class="text-ledger text-muted-foreground">{{ mark('Return value', checked) }}</p>
       <div class="grid gap-3 sm:grid-cols-2">
         <DescriptionItem v-for="(value, name) in details.returnValue" :key="name" :label="String(name)">
-          <span class="font-mono tabular-nums break-all">{{ formatValue(value) }}</span>
+          <DecodedValue :text="formatValue(value)" :sender="receipt.sender" />
         </DescriptionItem>
       </div>
     </div>
@@ -123,7 +124,7 @@ const mark = (label: string, checked: boolean) => (checked ? label : `${label} (
 
     <div class="space-y-2">
       <p class="text-ledger text-muted-foreground">{{ mark('Events', checked) }}</p>
-      <EventList :events="details.events" />
+      <EventList :events="details.events" :sender="receipt.sender" />
     </div>
 
     <p v-if="receipt.outbox.length > 0" class="text-sm text-muted-foreground">

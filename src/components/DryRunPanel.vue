@@ -27,6 +27,7 @@ import type { ContractInterface } from 'zeno-client'
 import { EventList } from '@/components'
 import { formatValue, useSettings } from '@/core'
 import { TriangleAlertIcon, Trash2Icon } from '@lucide/vue'
+import DecodedValue from '@/components/DecodedValue.vue'
 import PayloadForm from '@/components/PayloadForm.vue'
 import { MAX_DRY_RUN_STEPS, useDryRun } from '@/core/composables/useDryRun'
 import { ZENO_EXEC_RELEASES_URL, serveCommand } from '@/core/local-runner'
@@ -225,7 +226,7 @@ function onRun() {
               :key="name"
               :label="String(name)"
             >
-              <span class="font-mono break-all tabular-nums">{{ formatValue(value) }}</span>
+              <DecodedValue :text="formatValue(value)" />
             </DescriptionItem>
           </div>
           <div v-if="row.details.returnValue !== undefined" class="space-y-2">
@@ -236,7 +237,7 @@ function onRun() {
                 :key="name"
                 :label="String(name)"
               >
-                <span class="font-mono break-all tabular-nums">{{ formatValue(value) }}</span>
+                <DecodedValue :text="formatValue(value)" />
               </DescriptionItem>
             </div>
           </div>

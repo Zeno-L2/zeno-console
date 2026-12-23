@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { h } from 'vue'
-import { selectorOf, sha3 } from 'zeno-client'
+import { l1Caller, selectorOf, sha3 } from 'zeno-client'
 import type { ContractInterface, ReceiptResult } from 'zeno-client'
-import { TooltipProvider } from 'nom-ui-vue'
-import { QSR_ZTS, TokenStandard, settlement } from 'znn-typescript-sdk'
+import { Address as AddressText, TooltipProvider } from 'nom-ui-vue'
+import { Address, QSR_ZTS, TokenStandard, settlement } from 'znn-typescript-sdk'
 import { AccountService } from '@/core'
 import { result } from '../../test/replay-client'
 import type { ReceiptCheck } from '../core/tx-tracker-service'
@@ -112,6 +112,37 @@ describe('ReceiptView unchecked marks', () => {
     const test = TokenStandard.fromCore(Buffer.from('00112233445566778899', 'hex'))
     expect(await refundOf(test, '1500000')).toMatch(/^1\.5TESTzts1/)
     vi.restoreAllMocks()
+  })
+
+  it('says what the 32 bytes of a token and of the sender stand for, in an event, an error and a return value', () => {
+    const sender = 'z1qpeet8dcjg0m6x6m3tg437wnc42aa2nez2fzth'
+    const caller = l1Caller(Address.parse(sender)).toString()
+    const qsr = settlement.assetIdFromZts(QSR_ZTS).toString()
+    const fields = [
+      { name: 'account', type: 'hash' },
+      { name: 'asset', type: 'assetId' },
+    ]
+    const naming: ContractInterface = {
+      ...iface,
+      methods: [{ ...iface.methods[0], outputs: fields }],
+      events: [{ ...iface.events[0], fields: fields.map((f) => ({ ...f, indexed: true })) }],
+      errors: [{ ...iface.errors[0], fields }],
+    }
+    const meanings = (receipt: ReceiptResult) => {
+      const w = mount({
+        render: () => h(TooltipProvider, null, () => h(ReceiptView, { receipt: { ...receipt, sender }, iface: naming, proof: { state: 'verified' } })),
+      })
+      const shown = w.findAll('[data-slot="value-meaning"]').map((m) => {
+        const address = m.findComponent(AddressText)
+        return address.exists() ? address.props('address') : m.text()
+      })
+      w.unmount()
+      return shown
+    }
+    const emitted = { ...event, topics: [event.topics[0], caller, qsr], data: '' }
+    expect(meanings({ ...finalize(), events: [emitted] } as unknown as ReceiptResult)).toEqual([sender, 'Token QSR'])
+    expect(meanings({ ...revert(), returnData: caller + qsr } as unknown as ReceiptResult)).toEqual([sender, 'Token QSR'])
+    expect(meanings({ ...call(), returnData: caller + qsr } as unknown as ReceiptResult)).toEqual([sender, 'Token QSR'])
   })
 
   it('marks the refund and outbox sentences', () => {

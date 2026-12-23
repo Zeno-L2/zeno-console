@@ -31,6 +31,7 @@ import type { ContractFeatures, ContractInterface, TagName } from 'zeno-client'
 import { EventList, ReceiptView, VerificationBadge } from '@/components'
 import { formatValue, useTxTracker } from '@/core'
 import { TriangleAlertIcon } from '@lucide/vue'
+import DecodedValue from '@/components/DecodedValue.vue'
 import PayloadForm from '@/components/PayloadForm.vue'
 import TokenHint from '@/components/TokenHint.vue'
 import { useContractCall } from '@/core/composables/useContractCall'
@@ -200,14 +201,14 @@ const receipt = computed(() => tracker.state.value?.receipt)
         <div v-if="sim.error" class="space-y-2 rounded-md border border-destructive/50 p-3">
           <p class="font-medium text-destructive">{{ sim.error.name }}</p>
           <DescriptionItem v-for="(value, name) in sim.error.fields" :key="name" :label="String(name)">
-            <span class="font-mono tabular-nums break-all">{{ formatValue(value) }}</span>
+            <DecodedValue :text="formatValue(value)" />
           </DescriptionItem>
         </div>
         <div v-if="sim.returnValue !== undefined" class="space-y-2">
           <p class="text-ledger text-muted-foreground">Return value</p>
           <div class="grid gap-3 sm:grid-cols-2">
             <DescriptionItem v-for="(value, name) in sim.returnValue" :key="name" :label="String(name)">
-              <span class="font-mono tabular-nums break-all">{{ formatValue(value) }}</span>
+              <DecodedValue :text="formatValue(value)" />
             </DescriptionItem>
           </div>
         </div>
