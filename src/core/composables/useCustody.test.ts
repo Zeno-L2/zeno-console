@@ -122,5 +122,10 @@ describe('useCustody', () => {
     expect(custody.error.value).toBe('node unreachable')
     expect(custody.isLoading.value).toBe(false)
     expect(custody.rows.value).toEqual([])
+    expect(custody.isLoaded.value).toBe(false)
+
+    serve([], [])
+    await custody.load([3])
+    expect([custody.rows.value, custody.isLoaded.value]).toEqual([[], true])
   })
 })

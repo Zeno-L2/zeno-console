@@ -84,6 +84,8 @@ export function useCustody() {
   const rows = ref<CustodyRow[]>([])
   /** Settlement has held more tokens than were looked up. */
   const more = ref(false)
+  /** The rows have been read. Before that an empty list says nothing. */
+  const isLoaded = ref(false)
   const isLoading = ref(false)
   const error = ref<string | null>(null)
   // Only the latest load may write state.
@@ -100,6 +102,7 @@ export function useCustody() {
       if (id !== requestId) return
       rows.value = perDomain.flat()
       more.value = held.more
+      isLoaded.value = true
     } catch (err) {
       if (id !== requestId) return
       error.value = err instanceof Error ? err.message : 'Failed to load custody'
@@ -109,5 +112,5 @@ export function useCustody() {
     }
   }
 
-  return { rows, more, isLoading, error, load }
+  return { rows, more, isLoaded, isLoading, error, load }
 }

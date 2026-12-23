@@ -19,10 +19,10 @@ const head = (edit: (result: Record<string, any>) => void): RecordedCall => { //
   return { ...source, response: { result } }
 }
 
-async function render(domainId: number, extra: RecordedCall[] = []) {
+async function render(domainId: number, extra: RecordedCall[] = [], queue: unknown = emptyQueue) {
   useFakeNode()
   useRecordedGateway([...extra, emptyPage('zeno_getInputs', { domainId, toBatch: 'latest', limit: 10 })])
-  useRecordedSettlement({ 'embedded.settlement.getReleaseQueue': emptyQueue })
+  useRecordedSettlement({ 'embedded.settlement.getReleaseQueue': queue })
   await useDomains().load()
   await useDomainHeads().load(domainId)
   const { wrapper } = await mountAt(`/domains/${domainId}`, routes)
@@ -95,6 +95,11 @@ describe('DomainOverview', () => {
     const full = await render(3)
     await vi.waitFor(() => expect(full.find('[data-slot="custody-more"]').exists()).toBe(true))
     full.unmount()
+
+    const unread = await render(3, [], new Promise(() => undefined))
+    expect(unread.find('[data-slot="custody-unread"]').exists()).toBe(true)
+    expect(unread.find('[data-slot="custody-table"]').exists()).toBe(false)
+    unread.unmount()
   })
 })
 
