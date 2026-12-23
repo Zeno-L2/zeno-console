@@ -9,11 +9,11 @@ const props = defineProps<{
   items: InputItem[]
   domainId: number
   domainStatus: DomainStatus | null
-  /** Interfaces keyed by lower-case contract id. A call of such a contract shows its method. */
-  interfaces?: Record<string, ContractInterface>
+  /** The interface of the contract, for a list of one contract's inputs. Its calls show their method. */
+  iface?: ContractInterface | null
 }>()
 
-const methodOf = (item: InputItem) => calledMethod(item.input, props.interfaces?.[item.receipt.contractId.toLowerCase()])?.name
+const methodOf = (item: InputItem) => calledMethod(item.input, props.iface)?.name
 </script>
 
 <template>

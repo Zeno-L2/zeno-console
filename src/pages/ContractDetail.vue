@@ -378,7 +378,7 @@ async function importInterface(file: File | null) {
           :items="activity.items.value"
           :domain-id="domainId"
           :domain-status="domainStatus"
-          :interfaces="interfaces"
+          :iface="c.iface.value"
         />
       </TabsContent>
 
