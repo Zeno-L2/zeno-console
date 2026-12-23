@@ -103,7 +103,9 @@ async function apply(active: boolean) {
       <Alert v-if="scope === 'relay'" variant="destructive" data-slot="relay-warning">
         <TriangleAlertIcon />
         <div>
-          <AlertTitle>Pausing relay halts withdrawal release and fee settlement</AlertTitle>
+          <AlertTitle>
+            Pausing relay halts withdrawal release{{ target === 'global' ? ', fee settlement and the collection of rewards' : '' }}
+          </AlertTitle>
           <AlertDescription>Reserve it for an active asset-safety exploit.</AlertDescription>
           <div class="mt-3 flex items-center gap-2">
             <Checkbox id="relay-confirm" v-model="confirmed" />

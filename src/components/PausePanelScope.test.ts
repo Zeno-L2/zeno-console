@@ -11,3 +11,13 @@ it('tells the administrator that the submit scope stops the inputs of users, not
   expect(w.find('[data-slot="submit-scope"]').exists()).toBe(false)
   w.unmount()
 })
+
+it('says that only a relay pause of every domain halts the settlement of fees', async () => {
+  const w = mount(PausePanel)
+  await w.find('#s-relay').trigger('click')
+  const warning = () => w.find('[data-slot="relay-warning"]').text()
+  expect(warning()).toMatch(/^Pausing relay halts withdrawal release(?!,)/)
+  await w.find('#t-global').trigger('click')
+  expect(warning()).toMatch(/^Pausing relay halts withdrawal release, fee settlement and the collection of rewards/)
+  w.unmount()
+})
