@@ -413,6 +413,7 @@ export class DeployService {
         await this.deps.sleep(this.deps.pollIntervalMs)
         // Before the record: once the start is received, a missing record means that a finalize took it.
         if (finalize === 'unknown') finalize = await this.findFinalize(journal, reviewed)
+        if (finalize === 'found') return submitted()
         record = await this.record(journal)
       }
       if (!record && (await this.findFinalize(journal, reviewed)) === 'found') return submitted()

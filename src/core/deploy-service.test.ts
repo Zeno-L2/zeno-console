@@ -780,20 +780,23 @@ describe('DeployService', () => {
         expect(r.state.finds).toEqual([])
       })
 
-      it.each<[string, (r: Rig) => void]>([
-        ['shows the finalize late', (r) => (r.state.finalize = null)],
-        ['is behind the start at first', (r) => (r.state.finalize = undefined)],
-      ])('makes no send again when the node %s', async (_name, before) => {
+      it.each<[string, null | undefined, number]>([
+        ['shows the finalize late', null, 3],
+        ['is behind the start until the end', undefined, 3],
+        ['is behind the start at first', undefined, 1],
+      ])('makes no send again when the node %s', async (_name, before, polls) => {
         const r = rig()
         const { plan, journal } = await journalWith(r, 4)
         journal.steps[4].status = 'failed'
-        before(r)
+        r.state.finalize = before
         // The finalize has taken the record away, so the node never shows one.
         r.deps.sleep = async () => {
-          if (++r.state.sleeps === r.deps.recordWaitPolls) r.state.finalize = FINALIZE
+          if (++r.state.sleeps === polls) r.state.finalize = FINALIZE
         }
-        expect(await r.service.resume(journal, rvOf(journal, plan))).toBe('submitted')
-        expect([r.sent, r.state.sleeps, journal.steps[4].hash]).toEqual([[], r.deps.recordWaitPolls, FINALIZE])
+        const onUpdate = vi.fn()
+        expect(await r.service.resume(journal, rvOf(journal, plan), { onUpdate })).toBe('submitted')
+        expect([r.sent, r.state.sleeps, journal.steps[4].hash]).toEqual([[], polls, FINALIZE])
+        expect(onUpdate).toHaveBeenLastCalledWith(journal)
       })
 
       it('does not start over on a node that does not show the start as received', async () => {
