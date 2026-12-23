@@ -93,6 +93,7 @@ describe('ReceiptView unchecked marks', () => {
   })
 
   it('renders a refund amount that is not a number as malformed, without throwing', () => {
+    vi.spyOn(AccountService.prototype, 'getToken').mockResolvedValue(null)
     const znn = '00'.repeat(22) + '14e66318c6318c6318c6'
     const receipt = { ...revert(), outbox: [{ ...withdrawal, assetId: znn, amount: 'x' }] } as unknown as ReceiptResult
     const w = view(receipt, { state: 'verified' })

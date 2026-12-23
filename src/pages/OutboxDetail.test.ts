@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import type { SettlementBatchEntry, SettlementSource } from 'zeno-client'
 import { Hash, settlement } from 'znn-typescript-sdk'
-import { WithdrawalReadService } from '@/core'
+import { AccountService, WithdrawalReadService } from '@/core'
 import type { WithdrawalReads } from '@/core'
 import { useDomainHeads } from '@/core'
 import { altered, outboxSettlement, result, settlementOf } from '../../test/replay-client'
@@ -92,6 +92,7 @@ function serve(extra: RecordedCall[] = [], source: SettlementSource = outboxSett
     getBatch: async () => null,
   }
   vi.spyOn(WithdrawalReadService, 'getInstance').mockReturnValue(new WithdrawalReadService({ gateway: gatewayService, reads }))
+  vi.spyOn(AccountService.prototype, 'getToken').mockResolvedValue(null)
 }
 
 async function render(id = OUTBOX_ID) {
