@@ -82,7 +82,9 @@ describe('a page whose reads have not worked', () => {
     useNetwork().currentNode.value = 'ws://a-third.example'
     await setNodeChain(69)
     // It leaves the real node service behind, which a page that follows the chain would ask.
-    useFakeNode()
+    Object.assign(useFakeNode(), {
+      getZenon: () => ({ ledger: { getFrontierMomentum: async () => ({ height: 1000, chainIdentifier: 69 }) } }),
+    })
     await connectWallet(DEVNET_ADMIN)
     page = (await mountAt('/admin', routes)).wrapper
     await vi.waitFor(() => expect(shown('settlement-error')).toBe(true))
