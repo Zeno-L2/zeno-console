@@ -102,8 +102,15 @@ const domainId = computed(() => {
 })
 const isUpgrade = computed(() => deploy.mode.value === 'upgrade')
 
-// The interface file loaded with a module is kept for the code it gave the contract. After an
-// upgrade it also takes the place of the one saved for the old module.
+// The interface file loaded with a module is kept for it from the send on, because the receipt can
+// come after the user has left this page.
+watch(deploy.step, async (step) => {
+  const iface = deploy.iface.value
+  if (step === 4 && iface) await InterfaceResolver.getInstance().keep(iface.code_hash, iface)
+})
+
+// With the receipt it is kept for the code the module gave the contract. After an upgrade it also
+// takes the place of the one saved for the old module.
 watch(deployedId, async (id) => {
   const journal = deploy.journal.value
   const iface = deploy.iface.value

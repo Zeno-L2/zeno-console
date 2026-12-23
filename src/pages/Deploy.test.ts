@@ -503,6 +503,23 @@ describe('Deploy page domain', () => {
       w.unmount()
     })
 
+    it('is kept by its code_hash from the send on, for a user who leaves before the receipt', async () => {
+      setTrackerFactory(() => ({ follow: () => () => undefined }) as unknown as TxTrackerService)
+      const w = await render(`/deploy?upgrade=${CONTRACT}&domain=1`)
+      await useDeploy().loadModule(WASM)
+      await useDeploy().loadInterface(INTERFACE)
+      codeHash = useDeploy().moduleHash.value as string
+      await flushPromises()
+      await button(w, 'Continue')!.trigger('click')
+      await vi.waitFor(() => expect(useDeploy().step.value).toBe(3))
+      await flushPromises()
+      expect(keepForCode).not.toHaveBeenCalled()
+      await button(w, 'Send')!.trigger('click')
+      await vi.waitFor(() => expect(keepForCode).toHaveBeenCalledWith(codeHash, expect.objectContaining({ code_hash: codeHash })))
+      expect(setInterface).not.toHaveBeenCalled()
+      w.unmount()
+    })
+
     it('is dropped when the receipt belongs to a send other than the finalize', async () => {
       sendHash = 'ff'.repeat(32)
       const w = await render(`/deploy?upgrade=${CONTRACT}&domain=1`)
@@ -517,7 +534,7 @@ describe('Deploy page domain', () => {
       await vi.waitFor(() => expect(useDeploy().step.value).toBe(5))
       await flushPromises()
       expect(setInterface).not.toHaveBeenCalled()
-      expect(keepForCode).not.toHaveBeenCalled()
+      expect(keepForCode).not.toHaveBeenCalledWith(NEW_CODE, expect.anything())
       w.unmount()
     })
   })

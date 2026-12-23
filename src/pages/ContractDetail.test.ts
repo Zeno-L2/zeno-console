@@ -520,17 +520,17 @@ describe('ContractDetail', () => {
     })
 
     describe('a saved interface against the checked code', () => {
-      const viewWith = (rootChecked: boolean) => ({
+      const viewWith = (rootChecked: boolean, sourceCodeHash: string) => ({
         result: {
-          codeHash: '22'.repeat(32), sourceCodeHash: '33'.repeat(32), upgradePolicy: 'IMMUTABLE', owner: null,
+          codeHash: '22'.repeat(32), sourceCodeHash, upgradePolicy: 'IMMUTABLE', owner: null,
           ownerCaller: '44'.repeat(32), quota: { purchased: 0n, used: 0n }, nativeAddress: null,
         },
         check: { proofs: 3, rootChecked, pathsChecked: true },
       })
-      const show = async (rootChecked: boolean) => {
+      const show = async (rootChecked: boolean, sourceCodeHash = '33'.repeat(32)) => {
         useRegistry(ifaceOf(SOURCE_HASH))
         useFakeClient({
-          contracts: vi.fn(async () => ({ features: {}, interfaceEncodings: [], contract: async () => viewWith(rootChecked) })),
+          contracts: vi.fn(async () => ({ features: {}, interfaceEncodings: [], contract: async () => viewWith(rootChecked, sourceCodeHash) })),
         })
         const { wrapper } = await mountAt(`/contracts/1/${CONTRACT_ID}`, routes)
         await vi.waitFor(() => expect(wrapper.find('[data-slot="verification-badge"]').exists()).toBe(true))
@@ -543,6 +543,15 @@ describe('ContractDetail', () => {
         expect(w.text()).toContain(
           `The saved interface belongs to another module (${SOURCE_HASH.slice(0, 10)}…), not the one this contract runs now. Add the interface file of the current module.`
         )
+        w.unmount()
+      })
+
+      it('does not ask for a file when the interface of the current module is known', async () => {
+        const w = await show(true, knownInterfaces()[0].code_hash)
+        expect(w.text().replace(/\s+/g, ' ')).toContain(
+          `(${SOURCE_HASH.slice(0, 10)}…), not the one this contract runs now. Calls and events decode with the interface known for its code.`
+        )
+        expect(w.text()).not.toContain('Add the interface file')
         w.unmount()
       })
 

@@ -279,7 +279,12 @@ async function importInterface(file: File | null) {
               </template>
               <template v-else-if="c.ifaceSource.value === 'stale'">
                 The saved interface belongs to another module ({{ c.registered.value?.iface?.code_hash.slice(0, 10) }}…), not
-                the one this contract runs now. Add the interface file of the current module.
+                the one this contract runs now.
+                {{
+                  c.iface.value
+                    ? 'Calls and events decode with the interface known for its code.'
+                    : 'Add the interface file of the current module.'
+                }}
               </template>
               <template v-else-if="c.ifaceSource.value === 'unchecked'">
                 The saved interface applies once the console has checked this contract's code against Settlement.
