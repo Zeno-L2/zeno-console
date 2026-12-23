@@ -65,10 +65,12 @@ async function previewFee() {
 }
 
 function submitDeposit() {
+  if (!/^\d+$/.test(depositPlasma.value)) return
   manage.deposit(depositToken.value, depositAmount.value, BigInt(depositPlasma.value))
 }
 
 function submitStorage() {
+  if (!/^\d+$/.test(storageBytes.value)) return
   manage.buyStorage(BigInt(storageBytes.value))
 }
 </script>
