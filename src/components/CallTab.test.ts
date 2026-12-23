@@ -83,6 +83,7 @@ describe('CallTab', () => {
       outbox: [
         { ...message, kind: 'L1_WITHDRAWAL', recipient: ADDRESS, assetId: '00'.repeat(22) + '14e66318c6318c6318c6', amount: '250000000' },
         { ...message, kind: 'L2_CALL', recipient: null, assetId: null, amount: null },
+        { ...message, kind: 'L1_WITHDRAWAL', recipient: ADDRESS, assetId: '00'.repeat(22) + '00112233445566778899', amount: '1500000' },
       ],
     })
     await connectWallet()
@@ -91,7 +92,8 @@ describe('CallTab', () => {
     await w.findAll('button').find((b) => b.text() === 'Preview')?.trigger('click')
     await vi.waitFor(() => expect(w.find('[data-slot="simulated-withdrawals"]').exists()).toBe(true))
     const rows = w.findAll('[data-slot="simulated-withdrawals"] p').slice(1)
-    expect(rows).toHaveLength(1)
+    expect(rows).toHaveLength(2)
+    expect(rows[1].text()).toMatch(/^1500000\s*base units of\s*zts1/)
     expect(rows[0].text()).toContain('2.5')
     expect(rows[0].text()).toContain('ZNN')
     expect(rows[0].text()).toMatch(new RegExp(`${ADDRESS.slice(0, 6)}.*${ADDRESS.slice(-4)}`))

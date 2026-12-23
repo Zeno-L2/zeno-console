@@ -73,7 +73,11 @@ watch(call.sentHash, (hash) => {
 const showArgErrors = computed(() => call.simulation.value !== null || call.error.value !== null)
 const sim = computed(() => call.details.value)
 /** What the previewed call would pay out on L1, a returned deposit included. */
-const withdrawals = computed(() => (call.simulation.value?.outbox ?? []).filter((m) => m.kind === 'L1_WITHDRAWAL'))
+const withdrawals = computed(() =>
+  (call.simulation.value?.outbox ?? [])
+    .filter((m) => m.kind === 'L1_WITHDRAWAL')
+    .map((m) => ({ asset: describeAsset(m.assetId ?? '', m.amount), recipient: m.recipient }))
+)
 const receipt = computed(() => tracker.state.value?.receipt)
 </script>
 
@@ -218,7 +222,11 @@ const receipt = computed(() => tracker.state.value?.receipt)
         <div v-if="withdrawals.length > 0" class="space-y-2" data-slot="simulated-withdrawals">
           <p class="text-ledger text-muted-foreground">Withdrawals to L1</p>
           <p v-for="(x, i) in withdrawals" :key="i" class="flex flex-wrap items-center gap-2 text-sm">
-            <Amount :value="describeAsset(x.assetId ?? '', x.amount).value" :symbol="describeAsset(x.assetId ?? '', x.amount).symbol" />
+            <Amount v-if="x.asset.symbol" :value="x.asset.value" :symbol="x.asset.symbol" />
+            <template v-else>
+              <span class="font-mono tabular-nums">{{ x.asset.value }}</span> base units of
+              <Address :address="x.asset.zts" :copy="false" />
+            </template>
             to <Address v-if="x.recipient" :address="x.recipient" :copy="false" />
           </p>
         </div>
