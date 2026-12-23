@@ -3,9 +3,11 @@ import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { SearchInput } from 'nom-ui-vue'
 import { useSearch } from '@/core'
+import { useNavDomain } from '@/nav'
 
 const router = useRouter()
 const search = useSearch()
+const domainId = useNavDomain()
 const query = ref('')
 const error = ref<string | null>(null)
 const isSearching = ref(false)
@@ -19,7 +21,7 @@ async function submit(value: string) {
   error.value = null
   isSearching.value = true
   try {
-    const outcome = await search.navigate(router, value)
+    const outcome = await search.navigate(router, value, domainId.value)
     if (outcome === 'found') query.value = ''
     else error.value = MESSAGES[outcome]
   } catch (err) {

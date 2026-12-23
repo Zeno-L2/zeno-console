@@ -29,33 +29,37 @@ async function probe(lookup: () => Promise<boolean>, alsoMiss: (err: unknown) =>
 
 /** Classifies a query and routes to it. */
 export function useSearch() {
-  const { defaultDomainId } = useDomains()
+  const { domains, defaultDomainId } = useDomains()
 
-  async function navigate(router: Router, rawQuery: string): Promise<SearchOutcome> {
+  /** `domainId` is the domain the user is in, which a batch number and an address are looked up in. */
+  async function navigate(router: Router, rawQuery: string, domainId = defaultDomainId.value): Promise<SearchOutcome> {
     const query = rawQuery.trim()
     if (ADDRESS_PATTERN.test(query)) {
-      await router.push(`/address/${query}`)
+      await router.push(domainId === defaultDomainId.value ? `/address/${query}` : `/address/${query}?domain=${domainId}`)
       return 'found'
     }
     if (NUMBER_PATTERN.test(query)) {
-      await router.push(`/batches/${defaultDomainId.value}/${query}`)
+      await router.push(`/batches/${domainId}/${query}`)
       return 'found'
     }
     const id = query.toLowerCase()
     if (!HASH_PATTERN.test(id)) return 'none'
 
     const gateway = GatewayService.getInstance()
-    const domainId = defaultDomainId.value
-    // A 64-hex query may be a send hash, a contract id or an outbox id, tried in that order.
+    const contractIn = (domain: number): [() => Promise<boolean>, string, (err: unknown) => boolean] => [
+      async () => answerOf(await (await (await gateway.client()).contracts(domain)).contract(id)).result?.codeHash != null,
+      `/contracts/${domain}/${id}`,
+      // A domain without the contracts profile, or one the gateway does not serve, has no contracts.
+      (err) => err instanceof UnsupportedProfileError || err instanceof UnknownDomainError,
+    ]
+    const others = domains.value.map((d) => d.domainId).filter((other) => other !== domainId)
+    // A 64-hex query may be a send hash, a contract id or an outbox id, tried in that order. Only a
+    // contract id needs its domain, so the other domains are asked when nothing else matches.
     const targets: [() => Promise<boolean>, string, ((err: unknown) => boolean)?][] = [
       [async () => !!(await (await gateway.client()).getReceipt(id)), `/tx/${id}`],
-      [
-        async () => answerOf(await (await (await gateway.client()).contracts(domainId)).contract(id)).result?.codeHash != null,
-        `/contracts/${domainId}/${id}`,
-        // A domain without the contracts profile, or one the gateway does not serve, has no contracts.
-        (err) => err instanceof UnsupportedProfileError || err instanceof UnknownDomainError,
-      ],
+      contractIn(domainId),
       [async () => !!(await (await gateway.client()).getOutboxProof(id)), `/outbox/${id}`],
+      ...others.map(contractIn),
     ]
 
     let busy = false

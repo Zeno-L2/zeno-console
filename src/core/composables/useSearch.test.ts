@@ -62,6 +62,49 @@ describe('useSearch', () => {
     expect(push).toHaveBeenCalledWith(`/batches/${defaultDomainId.value}/42`)
   })
 
+  it('looks a number and an address up in the domain the user is in', async () => {
+    serve()
+    const { router, push } = fakeRouter()
+    await useSearch().navigate(router, '42', 7)
+    await useSearch().navigate(router, ADDRESS, 7)
+    expect(push.mock.calls).toEqual([['/batches/7/42'], [`/address/${ADDRESS}?domain=7`]])
+  })
+
+  it("finds a contract in the user's domain first, then in the other domains after every other match", async () => {
+    const { domains } = useDomains()
+    domains.value = [1, 2, 7].map((domainId) => ({ domainId })) as never
+    let home = 7
+    const asked: unknown[] = []
+    const probes = serve()
+    probes.contracts.mockImplementation((async (domainId: number) => ({
+      contract: async () => {
+        asked.push(domainId)
+        if (domainId !== home) throw notFound()
+        return { result: { codeHash: 'cd'.repeat(32) } }
+      },
+    })) as never)
+    probes.getOutboxProof.mockImplementation(async () => {
+      asked.push('outbox')
+      throw notFound()
+    })
+    const { router, push } = fakeRouter()
+    expect(await useSearch().navigate(router, HASH, 7)).toBe('found')
+    expect(asked).toEqual([7])
+    expect(push).toHaveBeenLastCalledWith(`/contracts/7/${HASH}`)
+
+    home = 2
+    asked.length = 0
+    expect(await useSearch().navigate(router, HASH, 7)).toBe('found')
+    expect(asked).toEqual([7, 'outbox', 1, 2])
+    expect(push).toHaveBeenLastCalledWith(`/contracts/2/${HASH}`)
+
+    home = 0
+    asked.length = 0
+    expect(await useSearch().navigate(router, HASH, 7)).toBe('none')
+    expect(asked).toEqual([7, 'outbox', 1, 2])
+    domains.value = []
+  })
+
   it('routes a send hash to the receipt page', async () => {
     serve({ getReceipt: async () => ({ sendHash: HASH }) })
     const { router, push } = fakeRouter()
