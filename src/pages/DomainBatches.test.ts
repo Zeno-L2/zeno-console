@@ -71,6 +71,33 @@ describe('DomainBatches', () => {
     } as never)
     const { wrapper } = await mountAt('/domains/3/batches', routes)
     await vi.waitFor(() => expect(wrapper.find('[role="alert"]').exists()).toBe(true))
+    // Neither "No batch has been submitted yet." nor "0 batches", which nobody knows.
+    expect(wrapper.text()).toBe('node unreachable')
+    expect(wrapper.find('[data-slot="batches-unread"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('takes the batches of one domain off the screen before it shows those of another', async () => {
+    useFakeNode()
+    const first = serve(60)
+    let answer: () => void = () => undefined
+    const asked = new Promise<void>((resolve) => (answer = resolve))
+    const getBatches = vi.fn(async (domainId: number, page: number, size: number) => {
+      if (domainId === 4) await asked
+      return domainId === 4 ? { count: 0, list: [] } : first(domainId, page, size)
+    })
+    vi.spyOn(SettlementService, 'getInstance').mockReturnValue({ getBatches } as never)
+    const { wrapper, router } = await mountAt('/domains/3/batches', routes)
+    await vi.waitFor(() => expect(wrapper.find('[data-slot="batch-count"]').text()).toBe('60 batches'))
+    await router.push('/domains/4/batches')
+    await flushPromises()
+    expect(wrapper.find('[data-slot="batches-unread"]').exists()).toBe(true)
+    expect(wrapper.text()).toBe('')
+    answer()
+    await flushPromises()
+    expect(wrapper.find('[data-slot="batches-unread"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('No batch has been submitted yet.')
+    expect(wrapper.find('[data-slot="batch-count"]').text()).toBe('0 batches')
     wrapper.unmount()
   })
 })

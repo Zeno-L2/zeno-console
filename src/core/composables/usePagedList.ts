@@ -15,6 +15,8 @@ export function usePagedList<T>(
   const totalCount = ref(0)
   const pageIndex = ref(0)
   const pageSize = ref(DEFAULT_PAGE_SIZE)
+  /** A page of the current list has been read. Until then `items` and `totalCount` say nothing. */
+  const isLoaded = ref(false)
   const isLoading = ref(false)
   const error = ref<string | null>(null)
 
@@ -31,6 +33,7 @@ export function usePagedList<T>(
       if (id !== requestId) return
       items.value = result.list
       totalCount.value = result.count
+      isLoaded.value = true
     } catch (err) {
       if (id !== requestId) return
       error.value = err instanceof Error ? err.message : errorMessage
@@ -40,8 +43,9 @@ export function usePagedList<T>(
     }
   }
 
-  /** Back to the first page with a single fetch (the page watcher covers a non-zero page). */
+  /** The first page of another list, with a single fetch (the page watcher covers a non-zero page). */
   function reset() {
+    isLoaded.value = false
     if (pageIndex.value === 0) {
       load()
     } else {
@@ -51,5 +55,5 @@ export function usePagedList<T>(
 
   watch([pageIndex, pageSize], load)
 
-  return { items, totalCount, pageIndex, pageSize, isLoading, error, load, reset }
+  return { items, totalCount, pageIndex, pageSize, isLoaded, isLoading, error, load, reset }
 }

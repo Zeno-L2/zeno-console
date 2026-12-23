@@ -1,0 +1,116 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
+import { useDomains, useNetwork } from '@/core'
+import { DEVNET_ADMIN, connectWallet, disconnectWallet, setNodeChain } from '@/core/composables/call-test-helpers'
+import { emptyPage } from '../../test/replay-client'
+import { mountAt, useFakeNode, useRecordedGateway, useRecordedSettlement } from '../../test/helpers'
+import Admin from './Admin.vue'
+import DomainOverview from './DomainOverview.vue'
+import Network from './Network.vue'
+
+const routes = [
+  { path: '/network', component: Network },
+  { path: '/admin', component: Admin },
+  { path: '/domains/:domainId(\\d+)', component: DomainOverview },
+]
+const emptyQueue = { head: 0, tail: 0, count: 0, list: [] }
+const nothing = { count: 0, list: [] }
+
+/** Settlement answers from its recorded state, but the listed values that are read in one pass are none at all. */
+const settlementWithNothing = () =>
+  useRecordedSettlement({
+    'embedded.settlement.getReleaseQueue': emptyQueue,
+    'embedded.settlement.getTimeChallengesInfo': nothing,
+    'embedded.settlement.getPeripheryConfig': null,
+    'embedded.settlement.getExecutorSet': nothing,
+  }).settlement
+
+const unreachable = new Error('node unreachable')
+
+describe('a page whose reads have not worked', () => {
+  let page: Awaited<ReturnType<typeof mountAt>>['wrapper'] | undefined
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    useFakeNode()
+    useNetwork().isConnected.value = true
+  })
+  afterEach(async () => {
+    page?.unmount()
+    page = undefined
+    useNetwork().isConnected.value = false
+    await disconnectWallet()
+    await setNodeChain(null)
+    vi.restoreAllMocks()
+    document.body.innerHTML = ''
+  })
+
+  const shown = (slot: string) => page!.find(`[data-slot="${slot}"]`).exists()
+
+  it('claims nothing about the changes, prices and executors on the Network page, and shows none of another node', async () => {
+    const claims = ['No administrator change', 'Not set', 'No executor', 'Pending epoch']
+    const settlement = settlementWithNothing()
+    const fees = vi.spyOn(settlement, 'getFeeInfo').mockRejectedValue(unreachable)
+    await useDomains().load()
+    page = (await mountAt('/network', routes)).wrapper
+    const unread = async () => {
+      await vi.waitFor(() => expect(page!.find('p[role="alert"]').text()).toBe('node unreachable'))
+      for (const claim of claims) expect(page!.text()).not.toContain(claim)
+      expect([shown('challenges-unread'), shown('fees-unread'), shown('pause-global')]).toEqual([true, true, false])
+    }
+    await unread()
+
+    fees.mockRestore()
+    useNetwork().isConnected.value = false
+    await flushPromises()
+    useNetwork().isConnected.value = true
+    await vi.waitFor(() => expect(shown('pause-global')).toBe(true))
+    for (const claim of claims) expect(page.text()).toContain(claim)
+    expect([shown('challenges-unread'), shown('fees-unread')]).toEqual([false, false])
+
+    vi.spyOn(settlement, 'getFeeInfo').mockRejectedValue(unreachable)
+    useNetwork().currentNode.value = 'ws://another.example'
+    await unread()
+  })
+
+  it('says on the administration page why, claims nothing and still offers a pause', async () => {
+    const settlement = settlementWithNothing()
+    const challenges = vi.spyOn(settlement, 'getTimeChallenges').mockRejectedValue(unreachable)
+    useNetwork().currentNode.value = 'ws://a-third.example'
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
+    page = (await mountAt('/admin', routes)).wrapper
+    await vi.waitFor(() => expect(shown('settlement-error')).toBe(true))
+    expect(page.find('[data-slot="settlement-error"]').text()).toBe("Settlement's state could not be read: node unreachable")
+    expect([shown('challenges-unread'), shown('time-challenges'), shown('pause-panel')]).toEqual([true, false, true])
+    page.unmount()
+
+    challenges.mockRestore()
+    page = (await mountAt('/admin', routes)).wrapper
+    await vi.waitFor(() => expect(shown('time-challenges')).toBe(true))
+    expect(page.find('[data-slot="time-challenges"]').text()).toBe('No administrator change is waiting to apply.')
+    expect([shown('challenges-unread'), shown('settlement-error')]).toEqual([false, false])
+  })
+
+  it("says that no batch was submitted only once it has read them, and shows none of another domain's", async () => {
+    useRecordedGateway([3, 4].map((domainId) => emptyPage('zeno_getInputs', { domainId, toBatch: 'latest', limit: 10 })))
+    const { settlement } = useRecordedSettlement({ 'embedded.settlement.getReleaseQueue': emptyQueue })
+    const recorded = await settlement.getBatches(3, 0, 10)
+    let answer: (list: typeof recorded) => void = () => undefined
+    const read = vi.spyOn(settlement, 'getBatches').mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    await useDomains().load()
+    const { wrapper, router } = await mountAt('/domains/3', routes)
+    page = wrapper
+    expect([shown('batches-unread'), shown('batch-table')]).toEqual([true, false])
+    answer({ ...recorded, count: 0, list: [] } as never)
+    await flushPromises()
+    expect([shown('batches-unread'), shown('batch-table')]).toEqual([false, true])
+    expect(page.find('[data-slot="batch-table"]').text()).toBe('No batch has been submitted yet.')
+
+    read.mockRejectedValue(unreachable)
+    await router.push('/domains/4')
+    await flushPromises()
+    expect(page.text()).toContain('node unreachable')
+    expect([shown('batches-unread'), shown('batch-table')]).toEqual([false, false])
+  })
+})

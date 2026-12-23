@@ -115,7 +115,9 @@ useMomentumTick(refresh)
         <CardTitle>Pending time challenges</CardTitle>
       </CardHeader>
       <CardContent>
+        <Skeleton v-if="!settlement.isLoaded.value" class="h-24 w-full" data-slot="challenges-unread" />
         <TimeChallengeTable
+          v-else
           :challenges="settlement.challenges.value"
           :frontier-height="settlement.frontierHeight.value"
         />
@@ -127,7 +129,9 @@ useMomentumTick(refresh)
         <CardTitle>Executors and fees</CardTitle>
       </CardHeader>
       <CardContent>
+        <Skeleton v-if="!settlement.isLoaded.value" class="h-24 w-full" data-slot="fees-unread" />
         <ExecutorFees
+          v-else
           :executors="settlement.executors.value"
           :periphery="settlement.periphery.value"
           :fees="settlement.fees.value"

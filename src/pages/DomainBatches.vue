@@ -36,9 +36,9 @@ useMomentumTick(() => {
   <Card>
     <CardContent class="space-y-4 pt-6">
       <p v-if="list.error.value" role="alert" class="text-sm text-destructive">{{ list.error.value }}</p>
-      <Skeleton v-if="list.isLoading.value && list.items.value.length === 0" class="h-48 w-full" />
-      <BatchTable v-else :batches="list.items.value" />
-      <div class="flex flex-wrap items-center justify-between gap-2">
+      <BatchTable v-if="list.isLoaded.value" :batches="list.items.value" />
+      <Skeleton v-else-if="!list.error.value" class="h-48 w-full" data-slot="batches-unread" />
+      <div v-if="list.isLoaded.value" class="flex flex-wrap items-center justify-between gap-2">
         <span class="text-sm text-muted-foreground" data-slot="batch-count">
           {{ list.totalCount.value.toLocaleString() }} batches
         </span>

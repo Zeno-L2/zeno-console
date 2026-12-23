@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeZenonService } from '../../../test/rpc-fixture'
 import { SettlementService } from '../settlement-service'
+import { useNetwork } from './useNetwork'
 import { useSettlement } from './useSettlement'
 
 describe('useSettlement', () => {
@@ -19,6 +20,7 @@ describe('useSettlement', () => {
     expect(s.challenges.value[0].dueHeight).toBe(1800)
     expect(s.frontierHeight.value).toBe(1000)
     expect(s.isLoading.value).toBe(false)
+    expect(s.isLoaded.value).toBe(true)
   })
 
   it('records the error and stops loading when a call fails', async () => {
@@ -31,5 +33,13 @@ describe('useSettlement', () => {
     await s.loadOverview()
     expect(s.error.value).toBe('node unreachable')
     expect(s.isLoading.value).toBe(false)
+    // What this node answered before stays on screen, but nothing that another one did.
+    expect([s.isLoaded.value, s.pause.value === null]).toEqual([true, false])
+    useNetwork().currentNode.value = 'ws://another.example'
+    await s.loadOverview()
+    expect([s.isLoaded.value, s.pause.value]).toEqual([false, null])
+    vi.mocked(failing.getFeeInfo).mockResolvedValue(null as never)
+    await s.loadOverview()
+    expect([s.isLoaded.value, s.pause.value === null]).toEqual([true, false])
   })
 })

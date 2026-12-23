@@ -16,6 +16,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Skeleton,
 } from 'nom-ui-vue'
 import { TriangleAlertIcon } from '@lucide/vue'
 import { DomainCard, PauseBanner, TimeChallengeTable } from '@/components'
@@ -78,10 +79,15 @@ function openChallenge(methodName: string) {
 
       <PauseBanner :pause="settlement.pause.value" :frontier-height="settlement.frontierHeight.value" />
 
+      <p v-if="settlement.error.value" role="alert" class="text-sm text-destructive" data-slot="settlement-error">
+        Settlement's state could not be read: {{ settlement.error.value }}
+      </p>
+
       <Card>
         <CardHeader><CardTitle>Pending time challenges</CardTitle></CardHeader>
         <CardContent>
-          <TimeChallengeTable :challenges="settlement.challenges.value" :frontier-height="settlement.frontierHeight.value">
+          <Skeleton v-if="!settlement.isLoaded.value" class="h-24 w-full" data-slot="challenges-unread" />
+          <TimeChallengeTable v-else :challenges="settlement.challenges.value" :frontier-height="settlement.frontierHeight.value">
             <template #actions="{ challenge }">
               <Button size="xs" variant="outline" @click="openChallenge(challenge.methodName)">Open</Button>
             </template>
@@ -103,6 +109,7 @@ function openChallenge(methodName: string) {
             :frontier-height="settlement.frontierHeight.value"
             :cooldown="network.rules.value?.pauseCooldown ?? null"
           />
+          <Skeleton v-else class="h-24 w-full" />
         </CardContent>
       </Card>
 

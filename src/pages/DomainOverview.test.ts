@@ -64,12 +64,19 @@ describe('DomainOverview', () => {
     w.unmount()
   })
 
-  it('shows None yet before the head has loaded', async () => {
+  it('says None yet for a head no batch has reached', async () => {
+    const w = await render(1, [head((r) => { r.finalized = null })])
+    expect(w.find('[data-slot="head-latest"]').exists()).toBe(true)
+    expect(w.find('[data-slot="heads-panel"]').text()).toMatch(/finalizedNone yet$/)
+    w.unmount()
+  })
+
+  it('calls the heads unknown before the gateway has answered', async () => {
     useFakeNode()
     useRecordedGateway([emptyPage('zeno_getInputs', { domainId: 1, toBatch: 'latest', limit: 10 })])
     useRecordedSettlement({ 'embedded.settlement.getReleaseQueue': emptyQueue })
     const { wrapper } = await mountAt('/domains/1', routes)
-    expect(wrapper.find('[data-slot="heads-panel"]').text()).toContain('None yet')
+    expect(wrapper.find('[data-slot="heads-panel"]').text()).toBe('pendingUnknownlatestUnknownfinalizedUnknown')
     wrapper.unmount()
   })
 

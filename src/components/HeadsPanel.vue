@@ -4,7 +4,10 @@ import { DescriptionItem } from 'nom-ui-vue'
 import type { Head } from 'zeno-client'
 import { VerificationBadge } from '@/components'
 
-defineProps<{ head: Head | null }>()
+defineProps<{
+  /** Null until the gateway has answered. */
+  head: Head | null
+}>()
 
 const TAGS = ['pending', 'latest', 'finalized'] as const
 </script>
@@ -23,7 +26,7 @@ const TAGS = ['pending', 'latest', 'finalized'] as const
           <VerificationBadge :check="null" :domain-status="head.status" />
         </div>
       </template>
-      <span v-else class="text-muted-foreground">None yet</span>
+      <span v-else class="text-muted-foreground">{{ head ? 'None yet' : 'Unknown' }}</span>
     </DescriptionItem>
   </div>
 </template>
