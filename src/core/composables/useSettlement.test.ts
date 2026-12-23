@@ -34,10 +34,12 @@ describe('useSettlement', () => {
     expect(s.error.value).toBe('node unreachable')
     expect(s.isLoading.value).toBe(false)
     // What this node answered before stays on screen, but nothing that another one did.
-    expect([s.isLoaded.value, s.pause.value === null, s.frontierHeight.value]).toEqual([true, false, 1000])
+    const state = () => [s.isLoaded, s.pause, s.periphery, s.fees, s.domains, s.executors, s.challenges, s.frontierHeight].map((x) => x.value)
+    const unread = [false, null, null, null, [], [], [], 0]
+    state().forEach((value, i) => expect(value).not.toEqual(unread[i]))
     useNetwork().currentNode.value = 'ws://another.example'
     await s.loadOverview()
-    expect([s.isLoaded.value, s.pause.value, s.frontierHeight.value]).toEqual([false, null, 0])
+    expect(state()).toEqual(unread)
     vi.mocked(failing.getFeeInfo).mockResolvedValue(null as never)
     await s.loadOverview()
     expect([s.isLoaded.value, s.pause.value === null]).toEqual([true, false])

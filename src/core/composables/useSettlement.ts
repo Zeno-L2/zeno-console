@@ -26,6 +26,17 @@ const error = ref<string | null>(null)
 // The node the state was read from.
 let answeredBy: string | null = null
 
+function forget() {
+  domains.value = []
+  pause.value = null
+  periphery.value = null
+  executors.value = []
+  fees.value = null
+  challenges.value = []
+  frontierHeight.value = 0
+  isLoaded.value = false
+}
+
 export function useSettlement() {
   const service = SettlementService.getInstance()
   const { currentNode } = useNetwork()
@@ -35,11 +46,7 @@ export function useSettlement() {
     isLoading.value = true
     error.value = null
     // Another node may belong to another network.
-    if (currentNode.value !== answeredBy) {
-      isLoaded.value = false
-      pause.value = null
-      frontierHeight.value = 0
-    }
+    if (currentNode.value !== answeredBy) forget()
     try {
       const [domainList, pauseInfo, prices, executorList, feeInfo, challengeList, height] =
         await Promise.all([
