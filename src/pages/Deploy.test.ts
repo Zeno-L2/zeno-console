@@ -113,6 +113,7 @@ describe('Deploy page domain', () => {
   const begun: number[] = []
   const add = vi.fn(async () => undefined)
   const setInterface = vi.fn(async () => undefined)
+  let saved = true
   const keepForCode = vi.fn(async () => undefined)
   const NEW_CODE = '44'.repeat(32)
   let proof: unknown
@@ -133,12 +134,14 @@ describe('Deploy page domain', () => {
     begun.length = 0
     add.mockClear()
     setInterface.mockClear()
+    saved = true
     keepForCode.mockClear()
     proof = { state: 'verified' }
     stubNodeServices()
     vi.spyOn(ContractRegistryService, 'getInstance').mockReturnValue({
       add,
       setInterface,
+      get: async () => (saved ? {} : null),
       keepForCode,
     } as unknown as ContractRegistryService)
     setTrackerFactory(
@@ -483,6 +486,13 @@ describe('Deploy page domain', () => {
       await upgrade(INTERFACE)
       expect(setInterface).toHaveBeenCalledTimes(1)
       expect(setInterface).toHaveBeenCalledWith(1, DEPLOYED, expect.objectContaining({ code_hash: codeHash }), codeHash)
+      expect(keepForCode).toHaveBeenCalledWith(NEW_CODE, expect.objectContaining({ code_hash: codeHash }))
+    })
+
+    it('does not bring back a contract that is not saved, or was removed', async () => {
+      saved = false
+      await upgrade(INTERFACE)
+      expect(setInterface).not.toHaveBeenCalled()
       expect(keepForCode).toHaveBeenCalledWith(NEW_CODE, expect.objectContaining({ code_hash: codeHash }))
     })
 

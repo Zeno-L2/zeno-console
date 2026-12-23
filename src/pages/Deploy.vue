@@ -110,7 +110,7 @@ watch(deploy.step, async (step) => {
 })
 
 // With the receipt it is kept for the code the module gave the contract. After an upgrade it also
-// takes the place of the one saved for the old module.
+// takes the place of the one saved for the old module, unless the user has removed the contract.
 watch(deployedId, async (id) => {
   const journal = deploy.journal.value
   const iface = deploy.iface.value
@@ -118,8 +118,9 @@ watch(deployedId, async (id) => {
   if (!id || !journal || !iface || iface.code_hash.toLowerCase() !== journal.codeHash.toLowerCase()) return
   if (tracker.state.value?.sendHash !== lastStepHash.value) return
   if (code) await InterfaceResolver.getInstance().keep(code, iface)
-  if (journal.kind === 'upgrade') {
-    await ContractRegistryService.getInstance().setInterface(journal.domainId, id, iface, journal.codeHash)
+  const registry = ContractRegistryService.getInstance()
+  if (journal.kind === 'upgrade' && (await registry.get(journal.domainId, id))) {
+    await registry.setInterface(journal.domainId, id, iface, journal.codeHash)
   }
 })
 
