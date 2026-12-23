@@ -39,6 +39,8 @@ import { TriangleAlertIcon } from '@lucide/vue'
 import DomainSelect from '@/components/DomainSelect.vue'
 import DryRunPanel from '@/components/DryRunPanel.vue'
 import { MAX_MODULE_BYTES, useDeploy } from '@/core/composables/useDeploy'
+import { isRecorded, markRecorded } from '@/core/deploy-records'
+import { TRACK_STAGES } from '@/core/tx-tracker-service'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
@@ -75,6 +77,18 @@ watch(
   }
 )
 
+// Step 5 opens when the wallet has published the finalize. Settlement receives it later, and can
+// still refuse it then.
+const accepted = computed(() => {
+  const state = tracker.state.value
+  return (
+    state !== null &&
+    state.sendHash === lastStepHash.value &&
+    !state.refused &&
+    TRACK_STAGES.indexOf(state.stage) >= TRACK_STAGES.indexOf('received')
+  )
+})
+
 const check = computed(() => tracker.state.value?.proof)
 const outcome = computed(() => {
   const state = tracker.state.value
@@ -82,17 +96,23 @@ const outcome = computed(() => {
 })
 const deployedId = computed(() => (outcome.value?.status === 'SUCCESS' ? tracker.state.value?.receipt?.receipt.contractId : null))
 
-// A successful deploy goes into the local registry with the module hash.
+// A successful deploy goes into the local registry with the module's name and hash, and with the
+// interface file when the one loaded belongs to that module. The page can show it again later.
 watch(deployedId, async (id) => {
   const journal = deploy.journal.value
   if (!id || !journal || journal.kind !== 'deploy') return
   if (tracker.state.value?.sendHash !== journal.steps[journal.steps.length - 1]?.hash?.toLowerCase()) return
+  const iface = deploy.iface.value
+  if (await isRecorded(journal.id)) return
   await ContractRegistryService.getInstance().add({
     contractId: id,
     domainId: journal.domainId,
+    name: journal.name,
     deployer: journal.deployer,
     sourceCodeHash: journal.codeHash,
+    iface: iface?.code_hash.toLowerCase() === journal.codeHash.toLowerCase() ? iface : undefined,
   })
+  await markRecorded(journal.id, id)
 })
 
 const domainId = computed(() => {
@@ -202,6 +222,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
           :key="j.id"
           class="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-sm"
         >
+          <span v-if="j.name" class="font-medium" data-slot="journal-name">{{ j.name }}</span>
           <span class="font-mono text-xs break-all">{{ j.codeHash }}</span>
           <span class="text-xs text-muted-foreground" data-slot="journal-domain">Domain {{ j.domainId }}</span>
           <span v-if="j.kind === 'deploy'" class="text-xs text-muted-foreground" data-slot="journal-policy">
@@ -404,7 +425,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
             about {{ expiryMinutes }} minutes ({{ settlement.ChunkedInputExpiryWindow }} momentums)
           </DescriptionItem>
         </div>
-        <Alert v-if="planRows.needsFusedPlasma">
+        <Alert v-if="planRows.needsFusedPlasma && planRows.chunksInFlight < planRows.chunkCount" data-slot="fuse-first">
           <TriangleAlertIcon />
           <div>
             <AlertTitle>Fuse QSR for plasma first</AlertTitle>
@@ -458,9 +479,10 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
     <Card v-if="deploy.step.value === 5">
       <CardHeader>
         <CardTitle>5. Submitted</CardTitle>
-        <CardDescription>
-          Settlement accepted the finalize on L1. The contract id appears in the finalize's receipt,
-          which the gateway serves once the batch is accepted.
+        <CardDescription data-slot="deploy-submitted">
+          <template v-if="accepted">Settlement accepted the finalize on L1.</template>
+          <template v-else>The finalize is published. Settlement has yet to receive it and can still refuse it.</template>
+          The contract id appears in the finalize's receipt, which the gateway serves once the batch is accepted.
         </CardDescription>
       </CardHeader>
       <CardContent v-if="deploy.journal.value" class="space-y-4">

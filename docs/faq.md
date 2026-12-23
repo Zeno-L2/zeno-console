@@ -58,7 +58,7 @@ Open the contract, then the State tab. The tab lists the storage entries that th
 - An entry that does not exist shows "Not set".
 - Each read has its own badge, from the console's check of that read: Verified once its proofs match Settlement's root for the batch, Pending while the console has not confirmed it against Settlement at the height it read.
 
-A contract must declare its storage in its interface file. Without the file the tab shows "No interface file" and offers a raw local key. A file with no `storage` section shows "No storage entries". Add the file on the Overview tab. `cargo zeno build` writes it as `<name>.interface.json`.
+A contract must declare its storage in its interface file. Without the file the tab shows "No interface file" and offers a raw local key. A file with no `storage` section shows "No storage entries". Add the file on the Overview tab. A file you load on the Deploy page is saved with the new contract. `cargo zeno build` writes it as `<name>.interface.json`.
 
 ## Fees and prices
 

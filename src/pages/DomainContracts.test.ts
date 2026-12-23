@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { UnsupportedProfileError, WASM_DEPLOYER } from 'zeno-client'
-import { ContractRegistryService, useDomainHeads } from '@/core'
+import { ContractRegistryService, setTrackerFactory, useDomainHeads } from '@/core'
+import { STORAGE_KEY_DEPLOY_JOURNALS } from '@/core/deploy-service'
 import { ADDRESS, connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
 import { altered, call, result } from '../../test/replay-client'
 import { mountAt, useFakeClient, useRecordedGateway } from '../../test/helpers'
@@ -169,6 +170,32 @@ describe('DomainContracts', () => {
     expect(card.text()).toContain('Vault')
     expect(card.find(`a[href="/contracts/7/${'ab'.repeat(32)}"]`).exists()).toBe(true)
     wrapper.unmount()
+  })
+
+  it('adds a deploy whose page was left before its receipt came, on opening or with a new batch', async () => {
+    useGateway({ getInputs: vi.fn(async () => pageOf([ok1])) })
+    const journal = (n: number) => ({
+      id: `j${n}`, kind: 'deploy', domainId: 7, deployer: ADDRESS, codeHash: 'cc'.repeat(32), createdAt: n,
+      steps: [{ id: 'finalize', kind: 'finalize', status: 'published', hash: `${n}`.repeat(64) }],
+    })
+    localStorage.setItem(STORAGE_KEY_DEPLOY_JOURNALS, JSON.stringify({ j1: journal(1), j2: journal(2) }))
+    const here = new Set(['1'.repeat(64)])
+    const snapshot = async (sendHash: string) =>
+      here.has(sendHash)
+        ? { sendHash, stage: 'submitted', proof: { state: 'verified' }, receipt: { receipt: { status: 'SUCCESS', contractId: `a${sendHash.slice(1)}` } } }
+        : { sendHash, stage: 'received' }
+    setTrackerFactory(() => ({ snapshot }) as never)
+    const { wrapper } = await render('/domains/7/contracts')
+    const links = () => wrapper.findAll('[data-slot="saved-contracts"] a').map((a) => a.attributes('href'))
+    await vi.waitFor(() => expect(links()).toEqual([`/contracts/7/a${'1'.repeat(63)}`]))
+
+    here.add('2'.repeat(64))
+    const heads = useDomainHeads().heads
+    heads.value = { ...heads.value, 7: { ...heads.value[7], latest: { ...heads.value[7].latest, batchId: 999n } } as never }
+    await vi.waitFor(() => expect(links()).toHaveLength(2))
+    wrapper.unmount()
+    setTrackerFactory(null)
+    localStorage.clear()
   })
 
   it('badges a loaded interface, a cleared interface and a contract with none', async () => {

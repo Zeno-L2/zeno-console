@@ -10,6 +10,7 @@ import {
 import type { ContractInterface } from 'zeno-client'
 import type { SettlementChunkedInputRecord } from 'znn-typescript-sdk'
 import { AccountService } from '../account-service'
+import { keepLoadedInterface } from '../loaded-interfaces'
 import { SettlementService } from '../settlement-service'
 import type { StepItem } from 'nom-ui-vue'
 import { DeployService, createDeployService, journalId } from '../deploy-service'
@@ -201,6 +202,7 @@ export function useDeploy() {
       iface: iface.value,
       encodings: acceptedEncodings.value,
       codeHash: moduleHash.value as string,
+      name: moduleFile.value?.name.replace(/\.wasm$/i, '') || undefined,
     }
     try {
       const settlementReads = SettlementService.getInstance()
@@ -256,6 +258,7 @@ export function useDeploy() {
         deployer: address,
         upgradeContractId: input.mode === 'upgrade' ? input.target : null,
         codeHash: input.codeHash,
+        name: input.name,
         policy: input.mode === 'deploy' ? input.policy : null,
         owner: ownerAddress ? ownerAddress.toString() : null,
         plasmaLimit: config.maxInputGas,
@@ -286,6 +289,7 @@ export function useDeploy() {
     step.value = 4
     phase.value = 'sending'
     try {
+      if (iface.value) await keepLoadedInterface(iface.value)
       const svc = deployService()
       const stored = await svc.journal(journalId(r.domainId, r.deployer, r.plan.payloadHash.toString()))
       const existing = stored && !isFinished(stored) && svc.matches(stored, r) ? stored : null

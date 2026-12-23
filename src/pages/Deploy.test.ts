@@ -10,9 +10,11 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { AccountService, ContractRegistryService, SettlementService, ZenonService } from '@/core'
 import { DOMAIN_RUNTIME_CONFIG, connectWallet, disconnectWallet } from '@/core/composables/call-test-helpers'
 import { useNetwork } from '@/core/composables/useNetwork'
+import { STORAGE_KEY_DEPLOY_JOURNALS } from '@/core/deploy-service'
+import { loadedInterfaces } from '@/core/loaded-interfaces'
 import { setTrackerFactory } from '@/core/composables/useTxTracker'
 import { setDeployService, useDeploy } from '@/core/composables/useDeploy'
-import type { TxTrackerService } from '@/core/tx-tracker-service'
+import type { TrackStage, TxTrackerService } from '@/core/tx-tracker-service'
 import type { DeployService } from '@/core/deploy-service'
 import { anyRoute, useFakeNode } from '../../test/helpers'
 import Deploy from './Deploy.vue'
@@ -118,11 +120,15 @@ describe('Deploy page domain', () => {
   let codeHash = 'aa'.repeat(32)
   let holdResume = false
   let refused = false
+  let stage: TrackStage = 'finalized'
+  let holdReason = false
   const reason = 'Settlement refused the finalize. Domain 1 is paused.'
 
   beforeEach(async () => {
     follow.mockClear()
     refused = false
+    stage = 'finalized'
+    holdReason = false
     sendHash = TX
     codeHash = 'aa'.repeat(32)
     holdResume = false
@@ -142,14 +148,18 @@ describe('Deploy page domain', () => {
             onUpdate({
               sendHash,
               refused,
-              stage: 'finalized',
-              proof,
-              receipt: {
-                receipt: { status: 'SUCCESS', contractId: DEPLOYED, gasUsed: 1n, abortCode: 0 },
-                events: [],
-                outbox: [],
-                returnData: '',
-              },
+              stage,
+              ...(stage === 'published' || stage === 'received'
+                ? {}
+                : {
+                    proof,
+                    receipt: {
+                      receipt: { status: 'SUCCESS', contractId: DEPLOYED, gasUsed: 1n, abortCode: 0 },
+                      events: [],
+                      outbox: [],
+                      returnData: '',
+                    },
+                  }),
             })
             return () => undefined
           },
@@ -162,7 +172,7 @@ describe('Deploy page domain', () => {
         return []
       },
       journal: async () => null,
-      begin: async (input: { domainId: number; deployer: string; mode: string; upgradeContractId: string | null }) => {
+      begin: async (input: { domainId: number; deployer: string; mode: string; name?: string; upgradeContractId: string | null }) => {
         begun.push(input.domainId)
         return {
           id: 'j',
@@ -170,6 +180,7 @@ describe('Deploy page domain', () => {
           contractId: input.upgradeContractId ?? undefined,
           domainId: input.domainId,
           deployer: input.deployer,
+          name: input.name,
           codeHash,
           chunkCount: 1,
           steps: [{ id: 's', kind: 'finalize', status: 'published', hash: TX }],
@@ -178,7 +189,7 @@ describe('Deploy page domain', () => {
       resume: async () => (holdResume ? new Promise<never>(() => undefined) : 'submitted'),
       matches: () => true,
       save: async () => undefined,
-      refusalReason: async () => reason,
+      refusalReason: async () => (holdReason ? new Promise<never>(() => undefined) : reason),
     } as unknown as DeployService)
     useDeploy().reset()
     useDeploy().configureUpgrade(null)
@@ -292,6 +303,95 @@ describe('Deploy page domain', () => {
     w.unmount()
   })
 
+  it('saves the contract once, so a later visit does not undo what the user made of it', async () => {
+    localStorage.setItem(STORAGE_KEY_DEPLOY_JOURNALS, JSON.stringify({ j: { id: 'j', kind: 'deploy' } }))
+    // The receipt comes after the page has opened.
+    const receipt = { receipt: { status: 'SUCCESS', contractId: DEPLOYED, gasUsed: 1n, abortCode: 0 }, events: [], outbox: [], returnData: '' }
+    setTrackerFactory(
+      () =>
+        ({
+          follow: (_hash: string, onUpdate: (state: unknown) => void) => {
+            setTimeout(() => onUpdate({ sendHash, stage, proof, receipt }))
+            return () => undefined
+          },
+        }) as unknown as TxTrackerService
+    )
+    const w = await render('/deploy?domain=2')
+    await toReview(w)
+    await button(w, 'Send')!.trigger('click')
+    await vi.waitFor(() => expect(localStorage.getItem(STORAGE_KEY_DEPLOY_JOURNALS)).toContain(DEPLOYED))
+    expect(add).toHaveBeenCalledTimes(1)
+    w.unmount()
+
+    const again = await render('/deploy?domain=2')
+    await vi.waitFor(() => expect(again.find('[data-slot="deploy-success"]').exists()).toBe(true))
+    await flushPromises()
+    expect(add).toHaveBeenCalledTimes(1)
+    again.unmount()
+    localStorage.clear()
+  })
+
+  it.each([
+    ['saves the interface file of the deployed module with the contract', true],
+    ['leaves out an interface file of another module', false],
+  ])('%s', async (_name, sameModule) => {
+    await useDeploy().loadModule(WASM)
+    await useDeploy().loadInterface(INTERFACE)
+    const iface = useDeploy().iface.value
+    if (sameModule) codeHash = useDeploy().moduleHash.value as string
+    const w = await render('/deploy?domain=2')
+    await toReview(w)
+    expect(await loadedInterfaces()).toEqual([])
+    await button(w, 'Send')!.trigger('click')
+    await vi.waitFor(() => expect(add).toHaveBeenCalledTimes(1))
+    expect(iface).not.toBeNull()
+    expect(add).toHaveBeenCalledWith({
+      contractId: DEPLOYED,
+      domainId: 2,
+      name: 'vault',
+      deployer: expect.any(String),
+      sourceCodeHash: codeHash,
+      iface: sameModule ? iface : undefined,
+    })
+    // Kept from the first send on, for a user who leaves before the contract is known.
+    expect(await loadedInterfaces()).toEqual([iface])
+    localStorage.clear()
+    w.unmount()
+  })
+
+  it.each<[TrackStage, string, boolean]>([
+    ['published', TX, false],
+    ['received', TX, true],
+    ['executed', TX, true],
+    ['received', 'ff'.repeat(32), false],
+  ])('at %s of send %s, says whether Settlement accepted the finalize', async (at, hash, accepted) => {
+    stage = at
+    sendHash = hash
+    proof = { state: 'bound' }
+    const w = await render('/deploy?domain=2')
+    await toReview(w)
+    await button(w, 'Send')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().step.value).toBe(5))
+    await flushPromises()
+    const text = w.find('[data-slot="deploy-submitted"]').text()
+    expect(text.includes('Settlement accepted the finalize')).toBe(accepted)
+    expect(text.includes('can still refuse it')).toBe(!accepted)
+    w.unmount()
+  })
+
+  it('does not call a refused finalize accepted while it reads the cause', async () => {
+    refused = true
+    stage = 'received'
+    holdReason = true
+    const w = await render('/deploy?domain=2')
+    await toReview(w)
+    await button(w, 'Send')!.trigger('click')
+    await vi.waitFor(() => expect(useDeploy().step.value).toBe(5))
+    await flushPromises()
+    expect(w.find('[data-slot="deploy-submitted"]').text()).not.toContain('Settlement accepted the finalize')
+    w.unmount()
+  })
+
   it('shows the fixed sentence while no receipt check has run', async () => {
     proof = { state: 'bound' }
     const w = await render('/deploy?domain=2')
@@ -300,6 +400,17 @@ describe('Deploy page domain', () => {
     await vi.waitFor(() => expect(useDeploy().step.value).toBe(5))
     await flushPromises()
     expect(w.find('[data-slot="deploy-waiting"]').text()).toContain('Waiting for the batch that holds the finalize.')
+    w.unmount()
+  })
+
+  it.each([
+    [500_000, true],
+    [21_000_000, false],
+  ])('with %i plasma, says whether to fuse QSR before the chunks', async (currentPlasma, fuse) => {
+    vi.mocked(AccountService.getInstance).mockReturnValue({ getPlasma: async () => ({ currentPlasma }) } as unknown as AccountService)
+    const w = await render('/deploy')
+    await toReview(w)
+    expect(w.find('[data-slot="fuse-first"]').exists()).toBe(fuse)
     w.unmount()
   })
 
@@ -549,12 +660,13 @@ describe('Deploy page domain', () => {
   it('shows the policy and owner of an unfinished deploy and a link to continue an upgrade', async () => {
     setDeployService({
       journals: async () => [
-        { id: 'd', kind: 'deploy', domainId: 1, codeHash: 'bb'.repeat(32), policy: 'OWNER_UPGRADEABLE', owner: 'z1qowner', steps: [{ status: 'waiting' }] },
+        { id: 'd', kind: 'deploy', domainId: 1, codeHash: 'bb'.repeat(32), name: 'vault', policy: 'OWNER_UPGRADEABLE', owner: 'z1qowner', steps: [{ status: 'waiting' }] },
         { id: 'o', kind: 'deploy', domainId: 1, codeHash: 'cc'.repeat(32), steps: [{ status: 'waiting' }] },
         { id: 'u', kind: 'upgrade', domainId: 3, codeHash: 'dd'.repeat(32), contractId: CONTRACT, steps: [{ status: 'waiting' }] },
       ],
     } as unknown as DeployService)
     const w = await render('/deploy')
+    expect(w.findAll('[data-slot="journal-name"]').map((e) => e.text())).toEqual(['vault'])
     const policies = w.findAll('[data-slot="journal-policy"]').map((e) => e.text())
     expect(policies[0]).toContain('OWNER_UPGRADEABLE')
     expect(policies[0]).toContain('z1qowner')

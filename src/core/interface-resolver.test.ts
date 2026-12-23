@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { keepLoadedInterface } from './loaded-interfaces'
 import type { ContractInterface } from 'zeno-client'
 import { ContractRegistryService } from './contract-registry-service'
 import type { GatewayService } from './gateway-service'
@@ -99,6 +100,16 @@ describe('InterfaceResolver', () => {
     await r.add({ contractId: B, domainId: 1, iface: iface(HASH) })
     const { g } = gateway({ [A]: HASH })
     expect((await new InterfaceResolver(r, g).forContract(1, A))?.code_hash).toBe(HASH)
+  })
+
+  it('finds an interface loaded for a deploy of the code, though no contract is saved with it', async () => {
+    const { g } = gateway({ [A]: HASH, [B]: vault.code_hash })
+    await keepLoadedInterface(iface(HASH))
+    await keepLoadedInterface({ ...vault, events: [] })
+    const found = await new InterfaceResolver(registry(), g).forContracts(1, [A, B])
+    localStorage.clear()
+    expect(found[A]?.code_hash).toBe(HASH)
+    expect(found[B]?.events).toEqual(vault.events)
   })
 
   it('finds a built-in reference interface by code hash', async () => {

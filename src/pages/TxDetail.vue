@@ -7,6 +7,7 @@ import type { ContractInterface } from 'zeno-client'
 import { InterfaceResolver, bindingsChecked, fieldsChecked, useTxTracker } from '@/core'
 import { ReceiptView, SendStages } from '@/components'
 import { useLiveHead } from '@/core'
+import { recordDeploy } from '@/core/deploy-records'
 import InconsistentBanner from '@/components/InconsistentBanner.vue'
 import RpcJson from '@/components/RpcJson.vue'
 
@@ -40,6 +41,9 @@ watch(
   },
   { immediate: true }
 )
+
+// The Deploy page links here while it waits for the receipt.
+watch(state, (now) => now && void recordDeploy(now))
 
 const head = useLiveHead(computed(() => receipt.value?.domainId ?? null))
 </script>

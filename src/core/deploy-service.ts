@@ -39,6 +39,8 @@ export interface DeployJournal {
   deployer: string
   /** `SHA3-256` of the module, hex. */
   codeHash: string
+  /** The module's file name without `.wasm`. */
+  name?: string
   /** `SHA3-256` of the WASM_DEPLOYER payload, hex: the chunked-input record key. */
   payloadHash: string
   /** The start's plasma limit, as a decimal string. */
@@ -55,6 +57,8 @@ export interface DeployJournal {
   owner?: string
   createdAt: number
   steps: DeployStep[]
+  /** The contract a deploy made, once it is saved in the registry from the checked receipt. Null when it made none. */
+  deployedId?: string | null
 }
 
 /** What the user reviewed. Every deploy block is built from it. */
@@ -66,6 +70,8 @@ export interface ReviewedPlan {
   upgradeContractId: string | null
   /** SHA3-256 of the module, hex. */
   codeHash: string
+  /** The module's file name without `.wasm`. */
+  name?: string
   /** A deploy's upgrade policy and owner, as encoded; else null. */
   policy: UpgradePolicyName | null
   owner: string | null
@@ -198,6 +204,7 @@ export class DeployService {
       domainId: reviewed.domainId,
       deployer: reviewed.deployer,
       codeHash: reviewed.codeHash,
+      name: reviewed.name,
       payloadHash,
       plasmaLimit: reviewed.plasmaLimit.toString(),
       totalSize: Number(reviewed.plan.totalSize),
@@ -209,6 +216,11 @@ export class DeployService {
       createdAt: Date.now(),
       steps: stepsFor(reviewed.plan.chunkCount),
     }
+    // The same module can be deployed again with the same owner. The contract of the one before
+    // may not be saved yet, which takes its receipt.
+    const before = await this.journal(journal.id)
+    const isOpen = before?.steps[before.steps.length - 1].status === 'published' && before.deployedId === undefined
+    if (before && isOpen) await this.save({ ...before, id: `${before.id}:${before.createdAt}` })
     await this.save(journal)
     return journal
   }

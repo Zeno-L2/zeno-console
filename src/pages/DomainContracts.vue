@@ -31,6 +31,7 @@ import { CURSOR_PAGE_SIZES, useCursorList, useLiveHead } from '@/core'
 import InputTable from '@/components/InputTable.vue'
 import ListNotices from '@/components/ListNotices.vue'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
+import { recordDeploys } from '@/core/deploy-records'
 
 const route = useRoute()
 const domainId = computed(() => Number(route.params.domainId))
@@ -56,7 +57,10 @@ const list = useCursorList(async (cursor, limit) => {
 }, 'Failed to load the contracts')
 
 // Only the newest page follows the head, so rows do not shift under the reader.
-const head = useLiveHead(domainId, list.refresh)
+const head = useLiveHead(domainId, () => {
+  list.refresh()
+  loadSaved()
+})
 
 onMounted(list.reset)
 watch(domainId, list.restart)
@@ -72,8 +76,13 @@ watch(
 
 async function loadSaved() {
   const id = domainId.value
-  const found = await ContractRegistryService.getInstance().list(id)
-  if (id === domainId.value) saved.value = found
+  const show = async () => {
+    const found = await ContractRegistryService.getInstance().list(id)
+    if (id === domainId.value) saved.value = found
+  }
+  await show()
+  // A deploy whose page was left before its receipt came.
+  if (await recordDeploys(id)) await show()
 }
 onMounted(loadSaved)
 watch(domainId, loadSaved)

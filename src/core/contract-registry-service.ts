@@ -3,6 +3,8 @@ import type { ContractInterface } from 'zeno-client'
 import { storageService } from './storage/storage-service'
 import type { StorageAdapter } from '../types'
 
+/** The keys of the contracts the user removed. */
+export const STORAGE_KEY_REMOVED_CONTRACTS = 'zeno-removed-contracts'
 export const STORAGE_KEY_CONTRACTS = 'zeno-contracts'
 
 /** A contract the user deployed or imported, with its interface when known. */
@@ -126,9 +128,20 @@ export class ContractRegistryService {
     await this.add({ ...existing, name })
   }
 
+  /** Removes a contract for good: a deploy that is looked up later does not bring it back. */
   async remove(domainId: number, contractId: string): Promise<void> {
     const all = await this.read()
-    delete all[this.key(domainId, contractId)]
+    const key = this.key(domainId, contractId)
+    delete all[key]
     await this.storage.set(STORAGE_KEY_CONTRACTS, all)
+    await this.storage.set(STORAGE_KEY_REMOVED_CONTRACTS, [...new Set([...(await this.removed()), key])])
+  }
+
+  async wasRemoved(domainId: number, contractId: string): Promise<boolean> {
+    return (await this.removed()).includes(this.key(domainId, contractId))
+  }
+
+  private async removed(): Promise<string[]> {
+    return (await this.storage.get<string[]>(STORAGE_KEY_REMOVED_CONTRACTS)) ?? []
   }
 }
