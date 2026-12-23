@@ -222,7 +222,7 @@ const receipt = computed(() => tracker.state.value?.receipt)
         <div v-if="withdrawals.length > 0" class="space-y-2" data-slot="simulated-withdrawals">
           <p class="text-ledger text-muted-foreground">Withdrawals to L1</p>
           <p v-for="(x, i) in withdrawals" :key="i" class="flex flex-wrap items-center gap-2 text-sm">
-            <Amount v-if="x.asset.symbol" :value="x.asset.value" :symbol="x.asset.symbol" />
+            <Amount v-if="x.asset.symbol" :value="x.asset.value" :symbol="x.asset.symbol" trailing-zeros="hide" />
             <template v-else>
               <span class="font-mono tabular-nums">{{ x.asset.value }}</span> base units of
               <Address :address="x.asset.zts" :copy="false" />

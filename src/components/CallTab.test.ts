@@ -92,6 +92,8 @@ describe('CallTab', () => {
     await w.findAll('button').find((b) => b.text() === 'Preview')?.trigger('click')
     await vi.waitFor(() => expect(w.find('[data-slot="simulated-withdrawals"]').exists()).toBe(true))
     const rows = w.findAll('[data-slot="simulated-withdrawals"] p').slice(1)
+    // Nothing lines up with it, so the amount keeps no room for the digits it does not show.
+    expect(w.find('[data-slot="simulated-withdrawals"] .invisible').exists()).toBe(false)
     expect(rows).toHaveLength(2)
     expect(rows[1].text()).toMatch(/^1500000\s*base units of\s*zts1/)
     expect(rows[0].text()).toContain('2.5')
