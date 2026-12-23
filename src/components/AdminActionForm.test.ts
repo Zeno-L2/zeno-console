@@ -101,6 +101,24 @@ describe('AdminActionForm', () => {
     expect(sends).toEqual([texts])
   })
 
+  it('claims nothing and sends nothing before the pending changes have been read', async () => {
+    const sends = fakeService()
+    s.frontierHeight.value = 0
+    const w = await render()
+    expect(w.find('[data-slot="admin-unread"]').exists()).toBe(false)
+    await fill(w, texts)
+    expect(w.find('[data-slot="admin-unread"]').text()).toContain('has not read yet which changes are pending')
+    expect(w.find('[data-slot="admin-state"]').exists()).toBe(false)
+    expect(submit(w).attributes('disabled')).toBeDefined()
+
+    s.frontierHeight.value = 1000
+    await flushPromises()
+    expect(w.find('[data-slot="admin-unread"]').exists()).toBe(false)
+    expect(w.find('[data-slot="admin-state"]').text()).toContain('Nothing pending')
+    expect(submit(w).attributes('disabled')).toBeUndefined()
+    expect(sends).toEqual([])
+  })
+
   describe('once a send is accepted', () => {
     const doneText = (w: Awaited<ReturnType<typeof render>>) => {
       const done = w.find('[data-slot="admin-done"]')

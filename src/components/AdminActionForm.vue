@@ -46,8 +46,8 @@ const state = computed(() => evaluation.value.state)
 const effect = computed(() => evaluation.value.effect)
 const blocked = computed(() => evaluation.value.blocked)
 const executable = computed(() => state.value !== null && canExecute(state.value) && blocked.value === null)
-/** True while a send would fail: the proposal is not due, or Settlement refuses the values. */
-const waiting = computed(() => state.value?.kind === 'pending' || blocked.value !== null)
+/** True while a send would fail: the proposal is not due, or Settlement refuses the values. Also until the pending changes are read. */
+const waiting = computed(() => state.value === null || state.value.kind === 'pending' || blocked.value !== null)
 const different = computed(() => state.value?.kind === 'different')
 
 // What a RegisterDomain send does depends on the domain's stored
@@ -133,6 +133,9 @@ const label = computed(() => {
       </div>
 
       <p v-if="evaluation.problem" class="text-sm text-muted-foreground" data-slot="admin-problem">{{ evaluation.problem }}</p>
+      <p v-else-if="state === null" class="text-sm text-muted-foreground" data-slot="admin-unread">
+        The console has not read yet which changes are pending, so it cannot tell what a send does.
+      </p>
 
       <Badge v-if="outcome" variant="success" data-slot="admin-done">{{ outcome }}</Badge>
 

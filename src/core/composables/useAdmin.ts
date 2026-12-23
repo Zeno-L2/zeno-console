@@ -83,13 +83,14 @@ export function useAdmin() {
   function evaluate(action: AdminAction, texts: Record<string, string>): Evaluation {
     try {
       const { params, hashed } = adminService().parse(action, texts, network.rules.value)
-      const state = evaluateProposal(hashed, settlement.challenges.value, settlement.frontierHeight.value)
+      // The height is 0 until the chain's state has been read. Before that nobody knows what is pending.
+      const state = settlement.frontierHeight.value === 0 ? null : evaluateProposal(hashed, settlement.challenges.value, settlement.frontierHeight.value)
       const domainId = (params as { domainId?: number }).domainId
       const record = domainId === undefined ? undefined : records.value.get(domainId)
       const unread = action.method === 'RegisterDomain' && record === undefined
       const effect = unread ? null : effectOf(action.method, params, record ?? null)
       let blocked: string | null = null
-      if (state.kind === 'ready') {
+      if (state?.kind === 'ready') {
         blocked = executeProblem(action.method, params, record ?? null, settlement.challenges.value, settlement.frontierHeight.value)
       } else if (effect === null) {
         blocked = `The console has not read domain ${domainId}'s record, so it cannot tell what this send does.`
