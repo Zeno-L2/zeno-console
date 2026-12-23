@@ -19,11 +19,15 @@ import {
   RadioGroupItem,
 } from 'nom-ui-vue'
 import { settlement } from 'znn-typescript-sdk'
+import type { SettlementPauseState } from 'znn-typescript-sdk'
 import { TriangleAlertIcon } from '@lucide/vue'
-import { useSettings } from '@/core'
+import { useNetwork, useSettings, useSettlement } from '@/core'
 import { useAdmin } from '@/core/composables/useAdmin'
+import { domainPhase, phaseOf } from '@/core/pause'
 
 const admin = useAdmin()
+const network = useNetwork()
+const onChain = useSettlement()
 const { settings } = useSettings()
 
 const target = ref<'global' | 'domain'>('domain')
@@ -37,7 +41,31 @@ const scopeValue = computed(() =>
   scope.value === 'submit' ? settlement.PauseScope.PAUSE_SUBMIT : settlement.PauseScope.PAUSE_RELAY
 )
 const domainId = computed(() => (/^\d+$/.test(domainText.value) ? Number(domainText.value) : null))
-const ready = computed(() => (target.value === 'global' || domainId.value !== null) && (scope.value !== 'relay' || confirmed.value))
+const targetGiven = computed(() => target.value === 'global' || domainId.value !== null)
+/** Only a relay pause needs the confirmation. A resume ends the harm it warns of. */
+const canPause = computed(() => targetGiven.value && (scope.value !== 'relay' || confirmed.value))
+
+/**
+ * What Settlement would refuse now, by the pause state the page last
+ * read. It disables nothing: that state may be old, and a pause must
+ * stay possible in an emergency.
+ */
+const note = computed(() => {
+  const state = onChain.pause.value
+  if (!state || !targetGiven.value) return null
+  const phaseIn = (p: SettlementPauseState | null | undefined) => {
+    const [paused, end] = scope.value === 'submit' ? [p?.submitPaused, p?.submitEndHeight] : [p?.relayPaused, p?.relayEndHeight]
+    return phaseOf(paused ?? false, end ?? 0, onChain.frontierHeight.value, network.rules.value?.pauseCooldown ?? null)
+  }
+  const every = phaseIn(state.global)
+  const own = target.value === 'global' ? every : phaseIn(state.domains.find((d) => d.domainId === domainId.value))
+  if (target.value === 'domain' && every.kind === 'paused') {
+    return `Every domain is paused until height ${every.until} at the latest. Only a resume of every domain ends that pause.`
+  }
+  if (own.kind === 'paused') return `Paused until height ${own.until} at the latest. A resume ends it now.`
+  const both = domainPhase(every, own)
+  return both.kind === 'cooldown' ? `Settlement refuses a new pause before height ${both.until}, the end of the cooldown after the last one.` : null
+})
 
 async function apply(active: boolean) {
   pausing.value = true
@@ -104,12 +132,13 @@ async function apply(active: boolean) {
         </div>
       </Alert>
 
-      <p v-if="admin.error.value" role="alert" class="text-sm text-destructive">{{ admin.error.value }}</p>
+      <p v-if="note" class="text-sm text-muted-foreground" data-slot="pause-note">{{ note }}</p>
+      <p v-if="admin.error.value && admin.lastSender.value === 'pause'" role="alert" class="text-sm text-destructive">{{ admin.error.value }}</p>
       <p v-if="pausing" data-slot="pause-waiting" class="text-sm text-muted-foreground">Waiting for the wallet, then for Settlement to show the change.</p>
 
       <div class="flex flex-wrap gap-3">
-        <Button variant="destructive" :disabled="!ready || admin.isSending.value" @click="apply(true)">Pause</Button>
-        <Button variant="outline" :disabled="!ready || admin.isSending.value" @click="apply(false)">Resume</Button>
+        <Button variant="destructive" :disabled="!canPause || admin.isSending.value" @click="apply(true)">Pause</Button>
+        <Button variant="outline" :disabled="!targetGiven || admin.isSending.value" @click="apply(false)">Resume</Button>
       </div>
     </CardContent>
   </Card>

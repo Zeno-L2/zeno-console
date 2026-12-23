@@ -33,6 +33,17 @@ const network = useNetwork()
 const selected = ref<TimedMethod>('SetPeripheryConfig')
 const action = computed(() => TIMED_ACTIONS.find((a) => a.method === selected.value) ?? TIMED_ACTIONS[0])
 
+/** What the last send was. Its outcome stays on the page when another change is chosen. */
+const lastTitle = computed(() => {
+  const last = admin.lastSender.value
+  return last === 'pause' ? 'Pause and resume' : TIMED_ACTIONS.find((a) => a.method === last)?.title
+})
+/** The error of a send whose form is not on the page. */
+const errorElsewhere = computed(() => {
+  const last = admin.lastSender.value
+  return last !== 'pause' && last !== selected.value ? admin.error.value : null
+})
+
 onMounted(() => settlement.loadOverview())
 
 /** The action a pending challenge belongs to, from the method its key begins with. */
@@ -119,10 +130,14 @@ function openChallenge(methodName: string) {
         <AdminActionForm :action="action" />
       </div>
 
-      <p v-if="admin.lastHash.value" class="text-sm" data-slot="admin-sent">
-        {{ admin.error.value ? (admin.lastRefused.value ? 'Published, refused:' : 'Published, result unknown:') : 'Sent.' }}
-        <RouterLink :to="`/tx/${admin.lastHash.value}`" class="font-mono text-xs break-all underline">{{ admin.lastHash.value }}</RouterLink>
-      </p>
+      <div v-if="admin.lastHash.value || errorElsewhere" class="space-y-1 text-sm" data-slot="admin-sent">
+        <p class="font-medium">{{ lastTitle }}</p>
+        <p v-if="errorElsewhere" role="alert" class="text-destructive">{{ errorElsewhere }}</p>
+        <p v-if="admin.lastHash.value">
+          {{ admin.error.value ? (admin.lastRefused.value ? 'Published, refused:' : 'Published, result unknown:') : 'Sent.' }}
+          <RouterLink :to="`/tx/${admin.lastHash.value}`" class="font-mono text-xs break-all underline">{{ admin.lastHash.value }}</RouterLink>
+        </p>
+      </div>
     </template>
   </div>
 </template>

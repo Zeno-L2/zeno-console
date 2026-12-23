@@ -131,6 +131,39 @@ describe('Admin page', () => {
     expect(w.text()).toContain('Settlement refused this send')
   })
 
+  it('keeps the outcome of a send on the page, under its name, when another change is chosen or the page is opened again', async () => {
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
+    const refused = 'Settlement refused this send, so nothing changed.'
+    fakeAdmin(async () => {
+      throw new AdminSendError(refused, HASH, true)
+    })
+    const w = await render()
+    const sent = (page = w) => page.find('[data-slot="admin-sent"]').text().replace(/\s+/g, ' ')
+    const inForm = (page = w) => page.find('[data-slot="admin-action"]').text().includes(refused)
+    await fillAndSend(w)
+    expect([sent(), inForm()]).toEqual([`Set periphery pricesPublished, refused: ${HASH}`, true])
+
+    const { selected } = w.findComponent(Admin).vm as unknown as { selected: string }
+    expect(selected).toBe('SetPeripheryConfig')
+    Object.assign(w.findComponent(Admin).vm, { selected: 'SetAssetConfig' })
+    await flushPromises()
+    expect([sent(), inForm()]).toEqual([`Set periphery prices${refused}Published, refused: ${HASH}`, false])
+    w.unmount()
+
+    const again = await render()
+    expect([sent(again), inForm(again)]).toEqual([`Set periphery pricesPublished, refused: ${HASH}`, true])
+    await again.findAll('[data-slot="pause-panel"] button').find((b) => b.text() === 'Pause')!.trigger('click')
+    await flushPromises()
+    expect(sent(again)).toBe(`Pause and resumePublished, refused: ${HASH}`)
+    expect(inForm(again)).toBe(false)
+    expect(again.find('[data-slot="pause-panel"]').text()).toContain(refused)
+    again.unmount()
+    const third = await render()
+    expect(third.find('[data-slot="pause-panel"]').text()).toContain(refused)
+    third.unmount()
+  })
+
   it('labels a send with an unknown result as unknown, not refused', async () => {
     await setNodeChain(69)
     await connectWallet(DEVNET_ADMIN)
@@ -182,6 +215,21 @@ describe('Admin page', () => {
     await w.find('#relay-confirm').trigger('click')
     await flushPromises()
     expect(pause()?.attributes('disabled')).toBeUndefined()
+  })
+
+  it('shows an error only in the panel whose send failed', async () => {
+    await setNodeChain(69)
+    await connectWallet(DEVNET_ADMIN)
+    fakeAdmin(async () => {
+      throw new AdminSendError('Settlement refused this send, so nothing changed.', HASH, true)
+    })
+    const w = await render()
+    const errorIn = (slot: string) => w.find(`[data-slot="${slot}"]`).text().includes('Settlement refused this send')
+    await w.findAll('[data-slot="pause-panel"] button').find((b) => b.text() === 'Pause')?.trigger('click')
+    await flushPromises()
+    expect([errorIn('pause-panel'), errorIn('admin-action')]).toEqual([true, false])
+    await fillAndSend(w)
+    expect([errorIn('pause-panel'), errorIn('admin-action')]).toEqual([false, true])
   })
 })
 

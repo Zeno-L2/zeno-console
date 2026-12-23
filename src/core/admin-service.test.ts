@@ -253,6 +253,16 @@ describe('AdminService', () => {
     expect(err.refused).toBe(true)
   })
 
+  it('says what makes Settlement refuse a pause when it refuses one', async () => {
+    const { service, state } = rig()
+    state.receives = [{ received: true, refused: true }]
+    const err = await service.pause({ domainId: 3, isGlobal: false, scope: 1, active: true }, RULES).catch((e) => e)
+    expect(err.message).toBe(
+      'Settlement refused this send, so nothing changed. It refuses a pause while one is in force and during the cooldown after it, and a resume while nothing is paused.'
+    )
+    expect(err.refused).toBe(true)
+  })
+
   it('waits for the receive block before it resolves a send', async () => {
     const { service, state } = rig()
     state.receives = [{ received: false }, new Error('node down'), { received: true, refused: false }]
