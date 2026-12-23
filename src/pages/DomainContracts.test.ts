@@ -216,6 +216,75 @@ describe('DomainContracts', () => {
     wrapper.unmount()
   })
 
+  describe('changing the saved contracts', () => {
+    const [A, B] = ['ab', 'cd'].map((c) => c.repeat(32))
+    const registry = new ContractRegistryService()
+
+    async function renderSaved() {
+      useGateway({ getInputs: vi.fn(async () => pageOf([ok1])) })
+      await registry.add({ contractId: A, domainId: 7 })
+      await registry.add({ contractId: B, domainId: 7, name: 'Second' })
+      const { wrapper } = await render('/domains/7/contracts')
+      const row = (id: string) => wrapper.findAll('[data-slot="saved-contract"]').find((r) => r.text().includes(id.slice(0, 6)))!
+      const press = async (id: string, label: string) => {
+        await row(id).findAll('button').find((b) => b.text() === label || b.attributes('aria-label') === label)!.trigger('click')
+        await flushPromises()
+      }
+      return { wrapper, row, press }
+    }
+    afterEach(() => localStorage.clear())
+
+    it('renames one', async () => {
+      const { wrapper, row, press } = await renderSaved()
+      expect(row(A).text()).toContain('Unnamed')
+      await press(A, 'Rename')
+      const input = row(A).find('input')
+      expect(input.element.value).toBe('')
+      expect(document.activeElement).toBe(input.element)
+      await input.setValue('  ')
+      expect(row(A).find('button[type="submit"]').attributes('disabled')).toBeDefined()
+      await row(A).find('form').trigger('submit')
+      expect((await registry.get(7, A))?.name).toBeUndefined()
+
+      await input.setValue(' Vault ')
+      await row(A).find('form').trigger('submit')
+      await vi.waitFor(() => expect(row(A).text()).toContain('Vault'))
+      expect(row(A).find('input').exists()).toBe(false)
+      expect((await registry.get(7, A))?.name).toBe('Vault')
+      expect((await registry.get(7, B))?.name).toBe('Second')
+      wrapper.unmount()
+    })
+
+    it('leaves the name on Cancel and on Escape', async () => {
+      const { wrapper, row, press } = await renderSaved()
+      for (const leave of [() => press(B, 'Cancel'), () => row(B).find('input').trigger('keydown', { key: 'Escape' })]) {
+        await press(B, 'Rename')
+        expect(row(B).find('input').element.value).toBe('Second')
+        await row(B).find('input').setValue('Other')
+        await leave()
+        expect(row(B).find('input').exists()).toBe(false)
+        expect(row(B).text()).toContain('Second')
+      }
+      expect((await registry.get(7, B))?.name).toBe('Second')
+      wrapper.unmount()
+    })
+
+    it('removes one only after a second press', async () => {
+      const { wrapper, row, press } = await renderSaved()
+      await press(A, 'Remove from this browser')
+      expect(row(A).text()).toMatch(/^Remove the contract\s*abab.*itself stays\./)
+      await press(A, 'Keep')
+      expect(await registry.get(7, A)).not.toBeNull()
+
+      await press(A, 'Remove from this browser')
+      await press(A, 'Remove')
+      await vi.waitFor(() => expect(row(A)).toBeUndefined())
+      expect(await registry.get(7, A)).toBeNull()
+      expect(row(B).text()).toContain('Second')
+      wrapper.unmount()
+    })
+  })
+
   it('hides the Deployed by me switch without a wallet', async () => {
     useGateway({ getInputs: vi.fn(async () => pageOf([ok1])) })
     const { wrapper } = await render()

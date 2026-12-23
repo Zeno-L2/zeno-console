@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { useRoute } from 'vue-router'
 import {
-  Address,
   Alert,
-  Badge,
   Card,
   CardContent,
   CardDescription,
@@ -17,7 +15,6 @@ import {
   Switch,
   Table,
   TableBody,
-  TableCell,
   TableHead,
   TableHeader,
   TableRow,
@@ -30,6 +27,7 @@ import { TagSelector } from '@/components'
 import { CURSOR_PAGE_SIZES, useCursorList, useLiveHead } from '@/core'
 import InputTable from '@/components/InputTable.vue'
 import ListNotices from '@/components/ListNotices.vue'
+import SavedContractRow from '@/components/SavedContractRow.vue'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 
 const route = useRoute()
@@ -106,22 +104,11 @@ const isUnreached = computed(() => list.page.value?.batchId === null && list.ite
                 <TableHead>Name</TableHead>
                 <TableHead>Contract</TableHead>
                 <TableHead>Interface</TableHead>
+                <TableHead><span class="sr-only">Actions</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              <TableRow v-for="c in saved" :key="c.contractId">
-                <TableCell>{{ c.name ?? 'Unnamed' }}</TableCell>
-                <TableCell>
-                  <RouterLink :to="`/contracts/${domainId}/${c.contractId}`" class="underline">
-                    <Address :address="c.contractId" :copy="false" />
-                  </RouterLink>
-                </TableCell>
-                <TableCell>
-                  <Badge :variant="c.iface ? 'success' : c.interfaceCleared ? 'warning' : 'secondary'">
-                    {{ c.iface ? 'Loaded' : c.interfaceCleared ? 'Re-import' : 'None' }}
-                  </Badge>
-                </TableCell>
-              </TableRow>
+              <SavedContractRow v-for="c in saved" :key="c.contractId" :contract="c" @changed="loadSaved" />
             </TableBody>
           </Table>
         </CardContent>
