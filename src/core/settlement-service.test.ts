@@ -17,6 +17,32 @@ describe('SettlementService', () => {
     expect(domains.list[0].stfSpecHash.toString()).toBe(fixture.allDomains.list[0].stfSpecHash)
   })
 
+  it('says in plain words that a node does not know Settlement, and passes every other error on', async () => {
+    const refusing = (error: unknown) => {
+      const { service } = fakeZenonService()
+      const answer = async () => {
+        throw error
+      }
+      // Every member is a read, except the one that would make the API a promise.
+      const settlement = new Proxy({}, { get: (_, name) => (name === 'then' ? undefined : answer) })
+      const zenon = { embedded: { settlement } }
+      return new SettlementService({ ...service, getZenon: () => zenon as never })
+    }
+    const hash = Hash.parse('ab'.repeat(32))
+    const reads = (s: SettlementService) => [
+      s.getDomain(1), s.getDomains(), s.getBatch(1, 1n), s.getBatches(1), s.getPauseState(), s.getPeripheryConfig(), s.getExecutorSet(),
+      s.getFeeInfo(), s.getAssetInfo(1, hash), s.getReleaseQueue(1), s.isOutboxProcessed(hash), s.getTimeChallenges(),
+      s.getChunkedInputRecord(1, fixture.chunkedInputRecord.caller, hash), s.getChunkedInputRecords(1, fixture.chunkedInputRecord.caller),
+    ]
+    const missing = Object.assign(new Error('the method does not exist/is not available'), { code: -32601 })
+    const said = (await Promise.allSettled(reads(refusing(missing)))).map((r) => r.status === 'rejected' && r.reason.message)
+    expect(said).toHaveLength(14)
+    expect(new Set(said)).toEqual(new Set(['This node does not know Settlement. Its version may be too old, so choose another node in the top bar.']))
+    for (const other of [Object.assign(new Error('internal error'), { code: -32603 }), new Error('Timeout after 8 seconds'), null]) {
+      await expect(refusing(other).getDomains()).rejects.toBe(other)
+    }
+  })
+
   it('reads the pause state, prices, executors and fees', async () => {
     const { settlement } = make()
     const pause = await settlement.getPauseState()

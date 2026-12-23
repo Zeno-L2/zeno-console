@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { UnsupportedTypeError } from 'zeno-client'
-import { parseArgs, parseTextValue, resolveAssetIdText } from './arg-parser'
+import { parseArgs, parseOwner, parseTextValue, resolveAssetIdText } from './arg-parser'
 
 describe('parseTextValue', () => {
   it('parses integers as bigints from decimal or hex', () => {
@@ -15,6 +15,22 @@ describe('parseTextValue', () => {
     expect(() => parseTextValue('u64', '1.5')).toThrow('Enter a whole number.')
     expect(() => parseTextValue('u8', '-1')).toThrow('is not negative')
     expect(() => parseTextValue('i256', '1')).toThrow()
+  })
+
+  it.each([
+    ['u8', '255', '256', '0 to 255'],
+    ['u64', '18446744073709551615', '18446744073709551616', '0 to 18446744073709551615'],
+    ['u128', (2n ** 128n - 1n).toString(), (2n ** 128n).toString(), '0 to 2^128 - 1'],
+    ['i8', '127', '128', '-128 to 127'],
+    ['i16', '-32768', '-32769', '-32768 to 32767'],
+    ['i128', (-(2n ** 127n)).toString(), (-(2n ** 127n) - 1n).toString(), '-2^127 to 2^127 - 1'],
+  ])('takes %s up to its bound and names the range past it', (type, last, past, range) => {
+    expect(parseTextValue(type, last)).toBe(BigInt(last))
+    expect(() => parseTextValue(type, past)).toThrow(`${type} out of range: enter ${range}.`)
+  })
+
+  it('takes hex for a number without a sign only', () => {
+    expect(() => parseTextValue('i16', '-0x5')).toThrow('Enter a whole number.')
   })
 
   it('parses booleans only as true or false', () => {
@@ -100,12 +116,14 @@ describe('parseTextValue', () => {
     })
   })
 
-  it('keeps a string as typed and checks an address shape', () => {
+  it('keeps a string as typed and checks an address with its checksum', () => {
     expect(parseTextValue('string', ' hi ')).toBe(' hi ')
     expect(parseTextValue('l1Address', 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp')).toBe(
       'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp'
     )
-    expect(() => parseTextValue('l1Address', 'nope')).toThrow('z1')
+    for (const wrong of ['nope', '', 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrq', 'zts1znnxxxxxxxxxxxxx9z4ulx']) {
+      expect(() => parseTextValue('l1Address', wrong)).toThrow('Enter a valid Zenon address that starts with z1.')
+    }
   })
 
   it('refuses list and tuple types, as the client does', () => {
@@ -133,5 +151,23 @@ describe('parseArgs', () => {
 
   it('counts a missing text as empty', () => {
     expect(parseArgs(params, []).values).toBeNull()
+  })
+})
+
+describe('parseOwner', () => {
+  const USER = 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7'
+
+  it('takes a user address, with the spaces around it that a paste can bring', () => {
+    expect(parseOwner(USER).toString()).toBe(USER)
+    expect(parseOwner(`  ${USER}\n`).toString()).toBe(USER)
+  })
+
+  it.each([
+    ['no address', 'z1wrong', 'Enter a valid Zenon address'],
+    ['an address with a wrong letter', `${USER.slice(0, -1)}q`, 'Enter a valid Zenon address'],
+    ['the zero address', 'z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f', 'the contract would have no owner'],
+    ['a contract on L1', 'z1qxemdeddedxsettlementxxxxxxxxxxqtmqrx9', 'cannot act as an owner'],
+  ])('refuses %s', (_name, text, message) => {
+    expect(() => parseOwner(text)).toThrow(message)
   })
 })

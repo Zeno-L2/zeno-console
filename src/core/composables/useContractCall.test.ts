@@ -8,13 +8,16 @@ import {
   connectWallet,
   disconnectWallet,
   iface,
+  runtimeConfig,
   selectorHex,
   simulation,
+  stubTakenTokens,
   useSimulateGateway,
 } from './call-test-helpers'
 import { AccountService } from '../account-service'
 import { InterfaceResolver } from '../interface-resolver'
 import { useContractCall } from './useContractCall'
+import { useDomains } from './useDomains'
 import { useSettings } from './useSettings'
 
 const features = (over: Partial<ContractFeatures> = {}): ContractFeatures => ({
@@ -117,6 +120,62 @@ describe('useContractCall', () => {
         const c = callWith(settlement.MaxCallPayload - overhead())
         expect(c.payload.value.problem).toBeNull()
         expect((c.payload.value.bytes as Uint8Array).length).toBe(settlement.MaxCallPayload)
+      })
+    })
+
+    describe('in a domain with limits of its own', () => {
+      const { domains } = useDomains()
+      beforeEach(() => {
+        domains.value = [
+          { domainId: 2, runtimeConfig: runtimeConfig({ maxCallPayload: 100, maxInputGas: 5000n }) },
+          { domainId: 3, runtimeConfig: runtimeConfig({ maxCallPayload: 16_000 }) },
+        ] as never
+      })
+      afterEach(() => {
+        domains.value = []
+      })
+      const problemOf = (domainId: number, bytes: number) => {
+        const c = make({ iface: null, domainId })
+        c.rawPayload.value = '00'.repeat(bytes)
+        return c.payload.value.problem
+      }
+
+      it('holds the payload against them, whether they are below or above the defaults', () => {
+        expect(problemOf(2, 100)).toBeNull()
+        expect(problemOf(2, 101)).toBe('The payload is 101 bytes, above MaxCallPayload 100.')
+        expect(problemOf(3, 16_000)).toBeNull()
+        expect(problemOf(1, 16_000)).toMatch(/above MaxCallPayload 8192/)
+        expect(make({ domainId: 2 }).limits.value.maxCallPayload).toBe(100)
+      })
+
+      it('holds the payload of a method against them too', () => {
+        const put = {
+          name: 'put', selector: selectorHex('put'), payable: false, readonly: false,
+          inputs: [{ name: 'blob', type: 'bytes' }], outputs: [],
+        }
+        const problemOfPut = (domainId: number, blob: number) => {
+          const c = make({ iface: { ...iface, methods: [put] }, domainId })
+          c.selectMethod('put')
+          c.argTexts.value = ['00'.repeat(blob)]
+          return c.payload.value.problem
+        }
+        expect(problemOfPut(3, 9000)).toBeNull()
+        expect(problemOfPut(3, 16_000)).toMatch(/above MaxCallPayload 16000\.$/)
+        expect(problemOfPut(2, 100)).toMatch(/above MaxCallPayload 100\.$/)
+        expect(problemOfPut(1, 9000)).toMatch(/above MaxCallPayload 8192\.$/)
+      })
+
+      it('holds the plasma limit and its suggestion against them', async () => {
+        const rig = useSimulateGateway()
+        rig.answers.latest = simulation({ gasUsed: 4900n })
+        const c = make({ domainId: 2 })
+        c.plasmaLimit.value = '5001'
+        expect(c.plasma.value.problem).toBe('The plasma limit is above MaxInputGas 5000.')
+        c.plasmaLimit.value = '5000'
+        expect(c.plasma.value.problem).toBeNull()
+        c.selectMethod('get')
+        await c.simulate()
+        expect(c.suggestedPlasma.value).toBe(5000n)
       })
     })
 
@@ -227,6 +286,87 @@ describe('useContractCall', () => {
       expect(c.suggestedPlasma.value).toBe(5000n)
       c.applySuggestedPlasma()
       expect(c.plasmaLimit.value).toBe('5000')
+    })
+
+    describe('a preview and the form', () => {
+      /** A previewed call of `add` with 5 and a deposit of 1 ZNN. */
+      const previewed = async (over: Parameters<typeof simulation>[0] = {}) => {
+        const rig = useSimulateGateway()
+        rig.answers.latest = simulation({ gasUsed: 4000n, ...over })
+        const domainId = ref(1)
+        const contractId = ref(CONTRACT_ID)
+        const c = useContractCall({ domainId, contractId, iface: ref(withReset), features: ref(features()), tag: ref<TagName>('latest') })
+        c.selectMethod('add')
+        c.argTexts.value = ['5']
+        c.depositEnabled.value = true
+        c.depositAmount.value = '1'
+        expect(c.isOutdated.value).toBe(false)
+        await c.simulate()
+        expect(c.simulation.value).not.toBeNull()
+        expect(c.isOutdated.value).toBe(false)
+        return { c, domainId, contractId }
+      }
+
+      it('match until a value changes, and again once it is back', async () => {
+        const { c } = await previewed()
+        const values: [() => void, () => void][] = [
+          [() => (c.argTexts.value = ['6']), () => (c.argTexts.value = ['5'])],
+          [() => (c.argTexts.value = ['']), () => (c.argTexts.value = ['5'])],
+          [() => (c.depositAmount.value = '2'), () => (c.depositAmount.value = '1')],
+          [() => (c.depositToken.value = QSR_STANDARD), () => (c.depositToken.value = ZNN_STANDARD)],
+          [() => (c.depositEnabled.value = false), () => (c.depositEnabled.value = true)],
+          [() => (c.plasmaLimit.value = 'x'), () => (c.plasmaLimit.value = '10000000')],
+        ]
+        for (const [change, undo] of values) {
+          change()
+          expect(c.isOutdated.value, change.toString()).toBe(true)
+          expect(c.suggestedPlasma.value).toBeNull()
+          undo()
+          expect(c.isOutdated.value, undo.toString()).toBe(false)
+          expect(c.suggestedPlasma.value).toBe(5000n)
+        }
+      })
+
+      it('part when the contract, the domain or the account changes', async () => {
+        const { c, domainId, contractId } = await previewed()
+        contractId.value = '22'.repeat(32)
+        expect(c.isOutdated.value).toBe(true)
+        contractId.value = CONTRACT_ID
+        domainId.value = 2
+        expect(c.isOutdated.value).toBe(true)
+        domainId.value = 1
+        expect(c.isOutdated.value).toBe(false)
+        await connectWallet()
+        expect(c.isOutdated.value).toBe(true)
+      })
+
+      it('match for a plasma limit the gas used still fits in', async () => {
+        const { c } = await previewed()
+        c.applySuggestedPlasma()
+        expect(c.isOutdated.value).toBe(false)
+        c.plasmaLimit.value = '4000'
+        expect(c.isOutdated.value).toBe(false)
+        c.plasmaLimit.value = '3999'
+        expect(c.isOutdated.value).toBe(true)
+      })
+
+      it('part for any other plasma limit once the call ran out of gas', async () => {
+        const { c } = await previewed({ status: 'OUT_OF_GAS', gasUsed: 10_000_000n })
+        c.applySuggestedPlasma()
+        expect(c.plasmaLimit.value).toBe('12500000')
+        expect(c.isOutdated.value).toBe(true)
+      })
+
+      it('part when the form changed while the preview ran', async () => {
+        const { c } = await previewed()
+        c.argTexts.value = ['7']
+        const running = c.simulate()
+        c.argTexts.value = ['8']
+        await running
+        expect(c.isOutdated.value).toBe(true)
+        c.argTexts.value = ['7']
+        expect(c.isOutdated.value).toBe(false)
+      })
     })
 
     it('reports a gateway failure and clears the last result', async () => {
@@ -396,6 +536,74 @@ describe('useContractCall', () => {
       expect(c.error.value).toBeNull()
       const block = stub.calls.find((x) => x.method === 'sendAccountBlock')?.args[0] as { amount: string }
       expect(block.amount).toBe('150000000')
+    })
+
+    it('pays no deposit from an account the wallet switched to after the click', async () => {
+      const stub = await connectWallet()
+      const c = make()
+      c.selectMethod('add')
+      c.argTexts.value = ['5']
+      c.depositEnabled.value = true
+      c.depositAmount.value = '1.5'
+      let frontier: (() => void) | null = null
+      vi.spyOn(AccountService.prototype, 'getFrontierBlockHeight').mockImplementationOnce(() => new Promise((resolve) => (frontier = () => resolve(0))))
+      const sending = c.send()
+      await vi.waitFor(() => expect(frontier).not.toBeNull())
+      stub.emit('accountsChanged', ['z1qzal6c5s9rjnnxd2z7dvdhjxpmmj4fmw56a0mz'])
+      frontier!()
+      await sending
+      expect(c.error.value).toBe('The wallet switched to another account, so nothing was sent.')
+      expect(stub.calls.some((x) => x.method === 'sendAccountBlock')).toBe(false)
+    })
+
+    it.each([
+      ['', 'Enter an amount.'],
+      ['1.123456789', 'The token has 8 decimals: enter no more than that.'],
+    ])('previews and sends nothing while the attached deposit is %j', async (amount, message) => {
+      const rig = useSimulateGateway()
+      const stub = await connectWallet()
+      const c = make()
+      c.selectMethod('add')
+      c.argTexts.value = ['5']
+      c.depositEnabled.value = true
+      c.depositAmount.value = amount
+      await c.simulate()
+      expect(c.error.value).toBe(message)
+      await c.send()
+      expect(c.error.value).toBe(message)
+      expect(rig.requests).toHaveLength(0)
+      expect(stub.calls.some((x) => x.method === 'sendAccountBlock')).toBe(false)
+    })
+
+    it('neither previews nor sends a deposit of a token Settlement does not take in the domain', async () => {
+      const rig = useSimulateGateway()
+      const stub = await connectWallet()
+      const taken = stubTakenTokens().mockResolvedValue(null)
+      const c = make({ domainId: 2 })
+      c.selectMethod('add')
+      c.argTexts.value = ['1']
+      c.depositEnabled.value = true
+      c.depositAmount.value = '1'
+      for (const act of [c.simulate, c.send]) {
+        c.error.value = null
+        await act()
+        expect(c.error.value).toBe('Settlement does not take ZNN in domain 2 yet: the administrator has to set a limit for it first.')
+      }
+      expect(taken.mock.calls.map((x) => x[0])).toEqual([2, 2])
+      expect(rig.requests).toHaveLength(0)
+      expect(stub.calls.some((x) => x.method === 'sendAccountBlock')).toBe(false)
+    })
+
+    it('ignores the amount of a deposit that is switched off', async () => {
+      const stub = await connectWallet()
+      const c = make()
+      c.selectMethod('add')
+      c.argTexts.value = ['5']
+      c.depositAmount.value = '1.5'
+      await c.send()
+      expect(c.error.value).toBeNull()
+      const block = stub.calls.find((x) => x.method === 'sendAccountBlock')?.args[0] as { amount: string }
+      expect(block.amount).toBe('0')
     })
 
     it('signs no value when the method the form shows is not payable', async () => {

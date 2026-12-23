@@ -5,11 +5,10 @@ import type { ContractFeatures } from 'zeno-client'
 import { CONTRACT_ID, iface } from './call-test-helpers'
 import { useContractCall } from './useContractCall'
 
-// An encoder that does not bound its output, as a client that leaves
-// the bound to the caller would be.
+// The client's encoder does not bound its output. The bound is the domain's.
 vi.mock('zeno-client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('zeno-client')>()),
-  prepareCall: () => new Uint8Array(settlement.MaxCallPayload + 1),
+  interfaceEncoderFor: () => ({ encodeCall: () => new Uint8Array(settlement.MaxCallPayload + 1) }),
 }))
 
 const features: ContractFeatures = {

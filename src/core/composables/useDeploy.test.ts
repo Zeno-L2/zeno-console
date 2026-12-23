@@ -624,6 +624,23 @@ describe('useDeploy', () => {
       d.owner.value = ''
     })
 
+    it('reviews no deploy for an owner that cannot act, and trims a pasted address', async () => {
+      mockReads()
+      live()
+      const d = useDeploy()
+      await d.loadModule(file(MODULE))
+      d.policy.value = 'OWNER_UPGRADEABLE'
+      d.owner.value = 'z1qxemdeddedxsettlementxxxxxxxxxxqtmqrx9'
+      await d.buildPlan(1)
+      expect(d.error.value).toContain('cannot act as an owner')
+      expect(d.reviewed.value).toBeNull()
+      d.owner.value = ` ${OTHER} `
+      await d.buildPlan(1)
+      expect(d.reviewed.value?.owner).toBe(OTHER)
+      d.policy.value = 'IMMUTABLE'
+      d.owner.value = ''
+    })
+
     it('leaves no review standing when a rebuild on retry cannot start', async () => {
       mockReads()
       live()

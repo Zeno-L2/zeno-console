@@ -118,6 +118,11 @@ export function useWalletProvider() {
     }
   }
 
+  /** Throws once the wallet is on another account than `signer`, which it would sign with. */
+  function requireAccount(signer: string) {
+    if (address.value !== signer) throw new Error('The wallet switched to another account, so nothing was sent.')
+  }
+
   async function disconnect() {
     error.value = null
     try {
@@ -144,5 +149,6 @@ export function useWalletProvider() {
     restore,
     disconnect,
     recheckNetwork,
+    requireAccount,
   }
 }

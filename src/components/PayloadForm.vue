@@ -18,7 +18,7 @@ const props = defineProps<{
   params: Param[]
   /** One text per parameter, in order. Use with v-model. */
   modelValue: string[]
-  /** Show a field's problem only after the user typed in it or asked to validate. */
+  /** Show the problem of every field. Without it a field shows its problem once it holds text. */
   showErrors?: boolean
   /** Prefix of the input ids, so two forms on one page keep distinct ids. */
   idPrefix?: string
@@ -26,7 +26,11 @@ const props = defineProps<{
 
 const emit = defineEmits<{ 'update:modelValue': [texts: string[]] }>()
 
-const errors = computed(() => parseArgs(props.params, props.modelValue).errors)
+const errors = computed(() =>
+  parseArgs(props.params, props.modelValue).errors.map((problem, i) =>
+    props.showErrors || (props.modelValue[i] ?? '').trim() !== '' ? problem : null
+  )
+)
 
 const ZNN_ZTS = 'zts1znnxxxxxxxxxxxxx9z4ulx'
 const QSR_ZTS = 'zts1qsrxxxxxxxxxxxxxmrhjll'
@@ -66,14 +70,14 @@ function set(index: number, text: string) {
         :id="`${idPrefix ?? 'arg'}-${param.name}`"
         :model-value="modelValue[i] ?? ''"
         class="font-mono"
-        :aria-invalid="showErrors && errors[i] !== null ? true : undefined"
+        :aria-invalid="errors[i] !== null ? true : undefined"
         @update:model-value="set(i, String($event))"
       />
       <div v-if="hasAssetShortcuts(param)" class="flex gap-2" data-slot="asset-shortcuts">
         <Button type="button" variant="outline" size="sm" @click="set(i, ZNN_ZTS)">ZNN</Button>
         <Button type="button" variant="outline" size="sm" @click="set(i, QSR_ZTS)">QSR</Button>
       </div>
-      <FieldError v-if="showErrors && errors[i]">{{ errors[i] }}</FieldError>
+      <FieldError v-if="errors[i]">{{ errors[i] }}</FieldError>
       <FieldDescription v-else-if="resolved[i] && param.type === 'assetId'" data-slot="resolved">
         Resolved: asset id of
         <span class="font-mono break-all">{{ resolved[i]!.source }}</span>:

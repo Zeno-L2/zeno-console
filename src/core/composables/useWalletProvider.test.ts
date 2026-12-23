@@ -146,6 +146,19 @@ describe('useWalletProvider', () => {
       network.currentNode.value = 'ws://wallet.example:1234'
       expect(w.mismatch.value.nodeMismatch).toBe(false)
     })
+
+    it('knows this machine by each of its names', async () => {
+      const w = useWalletProvider()
+      const network = useNetwork()
+      stub.results.getAccounts = [ACCOUNT]
+      stub.results.getNodeUrl = 'http://localhost:35997'
+      await w.connect()
+      network.isInitialized.value = true
+      for (const [url, differs] of [['ws://127.0.0.1:35998', false], ['ws://[::1]:35998', false], ['ws://127.0.0.2:35998', true]] as const) {
+        network.currentNode.value = url
+        expect([url, w.mismatch.value.nodeMismatch]).toEqual([url, differs])
+      }
+    })
   })
 
   it('follows a change of the console network after the wallet is read', async () => {

@@ -1,5 +1,15 @@
 import { WASM_DEPLOYER, decodeDeployReturnData, interfaceEncoderFor } from 'zeno-client'
-import type { ContractInterface, DecodedError, DecodedEvent, EventJson, ReceiptResult, SimulateResult, Value } from 'zeno-client'
+import type {
+  ContractInterface,
+  DecodedError,
+  DecodedEvent,
+  DecodedInput,
+  EventJson,
+  MethodDef,
+  ReceiptResult,
+  SimulateResult,
+  Value,
+} from 'zeno-client'
 
 const fromHex = (hex: string): Uint8Array => Uint8Array.from(Buffer.from(hex, 'hex'))
 const toHex = (bytes: Uint8Array): string => Buffer.from(bytes).toString('hex')
@@ -32,15 +42,16 @@ export const STATUS_INFO: Record<ReceiptStatusName, StatusInfo> = {
     refundsDeposit: false,
   },
   REVERT: {
-    summary: 'The contract rejected the call with an error and nothing changed. Check the error below, fix the arguments and send again.',
+    summary: 'The contract rejected the call with an error and nothing changed. Check the error below, fix the arguments and try again.',
     refundsDeposit: true,
   },
   OUT_OF_GAS: {
-    summary: 'The call used more than its plasma limit and was rolled back. Send it again with a higher plasma limit.',
+    summary: 'The call used more than its plasma limit and was rolled back. Try again with a higher plasma limit.',
     refundsDeposit: true,
   },
   RUNTIME_FAULT: {
-    summary: 'The contract crashed or returned malformed output, so the call was rolled back. Contact the contract author if it repeats.',
+    summary:
+      'The contract crashed, returned malformed output, or tried to withdraw more of a token than it holds or than the domain lets one batch withdraw, so the call was rolled back. Try a smaller amount, and contact the contract author if it repeats.',
     refundsDeposit: true,
   },
   VALIDATION_FAILED: {
@@ -99,6 +110,8 @@ export interface ReceiptDetails {
   returnValue?: Record<string, Value>
   /** A `REVERT`'s error, named from its abort code. */
   error?: DecodedError
+  /** What the interface says about that error. */
+  errorDescription?: string
   /**
    * The result of a chunked input to the deployer: `first` is the
    * `code_hash` of a deploy or the previous `CodeHash` of an upgrade,
@@ -119,6 +132,13 @@ export function describeEvents(events: EventJson[], iface?: ContractInterface | 
   if (!iface) return events.map((raw) => ({ decoded: null, raw }))
   const encoder = interfaceEncoderFor(iface.encoding)
   return events.map((raw) => ({ decoded: encoder.decodeEvent(iface, raw.topics, fromHex(raw.data)), raw }))
+}
+
+/** The method a `CallL2` input calls, when the interface has it. */
+export function calledMethod(input: DecodedInput, iface?: ContractInterface | null): MethodDef | undefined {
+  if (input?.kind !== 'CallL2' || typeof input.payload !== 'string') return undefined
+  const selector = input.payload.slice(0, 8).toLowerCase()
+  return iface?.methods.find((m) => m.selector.toLowerCase() === selector)
 }
 
 /**
@@ -159,18 +179,19 @@ export function describeReceipt(receipt: ReceiptResult, iface?: ContractInterfac
 
     if (iface) {
       const encoder = interfaceEncoderFor(iface.encoding)
-      if (kind === 'CallL2' && typeof receipt.input?.payload === 'string') {
-        const selector = receipt.input.payload.slice(0, 8)
-        const method = iface.methods.find((m) => m.selector.toLowerCase() === selector)
-        if (method) {
-          details.method = method.name
-          if (status === 'SUCCESS') {
-            const outputs = encoder.decodeReturn(iface, method.name, data)
-            if (method.outputs.length > 0) details.returnValue = outputs
-          }
+      const method = calledMethod(receipt.input, iface)
+      if (method) {
+        details.method = method.name
+        if (status === 'SUCCESS') {
+          const outputs = encoder.decodeReturn(iface, method.name, data)
+          if (method.outputs.length > 0) details.returnValue = outputs
         }
       }
-      if (status === 'REVERT') details.error = encoder.decodeError(iface, receipt.receipt.abortCode, data)
+      if (status === 'REVERT') {
+        const code = receipt.receipt.abortCode
+        details.error = encoder.decodeError(iface, code, data)
+        details.errorDescription = iface.errors.find((e) => e.code === code)?.description
+      }
       details.events = describeEvents(receipt.events, iface)
     }
   } catch (error) {

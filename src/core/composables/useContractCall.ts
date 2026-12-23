@@ -1,9 +1,10 @@
 import { computed, ref, shallowRef } from 'vue'
 import type { Ref } from 'vue'
-import { Hash, TokenStandard, ZNN_ZTS, extractNumberDecimals, settlement } from 'znn-typescript-sdk'
-import { prepareCall } from 'zeno-client'
+import { Hash, ZNN_ZTS, settlement } from 'znn-typescript-sdk'
+import { interfaceEncoderFor } from 'zeno-client'
 import type { ContractFeatures, ContractInterface, SimulateResult, TagName } from 'zeno-client'
-import { AccountService } from '../account-service'
+import { readDeposit } from '../deposit'
+import { limitsOf } from '../domain-limits'
 import { GatewayService } from '../gateway-service'
 import { InterfaceResolver } from '../interface-resolver'
 import { describeSimulation } from '../receipt'
@@ -11,6 +12,7 @@ import { parseArgs } from '../arg-parser'
 import type { ReceiptDetails } from '../receipt'
 import { SettlementWriteService } from '../settlement-write-service'
 import { loadWallet } from '../wallet-loader'
+import { useDomains } from './useDomains'
 import { useWalletProvider } from './useWalletProvider'
 
 /** The address a read is simulated from when no wallet is connected. */
@@ -43,6 +45,16 @@ interface CallInputs {
 
 const fromHex = (hex: string) => Uint8Array.from(Buffer.from(hex, 'hex'))
 
+/** Everything but the plasma limit that decides what a call does, as one text to compare. */
+const outcomeKey = (inputs: CallInputs, sender: string) =>
+  JSON.stringify([
+    sender,
+    inputs.domainId,
+    inputs.contractId,
+    Buffer.from(inputs.payload).toString('hex'),
+    inputs.canDeposit && inputs.depositEnabled ? [inputs.depositToken.trim(), inputs.depositAmount.trim()] : null,
+  ])
+
 /** Encodes, simulates and sends calls to one contract. */
 export function useContractCall(ctx: CallContext) {
   const wallet = useWalletProvider()
@@ -61,6 +73,8 @@ export function useContractCall(ctx: CallContext) {
   const details = shallowRef<ReceiptDetails | null>(null)
   /** The tag that answered the last simulation. */
   const simulatedAt = ref<TagName>('latest')
+  /** What the last simulation ran with. */
+  const simulatedWith = ref<{ key: string; plasmaLimit: bigint } | null>(null)
   const isSimulating = ref(false)
   const isSending = ref(false)
   const error = ref<string | null>(null)
@@ -82,6 +96,9 @@ export function useContractCall(ctx: CallContext) {
 
   const args = computed(() => parseArgs(methodParams.value, argTexts.value))
 
+  const { domains } = useDomains()
+  const limits = computed(() => limitsOf(domains.value, ctx.domainId.value))
+
   /** The payload bytes, or the reason there are none yet. */
   const payload = computed<{ bytes: Uint8Array | null; problem: string | null }>(() => {
     let bytes: Uint8Array
@@ -89,7 +106,9 @@ export function useContractCall(ctx: CallContext) {
       if (!method.value) return { bytes: null, problem: 'Choose a method.' }
       if (!args.value.values) return { bytes: null, problem: 'Fix the arguments first.' }
       try {
-        bytes = prepareCall(ctx.iface.value as ContractInterface, method.value.name, args.value.values)
+        // The client's `prepareCall` stops at the default limit, which the domain's own can exceed.
+        const iface = ctx.iface.value as ContractInterface
+        bytes = interfaceEncoderFor(iface.encoding).encodeCall(iface, method.value.name, args.value.values)
       } catch (err) {
         return { bytes: null, problem: err instanceof Error ? err.message : 'The payload could not be encoded.' }
       }
@@ -98,8 +117,9 @@ export function useContractCall(ctx: CallContext) {
       if (!/^([0-9a-fA-F]{2})*$/.test(hex)) return { bytes: null, problem: 'Enter the payload as hex.' }
       bytes = fromHex(hex)
     }
-    if (bytes.length > settlement.MaxCallPayload) {
-      return { bytes: null, problem: `The payload is ${bytes.length} bytes, above MaxCallPayload ${settlement.MaxCallPayload}.` }
+    const { maxCallPayload } = limits.value
+    if (bytes.length > maxCallPayload) {
+      return { bytes: null, problem: `The payload is ${bytes.length} bytes, above MaxCallPayload ${maxCallPayload}.` }
     }
     return { bytes, problem: null }
   })
@@ -110,19 +130,14 @@ export function useContractCall(ctx: CallContext) {
     const text = plasmaLimit.value.trim()
     if (!/^\d+$/.test(text)) return { value: null, problem: 'Enter the plasma limit as a whole number.' }
     const value = BigInt(text)
-    if (value > settlement.MaxInputGas) return { value: null, problem: `The plasma limit is above MaxInputGas ${settlement.MaxInputGas}.` }
+    const { maxInputGas } = limits.value
+    if (value > maxInputGas) return { value: null, problem: `The plasma limit is above MaxInputGas ${maxInputGas}.` }
     return { value, problem: null }
   })
 
-  /** The deposit as base units, or null when the form showed none. */
-  async function deposit(inputs: CallInputs): Promise<{ token: TokenStandard; amount: bigint } | null> {
-    if (!inputs.canDeposit || !inputs.depositEnabled || inputs.depositAmount.trim() === '') return null
-    const decimals = await AccountService.getInstance().getTokenDecimals(inputs.depositToken)
-    if (decimals === null) throw new Error('The deposit token does not exist.')
-    const amount = extractNumberDecimals(inputs.depositAmount.trim(), decimals)
-    if (amount <= 0n) throw new Error('Enter a deposit above zero.')
-    return { token: TokenStandard.parse(inputs.depositToken), amount }
-  }
+  /** The deposit in base units, or null when the form showed none. */
+  const deposit = async (inputs: CallInputs) =>
+    inputs.canDeposit && inputs.depositEnabled ? readDeposit(inputs.domainId, inputs.depositToken, inputs.depositAmount) : null
 
   /** The form's values now, kept by the send or simulation. */
   function capture(bytes: Uint8Array, plasmaLimit: bigint): CallInputs {
@@ -149,11 +164,27 @@ export function useContractCall(ctx: CallContext) {
     }
   })
 
+  const sender = computed(() => wallet.address.value ?? ANONYMOUS_SENDER)
+
+  /**
+   * The form no longer holds what the simulation on screen ran with. A new
+   * plasma limit counts only when it can change the outcome: it is below
+   * the gas used, or the simulation ran out of gas.
+   */
+  const isOutdated = computed(() => {
+    const ran = simulatedWith.value
+    if (simulation.value === null || ran === null) return false
+    const limit = plasma.value.value
+    if (!payload.value.bytes || limit === null) return true
+    if (outcomeKey(capture(payload.value.bytes, limit), sender.value) !== ran.key) return true
+    return simulation.value.status === 'OUT_OF_GAS' ? limit !== ran.plasmaLimit : limit < simulation.value.gasUsed
+  })
+
   const suggestedPlasma = computed(() => {
     const gas = simulation.value?.gasUsed
-    if (gas === undefined || gas <= 0n) return null
+    if (gas === undefined || gas <= 0n || isOutdated.value) return null
     const suggested = (gas * GAS_MARGIN_PERCENT + 99n) / 100n
-    return suggested > settlement.MaxInputGas ? settlement.MaxInputGas : suggested
+    return suggested > limits.value.maxInputGas ? limits.value.maxInputGas : suggested
   })
 
   function applySuggestedPlasma() {
@@ -170,6 +201,7 @@ export function useContractCall(ctx: CallContext) {
       return
     }
     const inputs = capture(payload.value.bytes, plasma.value.value)
+    const from = sender.value
     isSimulating.value = true
     try {
       const dep = await deposit(inputs)
@@ -180,7 +212,7 @@ export function useContractCall(ctx: CallContext) {
           inputs.domainId,
           {
             kind: 'CallL2',
-            sender: wallet.address.value ?? ANONYMOUS_SENDER,
+            sender: from,
             targetContract: inputs.contractId,
             payload: Buffer.from(inputs.payload).toString('hex'),
             deposit: dep ? { asset: dep.token.toString(), amount: dep.amount.toString() } : undefined,
@@ -190,6 +222,7 @@ export function useContractCall(ctx: CallContext) {
         )
       )
       simulation.value = value
+      simulatedWith.value = { key: outcomeKey(inputs, from), plasmaLimit: inputs.plasmaLimit }
       simulatedAt.value = tag as TagName
       details.value = describeSimulation(value, ctx.iface.value, Buffer.from(inputs.payload).toString('hex'))
     } catch (err) {
@@ -245,7 +278,8 @@ export function useContractCall(ctx: CallContext) {
         inputs.payload,
         dep ?? undefined
       )
-      const published = await (await loadWallet()).send(template, signer)
+      // The reads before the wallet is asked take a while.
+      const published = await (await loadWallet()).send(template, signer, () => wallet.requireAccount(signer))
       const hash = (published as { hash?: unknown } | null)?.hash
       sentHash.value = typeof hash === 'string' ? hash : null
     } catch (err) {
@@ -277,6 +311,8 @@ export function useContractCall(ctx: CallContext) {
     simulation,
     details,
     simulatedAt,
+    isOutdated,
+    limits,
     isSimulating,
     isSending,
     error,

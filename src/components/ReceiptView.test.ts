@@ -134,6 +134,24 @@ describe('ReceiptView unchecked marks', () => {
   })
 })
 
+describe('ReceiptView refund', () => {
+  it('says how a refund arrives, and nothing of it where there is none', () => {
+    expect(view(revert(), { state: 'verified' }).find('[data-slot="refund-path"]').text()).toContain('relayed and released')
+    const kept = { ...revert(), outbox: [] } as unknown as ReceiptResult
+    expect(view(kept, { state: 'verified' }).find('[data-slot="refund-path"]').exists()).toBe(false)
+    expect(view(call(), { state: 'verified' }).find('[data-slot="refund-path"]').exists()).toBe(false)
+  })
+})
+
+describe('ReceiptView error', () => {
+  it('shows what the interface says about the error', () => {
+    const w = view(revert(), { state: 'verified' })
+    expect(w.find('[data-slot="error-description"]').text()).toBe('The limit is reached.')
+    expect(view(call(), { state: 'verified' }).find('[data-slot="error-description"]').exists()).toBe(false)
+    w.unmount()
+  })
+})
+
 describe('ReceiptView deploy or upgrade', () => {
   it('names both hashes and marks the item unchecked until the receipt is verified', () => {
     const bound = view(finalize(), { state: 'bound' })

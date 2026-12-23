@@ -103,7 +103,19 @@ describe('describeReceipt', () => {
     const d = describeReceipt(r, iface)
     expect(d.tone).toBe('destructive')
     expect(d.error).toEqual({ code: 1, name: 'Overflow', fields: { limit: 42n } })
+    expect(d.errorDescription).toBe('The limit is reached.')
     expect(d.returnValue).toBeUndefined()
+  })
+
+  it('has no description for an error the interface does not list, nor for a success', () => {
+    const r = base()
+    expect(describeReceipt(r, iface).errorDescription).toBeUndefined()
+    r.receipt.status = 'REVERT'
+    r.receipt.abortCode = 9
+    r.returnData = ''
+    const d = describeReceipt(r, iface)
+    expect(d.error?.name).toBe('unknown error 9')
+    expect(d.errorDescription).toBeUndefined()
   })
 
   it('leaves return data and events raw without an interface', () => {

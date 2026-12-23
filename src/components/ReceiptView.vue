@@ -73,6 +73,10 @@ const mark = (label: string, checked: boolean) => (checked ? label : `${label} (
           <span v-if="!checked"> (unchecked)</span>
         </p>
         <p v-else-if="details.refundsDeposit">Any deposit is refunded when a call fails.</p>
+        <p v-if="details.refund" data-slot="refund-path">
+          The refund is a withdrawal. It arrives after the batch is final and the withdrawal is relayed and released, as
+          the Withdrawals page shows.
+        </p>
       </AlertDescription>
     </Alert>
 
@@ -104,6 +108,7 @@ const mark = (label: string, checked: boolean) => (checked ? label : `${label} (
 
     <div v-if="details.error" class="space-y-2 rounded-md border border-destructive/50 p-3">
       <p class="font-medium text-destructive">{{ mark(details.error.name, checked) }}</p>
+      <p v-if="details.errorDescription" class="text-sm" data-slot="error-description">{{ details.errorDescription }}</p>
       <div class="grid gap-3 sm:grid-cols-2">
         <DescriptionItem v-for="(value, name) in details.error.fields" :key="name" :label="String(name)">
           <span class="font-mono tabular-nums break-all">{{ formatValue(value) }}</span>

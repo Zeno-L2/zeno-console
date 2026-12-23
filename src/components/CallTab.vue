@@ -98,6 +98,9 @@ const receipt = computed(() => tracker.state.value?.receipt)
                 </SelectItem>
               </SelectContent>
             </Select>
+            <FieldDescription v-if="call.method.value?.description" data-slot="method-description">
+              {{ call.method.value.description }}
+            </FieldDescription>
             <FieldDescription v-if="call.isReadMethod.value">
               This method only reads. It runs as a simulation: no wallet prompt, no send and no fee.
             </FieldDescription>
@@ -125,8 +128,8 @@ const receipt = computed(() => tracker.state.value?.receipt)
           </Field>
           <div class="space-y-1 text-sm">
             <p class="text-ledger text-muted-foreground">Payload</p>
-            <p class="font-mono tabular-nums">{{ call.payloadSize.value }} / {{ settlement.MaxCallPayload }} bytes</p>
-            <p v-if="call.l1Plasma.value !== null" class="text-muted-foreground">
+            <p class="font-mono tabular-nums">{{ call.payloadSize.value }} / {{ call.limits.value.maxCallPayload }} bytes</p>
+            <p v-if="call.l1Plasma.value !== null && !call.isReadMethod.value" class="text-muted-foreground">
               Needs <span class="font-mono tabular-nums">{{ call.l1Plasma.value }}</span> L1 plasma<span v-if="call.l1Plasma.value > settlement.MAX_POW_PLASMA">, more than proof of work supplies. Fuse QSR first.</span>
             </p>
             <p v-if="call.payload.value.problem" class="text-destructive">{{ call.payload.value.problem }}</p>
@@ -179,11 +182,27 @@ const receipt = computed(() => tracker.state.value?.receipt)
         </div>
       </CardHeader>
       <CardContent class="space-y-4">
-        <Alert v-if="sim.tone === 'destructive' && !call.isReadMethod.value">
+        <Alert v-if="call.isOutdated.value" data-slot="outdated">
           <TriangleAlertIcon />
           <div>
-            <AlertTitle>The call would fail</AlertTitle>
-            <AlertDescription>You can still send it. The wallet opens as usual.</AlertDescription>
+            <AlertTitle>The form has changed</AlertTitle>
+            <AlertDescription>
+              {{
+                call.isReadMethod.value
+                  ? 'This result is for the values before the change. Read again.'
+                  : 'This preview is for the values before the change. Preview again to see what the call does now.'
+              }}
+            </AlertDescription>
+          </div>
+        </Alert>
+        <Alert v-else-if="sim.tone === 'destructive'" data-slot="would-fail">
+          <TriangleAlertIcon />
+          <div>
+            <AlertTitle>{{ call.isReadMethod.value ? 'The read failed' : 'The call would fail' }}</AlertTitle>
+            <AlertDescription>
+              <p>{{ sim.explanation }}</p>
+              <p v-if="!call.isReadMethod.value">You can still send it. The wallet opens as usual.</p>
+            </AlertDescription>
           </div>
         </Alert>
         <div class="grid gap-6 sm:grid-cols-3">
@@ -197,6 +216,7 @@ const receipt = computed(() => tracker.state.value?.receipt)
         </div>
         <div v-if="sim.error" class="space-y-2 rounded-md border border-destructive/50 p-3">
           <p class="font-medium text-destructive">{{ sim.error.name }}</p>
+          <p v-if="sim.errorDescription" class="text-sm" data-slot="error-description">{{ sim.errorDescription }}</p>
           <DescriptionItem v-for="(value, name) in sim.error.fields" :key="name" :label="String(name)">
             <span class="font-mono tabular-nums break-all">{{ formatValue(value) }}</span>
           </DescriptionItem>

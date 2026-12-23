@@ -24,6 +24,30 @@ import { ChainService } from './chain-service'
  */
 export class BatchRefusedError extends Error {}
 
+/** What JSON-RPC answers for a method the node does not have. */
+const METHOD_NOT_FOUND = -32601
+
+/**
+ * Settlement's API of a node, with one error in plain words: every read
+ * fails on a node whose version is older than Settlement.
+ */
+function explained(api: SettlementApi): SettlementApi {
+  return new Proxy(api, {
+    get(target, name) {
+      const member = Reflect.get(target, name)
+      if (typeof member !== 'function') return member
+      return async (...args: unknown[]) => {
+        try {
+          return await member.apply(target, args)
+        } catch (err) {
+          if ((err as { code?: unknown } | null)?.code !== METHOD_NOT_FOUND) throw err
+          throw new Error('This node does not know Settlement. Its version may be too old, so choose another node in the top bar.')
+        }
+      }
+    },
+  })
+}
+
 /**
  * The u64 fields of a batch record that the node's RPC carries as JSON
  * numbers.
@@ -47,7 +71,7 @@ export class SettlementService extends ChainService {
 
   private async api(): Promise<SettlementApi> {
     await this.ensureInitialized()
-    return this.zenon.embedded.settlement
+    return explained(this.zenon.embedded.settlement)
   }
 
   async getDomain(domainId: number): Promise<SettlementDomainInfo | null> {

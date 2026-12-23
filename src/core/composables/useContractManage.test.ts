@@ -6,8 +6,9 @@ import type { ContractFeatures, ContractView } from 'zeno-client'
 import { AccountService } from '../account-service'
 import { SettlementService } from '../settlement-service'
 import type { Check } from '../verification'
-import { ADDRESS, CONTRACT_ID, connectWallet, disconnectWallet } from './call-test-helpers'
+import { ADDRESS, CONTRACT_ID, connectWallet, disconnectWallet, runtimeConfig, stubTakenTokens } from './call-test-helpers'
 import { useContractManage } from './useContractManage'
+import { useDomains } from './useDomains'
 import { useSettings } from './useSettings'
 
 const features = (over: Partial<ContractFeatures> = {}): ContractFeatures => ({
@@ -100,6 +101,7 @@ describe('useContractManage', () => {
     it('sends a deposit, a storage purchase and an ownership change to the context domain', async () => {
       vi.spyOn(SettlementService, 'getInstance').mockReturnValue({
         getPeripheryConfig: async () => ({ znnPerByteOfState: 200n }),
+        getAssetInfo: async () => ({}),
       } as never)
       expect(useSettings().settings.value.domainId).toBe(1)
       const stub = await connectWallet()
@@ -114,6 +116,20 @@ describe('useContractManage', () => {
       expect(m.error.value).toBeNull()
       expect(sent()).toHaveLength(3)
       for (const data of sent()) expect(data.slice(8, 72)).toBe(word(2))
+    })
+
+    it('sends nothing from an account the wallet switched to after the click', async () => {
+      const stub = await connectWallet()
+      const m = make()
+      let frontier: (() => void) | null = null
+      vi.spyOn(AccountService.prototype, 'getFrontierBlockHeight').mockImplementationOnce(() => new Promise((resolve) => (frontier = () => resolve(0))))
+      const sending = m.transferOwnership('z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7')
+      await vi.waitFor(() => expect(frontier).not.toBeNull())
+      stub.emit('accountsChanged', ['z1qzal6c5s9rjnnxd2z7dvdhjxpmmj4fmw56a0mz'])
+      frontier!()
+      await sending
+      expect(m.error.value).toBe('The wallet switched to another account, so nothing was sent.')
+      expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
     })
 
     it('keeps the domain of the click when the route changes during the send', async () => {
@@ -139,6 +155,17 @@ describe('useContractManage', () => {
   })
 
   describe('actions', () => {
+    it.each([
+      ['1.123456789', 'The token has 8 decimals: enter no more than that.'],
+      ['', 'Enter an amount.'],
+    ])('sends nothing for the amount %j', async (amount, message) => {
+      const stub = await connectWallet()
+      const m = make()
+      await m.deposit(m.ZNN, amount, 1000n)
+      expect(m.error.value).toBe(message)
+      expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
+    })
+
     it('deposits a typed amount in base units', async () => {
       const stub = await connectWallet()
       const m = make()
@@ -160,13 +187,40 @@ describe('useContractManage', () => {
       expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(true)
     })
 
+    it.each([
+      ['below', 5000n],
+      ['above', settlement.MaxInputGas * 2n],
+    ])("holds the plasma limit against the domain's own MaxInputGas, %s the default", async (_where, maxInputGas) => {
+      const { domains } = useDomains()
+      domains.value = [{ domainId: 2, runtimeConfig: runtimeConfig({ maxInputGas }) }] as never
+      const stub = await connectWallet()
+      const m = make(view(), features(), 2)
+      await m.deposit(m.ZNN, '1', maxInputGas + 1n)
+      expect(m.error.value).toBe(`The plasma limit is above MaxInputGas ${maxInputGas}.`)
+      expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
+      await m.deposit(m.ZNN, '1', maxInputGas)
+      expect(m.error.value).toBeNull()
+      expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(true)
+      domains.value = []
+    })
+
+    it('asks Settlement for the token in the domain of the click before the wallet', async () => {
+      const stub = await connectWallet()
+      const taken = stubTakenTokens().mockResolvedValue(null)
+      const m = make(view(), features(), 2)
+      await m.deposit(m.ZNN, '1', 1000n)
+      expect(taken.mock.calls[0][0]).toBe(2)
+      expect(m.error.value).toBe('Settlement does not take ZNN in domain 2 yet: the administrator has to set a limit for it first.')
+      expect(stub.calls.some((c) => c.method === 'sendAccountBlock')).toBe(false)
+    })
+
     it('refuses a deposit of zero and an unknown token', async () => {
       await connectWallet()
       const m = make()
       await m.deposit(m.ZNN, '0', 1000n)
       expect(m.error.value).toBe('Enter an amount above zero.')
       vi.spyOn(AccountService, 'getInstance').mockReturnValue({ getTokenDecimals: async () => null } as never)
-      await m.deposit('zts1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq', '1', 1000n)
+      await m.deposit(m.ZNN, '1', 1000n)
       expect(m.error.value).toBe('The token does not exist.')
     })
 
@@ -238,6 +292,7 @@ describe('useContractManage', () => {
       stub.results.sendAccountBlock = { hash: 'cd'.repeat(32), address: 'z1qqjnwjjpnue8xmmpanz6csze6tcmtzzdtfsww7' }
       vi.spyOn(SettlementService, 'getInstance').mockReturnValue({
         getPeripheryConfig: async () => ({ znnPerByteOfState: 1n }),
+        getAssetInfo: async () => ({}),
       } as never)
       const m = make()
       for (const act of [

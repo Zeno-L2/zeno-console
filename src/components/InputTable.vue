@@ -1,10 +1,19 @@
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
 import { Address, Badge, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui-vue'
-import type { DomainStatus, InputItem } from 'zeno-client'
+import type { ContractInterface, DomainStatus, InputItem } from 'zeno-client'
 import { VerificationBadge } from '@/components'
+import { calledMethod } from '@/core'
 
-defineProps<{ items: InputItem[]; domainId: number; domainStatus: DomainStatus | null }>()
+const props = defineProps<{
+  items: InputItem[]
+  domainId: number
+  domainStatus: DomainStatus | null
+  /** The interface of the contract, for a list of one contract's inputs. Its calls show their method. */
+  iface?: ContractInterface | null
+}>()
+
+const methodOf = (item: InputItem) => calledMethod(item.input, props.iface)?.name
 </script>
 
 <template>
@@ -31,7 +40,10 @@ defineProps<{ items: InputItem[]; domainId: number; domainStatus: DomainStatus |
         <TableCell>
           <Address :address="item.sender" :link-as="RouterLink" :to="`/address/${item.sender}?domain=${domainId}`" />
         </TableCell>
-        <TableCell>{{ item.input?.kind ?? `Kind ${item.inputKind}` }}</TableCell>
+        <TableCell>
+          {{ item.input?.kind ?? `Kind ${item.inputKind}` }}
+          <span v-if="methodOf(item)" class="font-mono text-muted-foreground" data-slot="input-method">{{ methodOf(item) }}</span>
+        </TableCell>
         <TableCell>
           <Address
             :address="item.receipt.contractId"

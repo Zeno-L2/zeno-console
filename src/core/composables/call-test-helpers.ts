@@ -5,6 +5,7 @@ import type { ContractInterface, SimulateResult } from 'zeno-client'
 import { AccountService } from '../account-service'
 import type { NodeBlock } from '../account-service'
 import { GatewayService } from '../gateway-service'
+import { SettlementService } from '../settlement-service'
 import { StubProvider } from '../stub-provider'
 import { wire } from '../../../test/replay-client'
 import { ZenonService } from '../zenon-service'
@@ -18,12 +19,14 @@ const hex = (b: Uint8Array) => Buffer.from(b).toString('hex')
 
 export const selectorHex = (name: string) => hex(selectorOf(name))
 
-/** A version-1 runtimeConfig with the WASM defaults. */
-export const DOMAIN_RUNTIME_CONFIG = Buffer.from(settlement.encodeRuntimeConfig({
+/** A version-1 runtimeConfig with the WASM defaults, but for `over`. */
+export const runtimeConfig = (over: { maxCallPayload?: number; maxInputGas?: bigint } = {}) => Buffer.from(settlement.encodeRuntimeConfig({
   maxCallPayload: 8192, maxInputGas: 100_000_000n, maxReturnData: 4096, maxExecutionResult: 32768,
   maxStateValueSize: 16384, maxEventsPerExecution: 64, maxEventDataSize: 1024, maxTopicsPerEvent: 4,
-  maxOutboxPerExecution: 32, maxChunkedPayload: 262144, storageFees: 0,
+  maxOutboxPerExecution: 32, maxChunkedPayload: 262144, storageFees: 0, ...over,
 }))
+
+export const DOMAIN_RUNTIME_CONFIG = runtimeConfig()
 
 /** A hand-written interface in the interface_version 1 shape. */
 export const iface: ContractInterface = {
@@ -88,8 +91,12 @@ export interface SimulateRig {
   answers: Record<string, SimulateResult | { code: number; message: string }>
 }
 
+/** Settlement takes every token: each has its record in every domain. */
+export const stubTakenTokens = () => vi.spyOn(SettlementService.prototype, 'getAssetInfo').mockResolvedValue({} as never)
+
 /** A gateway whose zeno_simulate answers from `rig.answers`, behind the real GatewayClient. */
 export function useSimulateGateway(): SimulateRig {
+  stubTakenTokens()
   const rig: SimulateRig = { requests: [], answers: { latest: simulation() } }
   const client = {
     async sendRequest(method: string, params: unknown[] = []) {
@@ -112,9 +119,10 @@ export function useSimulateGateway(): SimulateRig {
 /**
  * Stubs the adapter's node reads: chain `chain`, and every send shown
  * as the stub wallet's own, with the contents of the latest send whose
- * reply names the requested height.
+ * reply names the requested height. Settlement takes every token.
  */
 export function stubNodeReads(chain = 1): void {
+  stubTakenTokens()
   const service = AccountService.prototype
   vi.spyOn(service, 'getNodeChainId').mockResolvedValue(chain)
   vi.spyOn(service, 'getBlockAt').mockImplementation(async (_address, height) => {
