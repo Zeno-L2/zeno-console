@@ -1,4 +1,4 @@
-import { computed, inject } from 'vue'
+import { computed, inject, onScopeDispose, shallowRef } from 'vue'
 import type { Component } from 'vue'
 import { routeLocationKey, useRoute } from 'vue-router'
 import {
@@ -32,30 +32,44 @@ export interface NavItem {
   requires?: 'wallet' | 'admin'
 }
 
+const pageDomain = shallowRef<(() => number | null) | null>(null)
+
+/** Tells the sidebar the domain of a page whose address names none, while the caller is mounted. */
+export function useNavPageDomain(domainId: () => number | null) {
+  pageDomain.value = domainId
+  onScopeDispose(() => {
+    if (pageDomain.value === domainId) pageDomain.value = null
+  })
+}
+
 /**
- * The domain the Domain section points at: the one in the current route when the route names
- * one, otherwise the default domain. Outside a router it is the default domain.
+ * The domain the sidebar points at: the one the current page is about, which its path names or
+ * its `?domain=`, or which the page told through useNavPageDomain. Otherwise, and outside a
+ * router, it is the default domain.
  */
 export function useNavDomain() {
   const route = inject(routeLocationKey, null)
   const { defaultDomainId } = useDomains()
   return computed(() => {
-    const param = route?.params.domainId
-    const id = typeof param === 'string' ? Number(param) : NaN
-    return Number.isInteger(id) ? id : defaultDomainId.value
+    const id = route?.params.domainId ?? route?.query.domain
+    if (typeof id === 'string' && /^\d+$/.test(id)) return Number(id)
+    return pageDomain.value?.() ?? defaultDomainId.value
   })
 }
 
 /**
- * Every page the visitor may see, in sidebar order. The Domain items point at the domain from
- * useNavDomain. Detail pages light the item of the list they belong to.
+ * Every page the visitor may see, in sidebar order. The Domain items, Deploy and Withdrawals
+ * point at the domain from useNavDomain. Detail pages light the item of the list they belong to.
  */
 export function useNavItems() {
   const network = useNetwork()
   const wallet = useWalletProvider()
   const domainId = useNavDomain()
+  const { defaultDomainId } = useDomains()
   return computed<NavItem[]>(() => {
     const domain = `/domains/${domainId.value}`
+    // Without it these pages open with the default domain, and a deploy there is paid for.
+    const query = domainId.value === defaultDomainId.value ? '' : `?domain=${domainId.value}`
     const items: NavItem[] = [
       { to: '/', label: 'Dashboard', match: [/^\/$/], icon: LayoutDashboardIcon, group: 'Explore' },
       { to: '/network', label: 'Network', match: [/^\/network/], icon: GlobeIcon, group: 'Explore' },
@@ -108,9 +122,9 @@ export function useNavItems() {
         icon: SquareTerminalIcon,
         group: 'Build',
       },
-      { to: '/deploy', label: 'Deploy', match: [/^\/deploy/], icon: UploadIcon, group: 'Build' },
+      { to: `/deploy${query}`, label: 'Deploy', match: [/^\/deploy/], icon: UploadIcon, group: 'Build' },
       {
-        to: '/withdrawals',
+        to: `/withdrawals${query}`,
         label: 'Withdrawals',
         match: [/^\/withdrawals/],
         requires: 'wallet',

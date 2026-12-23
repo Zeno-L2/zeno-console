@@ -11,6 +11,7 @@ import type { WithdrawalState } from '@/core'
 import { useLiveHead } from '@/core'
 import InconsistentBanner from '@/components/InconsistentBanner.vue'
 import RpcJson from '@/components/RpcJson.vue'
+import { useNavPageDomain } from '@/nav'
 
 const route = useRoute()
 const outboxId = computed(() => String(route.params.outboxId ?? '').toLowerCase())
@@ -80,6 +81,7 @@ const headDomain = computed(() => {
 
 // An unchecked message turns checked once the node holds its batch.
 const head = useLiveHead(headDomain, load)
+useNavPageDomain(() => headDomain.value)
 </script>
 
 <template>

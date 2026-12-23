@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { ref } from 'vue'
+import type { Ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { useDomains, useSettings } from '@/core'
 import { DEVNET_ADMIN, connectWallet, disconnectWallet, setNodeChain } from '@/core/composables/call-test-helpers'
-import { useNavItems } from './nav'
+import { useNavDomain, useNavItems, useNavPageDomain } from './nav'
 
 const OTHER = 'z1qqjnwjjn286nmtnl8jehrndlqjkqlyvrcvrgy9'
 
@@ -68,6 +70,58 @@ describe('useNavItems', () => {
     mount({ setup: () => { list = useNavItems(); return () => null } }, { global: { plugins: [router] } })
     const domain = (list as unknown as ReturnType<typeof useNavItems>).value.filter((i) => i.group === 'Domain')
     expect(domain.every((i) => i.to.startsWith('/domains/7'))).toBe(true)
+  })
+
+  it.each([
+    ['/domains/7', 7, '?domain=7'],
+    ['/deploy?domain=7', 7, '?domain=7'],
+    ['/withdrawals?domain=7', 7, '?domain=7'],
+    ['/domains/1/batches', 1, ''],
+    ['/deploy?domain=x', 1, ''],
+    ['/deploy?domain=2&domain=3', 1, ''],
+    ['/network', 1, ''],
+  ])('at %s points the Domain items, Deploy and Withdrawals at domain %i', async (url, id, query) => {
+    await setNodeChain(69)
+    await connectWallet()
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/domains/:domainId(\\d+)/:page?', component: { render: () => null } },
+        { path: '/:pathMatch(.*)*', component: { render: () => null } },
+      ],
+    })
+    await router.push(url)
+    let list: ReturnType<typeof useNavItems> | null = null
+    mount({ setup: () => { list = useNavItems(); return () => null } }, { global: { plugins: [router] } })
+    expect(useDomains().defaultDomainId.value).toBe(1)
+    const to = targets(list as unknown as ReturnType<typeof useNavItems>)
+    expect(to.filter((t) => t.startsWith('/domains/'))).toHaveLength(6)
+    expect(to.every((t) => !t.startsWith('/domains/') || t.startsWith(`/domains/${id}`))).toBe(true)
+    expect(to).toContain(`/deploy${query}`)
+    expect(to).toContain(`/withdrawals${query}`)
+  })
+
+  it('takes the domain a page tells while that page is mounted, unless the address names one', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { render: () => null } }] })
+    await router.push('/tx/ab')
+    let domain: ReturnType<typeof useNavDomain> | null = null
+    mount({ setup: () => { domain = useNavDomain(); return () => null } }, { global: { plugins: [router] } })
+    const now = () => (domain as unknown as ReturnType<typeof useNavDomain>).value
+    const page = (id: Ref<number | null>) => mount({ setup: () => { useNavPageDomain(() => id.value); return () => null } })
+    const first = ref<number | null>(null)
+    const a = page(first)
+    expect(now()).toBe(1)
+    first.value = 7
+    expect(now()).toBe(7)
+    // The next page can be there before the last one is gone.
+    const b = page(ref(9))
+    a.unmount()
+    expect(now()).toBe(9)
+    await router.push('/deploy?domain=3')
+    expect(now()).toBe(3)
+    await router.push('/')
+    b.unmount()
+    expect(now()).toBe(1)
   })
 
   it('adds Withdrawals, not Admin, for a connected wallet that is not the administrator', async () => {

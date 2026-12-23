@@ -21,15 +21,15 @@ function serve(getOutboxProof: () => Promise<unknown>) {
   vi.spyOn(GatewayService, 'getInstance').mockReturnValue(gatewayService)
 }
 
-async function search(value: string) {
+async function search(value: string, from = '/') {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:rest(.*)*', component: { render: () => null } }] })
-  await router.push('/')
+  await router.push(from)
   await router.isReady()
   const wrapper = mount(AppSearch, { global: { plugins: [router] }, attachTo: document.body })
   const input = wrapper.find('input')
   await input.setValue(value)
   await wrapper.find('form').trigger('submit')
-  await vi.waitFor(() => expect(wrapper.find('input').attributes('aria-invalid') === 'true' || router.currentRoute.value.fullPath !== '/').toBe(true))
+  await vi.waitFor(() => expect(wrapper.find('input').attributes('aria-invalid') === 'true' || router.currentRoute.value.fullPath !== from).toBe(true))
   await flushPromises()
   return { wrapper, router }
 }
@@ -64,6 +64,13 @@ describe('AppSearch', () => {
     })
     const { wrapper } = await search(HASH)
     expect(wrapper.text()).toContain('Search failed: Failed to fetch')
+    wrapper.unmount()
+  })
+
+  it('looks a batch number up in the domain of the page', async () => {
+    serve(async () => null)
+    const { wrapper, router } = await search('3', '/deploy?domain=7')
+    expect(router.currentRoute.value.fullPath).toBe('/batches/7/3')
     wrapper.unmount()
   })
 
