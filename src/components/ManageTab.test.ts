@@ -82,6 +82,7 @@ describe('ManageTab', () => {
   const card = (w: ReturnType<typeof mount>, name: string) => w.find(`[data-slot="manage-${name}"]`)
 
   it('keeps Deposit and Buy storage off until their fields are filled', async () => {
+    vi.spyOn(SettlementService, 'getInstance').mockReturnValue({ getPeripheryConfig: async () => null } as never)
     await connectWallet()
     const w = await render()
     const off = (label: string) => button(w, label).attributes('disabled') !== undefined
