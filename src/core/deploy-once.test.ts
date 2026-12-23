@@ -65,7 +65,12 @@ describe('a deploy whose node, wallet and user do as they like', () => {
     }
     vi.spyOn(ZenonService, 'getInstance').mockReturnValue({ ensureInitialized: async () => undefined, getZenon: () => ({ ledger }) } as never)
 
-    const service = createDeployService({ reads: { getChunkedInputRecord: () => read(node.record) } as never, accounts: {} as never })
+    const reads = {
+      getChunkedInputRecord: () => read(node.record),
+      getPauseState: async () => ({ global: null, domains: [] }),
+      getFrontierHeight: async () => 1,
+    }
+    const service = createDeployService({ reads: reads as never, accounts: {} as never })
     const stored = new Map<string, unknown>()
     Object.assign((service as unknown as { deps: DeployDeps }).deps, {
       writer,
