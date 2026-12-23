@@ -331,16 +331,14 @@ async function importInterface(file: File | null) {
       </TabsContent>
 
       <TabsContent value="state" class="pt-4">
-        <!-- Which interface the contract has is known only once it has been read. -->
-        <Skeleton v-if="c.isLoading.value && !c.view.value" class="h-48 w-full" data-slot="contract-unread" />
         <StorageBrowser
-          v-else
           ref="storage"
           :domain-id="domainId"
           :contract-id="contractId"
           :iface="c.iface.value"
           :tag="c.tag.value"
           :domain-status="domainStatus"
+          :unread="c.isLoading.value && !c.view.value"
         />
       </TabsContent>
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { StaleAnswerError } from 'zeno-client'
-import { ContractRegistryService, useDomains, useNetwork } from '@/core'
+import { ContractRegistryService, useDomainHeads, useDomains, useNetwork } from '@/core'
 import { DEVNET_ADMIN, connectWallet, disconnectWallet, setNodeChain } from '@/core/composables/call-test-helpers'
 import { call, decoded, emptyPage, result } from '../../test/replay-client'
 import { mountAt, useFakeClient, useFakeNode, useRecordedGateway, useRecordedSettlement } from '../../test/helpers'
@@ -142,6 +142,25 @@ describe('a page whose reads have not worked', () => {
       answer()
       await flushPromises()
       expect([shown('contract-unread'), shown('no-interface')]).toEqual([false, true])
+    })
+
+    it('keeps a typed key when the contract is read again after a failure', async () => {
+      page = (await mountAt(`${path}#state`, routes)).wrapper
+      fail(unreachable)
+      await flushPromises()
+      const key = () => page!.find('#storage-localKey-localKey').element as HTMLInputElement
+      await page.find('#storage-localKey-localKey').setValue('0x01')
+      expect(shown('no-interface')).toBe(true)
+
+      // A new batch reads the contract again.
+      const head = useDomainHeads().heads.value[1]
+      useDomainHeads().heads.value = { 1: { ...head, latest: { ...head.latest!, batchId: head.latest!.batchId + 1n } } }
+      await flushPromises()
+      expect([shown('contract-unread'), shown('no-interface')]).toEqual([true, false])
+      expect(key().value).toBe('0x01')
+      answer()
+      await flushPromises()
+      expect([shown('contract-unread'), key().value]).toEqual([false, '0x01'])
     })
 
     it('leaves no tab empty while it loads, nor when the first answer cannot be checked yet', async () => {
