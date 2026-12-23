@@ -574,7 +574,7 @@ describe('useDeploy', () => {
       d.configureUpgrade(A)
       await d.loadModule(file(MODULE))
       let go: () => void = () => undefined
-      vi.spyOn(svc, 'journal').mockImplementation(() => new Promise((resolve) => (go = () => resolve(null))))
+      vi.spyOn(svc, 'journal').mockImplementationOnce(() => new Promise((resolve) => (go = () => resolve(null))))
       d.step.value = 3
       const built = d.buildPlan(1)
       await vi.waitFor(() => expect(d.plan.value).not.toBeNull())

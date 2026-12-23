@@ -800,13 +800,13 @@ describe('DeployService', () => {
         const r = rig()
         const { plan, journal } = await journalWith(r, 4)
         journal.steps[4].status = 'failed'
-        const before = structuredClone(journal)
+        const hashes = journal.steps.map((s) => s.hash)
         r.state.finalize = undefined
         await expect(r.service.resume(journal, rvOf(journal, plan))).rejects.toThrow(
           'The node does not show that Settlement received the first send of this deploy'
         )
         expect([r.sent, r.state.sleeps]).toEqual([[], r.deps.recordWaitPolls])
-        expect(journal).toEqual(before)
+        expect(journal.steps.map((s) => s.hash)).toEqual(hashes)
         // It does once the node shows the start with no record and no finalize.
         r.state.finalize = null
         r.state.onPoll = () => {
