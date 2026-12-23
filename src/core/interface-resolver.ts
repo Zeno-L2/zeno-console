@@ -1,8 +1,9 @@
-import { InputKind, parseInterface } from 'zeno-client'
-import type { ContractInterface } from 'zeno-client'
+import { InputKind, WASM_DEPLOYER, parseInterface } from 'zeno-client'
+import type { ContractInterface, EventItem } from 'zeno-client'
 import { ContractRegistryService } from './contract-registry-service'
 import { GatewayService } from './gateway-service'
 import { describeReceipt } from './receipt'
+import type { ReceiptDetails } from './receipt'
 import { answerOf, verificationState } from './verification'
 import counter from './known-interfaces/counter.interface.json'
 import counterV2 from './known-interfaces/counter-v2.interface.json'
@@ -23,9 +24,9 @@ export function knownInterfaces(): ContractInterface[] {
 /** How long a code hash is reused before it is read again. */
 export const CODE_HASH_TTL_MS = 60_000
 
-/** The finalizes of one contract are read in pages of this size, and at most this many pages, to find its upgrades. */
-const FINALIZE_PAGE_SIZE = 100
-const FINALIZE_PAGE_LIMIT = 5
+/** A contract's deploy and upgrades are read in pages of this size, and at most this many pages at a time. */
+const CHANGE_PAGE_SIZE = 100
+const CHANGE_PAGE_LIMIT = 5
 
 /** The two hashes of a contract's code, both from one checked answer. */
 interface CodeHashes {
@@ -33,23 +34,47 @@ interface CodeHashes {
   source: string
   /** The CodeHash, which a receipt names. */
   code: string | null
+  /** The batch they were read at. */
+  batchId: bigint
 }
 
-/** A deploy or an upgrade that gave a contract its code. */
+/** A deploy or an upgrade: an input that gave a contract its code. */
 interface CodeChange {
   index: bigint
+  batchId: bigint
   sendHash: string
 }
 
-interface CodeHistory {
-  /** Newest first. */
-  changes: CodeChange[]
-  /** False when the list stopped at the page limit, so an older change can be missing. */
-  complete: boolean
+/** The interfaces this browser knows, read once for one question. */
+interface KnownInterfaces {
+  /** Saved for a contract of the domain, by its id in lower case. */
+  own: Map<string, ContractInterface>
+  /** All of them, by `code_hash`. */
+  byCode: Map<string, ContractInterface>
 }
 
-/** The key of one input in the answer of `forInputs`. */
-export const inputKey = (contractId: string, inputIndex: bigint): string => `${contractId.toLowerCase()}:${inputIndex}`
+/** What a contract ran since a batch: its code at `current`'s batch, and every change since, oldest first. */
+interface CodeSpan {
+  current: CodeHashes | null
+  changes: CodeChange[]
+}
+
+/**
+ * An event with the interface of the code that emitted it: null when
+ * none is known for that code, undefined when the console cannot tell
+ * the code.
+ */
+export type EventRow = EventItem & { iface?: ContractInterface | null }
+
+/** The promise kept under `key`, or the one of `read`, which is kept until it fails. */
+function remember<T>(kept: Map<string, Promise<T>>, key: string, read: () => Promise<T>): Promise<T> {
+  const before = kept.get(key)
+  if (before) return before
+  const next = read()
+  kept.set(key, next)
+  next.catch(() => kept.delete(key))
+  return next
+}
 
 /**
  * Finds the interface for a contract. A contract's own saved
@@ -66,9 +91,13 @@ export class InterfaceResolver {
   // time its read started. A failed or unchecked read is not kept, so
   // it is retried.
   private readonly codeHashes = new Map<string, { read: Promise<CodeHashes | null>; at: number }>()
-  // Deploys and upgrades by the same key, as they were when an input at
-  // `upTo` was asked for.
-  private readonly histories = new Map<string, { read: Promise<CodeHistory>; upTo: bigint }>()
+  // By the same key, what a contract ran from the batch `from` to the
+  // input `upTo`. That stays true whatever comes later.
+  private readonly spans = new Map<string, { read: Promise<CodeSpan | null>; from: bigint; upTo: bigint }>()
+  // By the same key, the code a contract was deployed with.
+  private readonly deployed = new Map<string, Promise<{ source: string; code: string } | null>>()
+  // By `gateway URL|send hash`, what the receipt of a deploy or an upgrade returned.
+  private readonly returned = new Map<string, Promise<ReceiptDetails['deployer']>>()
 
   // Read on each use, so a gateway or registry swapped in later is the one used.
   constructor(
@@ -92,7 +121,9 @@ export class InterfaceResolver {
   /** Forgets the cached code hashes, for a gateway change or a contract upgrade. */
   clear(): void {
     this.codeHashes.clear()
-    this.histories.clear()
+    this.spans.clear()
+    this.deployed.clear()
+    this.returned.clear()
   }
 
   /** Every known interface by code_hash; built-in ones win. */
@@ -100,6 +131,10 @@ export class InterfaceResolver {
     const map = new Map<string, ContractInterface>()
     for (const contract of await this.registry.list()) {
       if (contract.iface) map.set(contract.iface.code_hash.toLowerCase(), contract.iface)
+    }
+    for (const iface of await this.registry.keptInterfaces()) {
+      const hash = iface.code_hash.toLowerCase()
+      if (!map.has(hash)) map.set(hash, iface)
     }
     for (const iface of knownInterfaces()) map.set(iface.code_hash.toLowerCase(), iface)
     return map
@@ -140,10 +175,10 @@ export class InterfaceResolver {
     return read
   }
 
-  /** Records `source` as the contract's checked source hash, and `code` as the CodeHash read with it. */
-  observe(domainId: number, contractId: string, source: string, code?: string | null): void {
+  /** Records `source` as the contract's checked source hash at `batchId`, and `code` as the CodeHash read with it. */
+  observe(domainId: number, contractId: string, source: string, code?: string | null, batchId = 0n): void {
     this.codeHashes.set(this.keyOf(domainId, contractId), {
-      read: Promise.resolve({ source: source.toLowerCase(), code: code?.toLowerCase() ?? null }),
+      read: Promise.resolve({ source: source.toLowerCase(), code: code?.toLowerCase() ?? null, batchId }),
       at: Date.now(),
     })
   }
@@ -162,109 +197,196 @@ export class InterfaceResolver {
     const answer = answerOf(await contracts.contract(contractId.toLowerCase(), 'latest'))
     if (verificationState({ check: answer.check ?? null }) !== 'verified') return null
     const source = answer.result?.sourceCodeHash?.toLowerCase()
-    return source ? { source, code: answer.result?.codeHash?.toLowerCase() ?? null } : null
+    return source ? { source, code: answer.result?.codeHash?.toLowerCase() ?? null, batchId: answer.batchId } : null
   }
 
   /**
    * The interface for one contract, or null when none is known for its
-   * code. `ranCode` is the CodeHash of the code that wrote a receipt.
-   * When the contract runs other code now, its interface does not fit
-   * that receipt, so only one kept for `ranCode` is given.
+   * code. `ranCode` is the CodeHash of the code that wrote a receipt,
+   * which is not the contract's code any more after an upgrade.
    */
   async forContract(domainId: number, contractId: string, ranCode?: string): Promise<ContractInterface | null> {
-    if (ranCode !== undefined) {
-      const ran = ranCode.toLowerCase()
-      let hashes = await this.hashesOf(domainId, contractId)
-      // A reused hash can be from before an upgrade.
-      if (hashes && hashes.code !== ran) hashes = await this.hashesOf(domainId, contractId, true)
-      if (hashes?.code !== ran) return this.registry.interfaceOfCode(ran)
+    const id = contractId.toLowerCase()
+    if (ranCode === undefined) return (await this.forContracts(domainId, [id]))[id] ?? null
+    const code = ranCode.toLowerCase()
+    // A reused hash can be from before an upgrade.
+    if ((await this.hashesOf(domainId, id))?.code !== code) await this.hashesOf(domainId, id, true)
+    return this.forCode(await this.readKnown(domainId), domainId, id, code)
+  }
+
+  private async readKnown(domainId: number): Promise<KnownInterfaces> {
+    const saved = await this.registry.list(domainId)
+    const own = new Map(saved.flatMap((c) => (c.iface ? [[c.contractId.toLowerCase(), c.iface] as const] : [])))
+    return { own, byCode: await this.byCodeHash() }
+  }
+
+  /** The interface for the module with the `code_hash` `source`: the contract's own one when it is for that module. */
+  private match({ own, byCode }: KnownInterfaces, id: string, source: string): ContractInterface | undefined {
+    const iface = own.get(id)
+    return iface?.code_hash.toLowerCase() === source ? iface : byCode.get(source)
+  }
+
+  /** The interface for code that a contract runs or ran, by its CodeHash, and by its `code_hash` where that is known. */
+  private async forCode(
+    known: KnownInterfaces,
+    domainId: number,
+    id: string,
+    code: string | null,
+    source?: string
+  ): Promise<ContractInterface | null> {
+    if (source === undefined) {
+      const now = await this.hashesOf(domainId, id)
+      if (now?.code === code) source = now?.source
     }
-    const current = (await this.forContracts(domainId, [contractId]))[contractId.toLowerCase()]
-    return current ?? (ranCode === undefined ? null : this.registry.interfaceOfCode(ranCode))
+    if (source !== undefined) {
+      const iface = this.match(known, id, source)
+      if (iface && code) await this.keep(code, iface)
+      return iface ?? null
+    }
+    return code ? ((await this.registry.interfaceOfCode(code)) ?? this.forDeployed(known, domainId, id, code)) : null
   }
 
   /**
-   * The interface for each input of a contract that has changed its
-   * code, by `inputKey`: null when none is known for the code the
-   * contract ran then, or that code cannot be told. The inputs of a
-   * contract that has kept its code are left out. An event does not name
-   * its code, so the code comes from the contract's deploy and upgrades,
-   * as the gateway lists them.
+   * The interface for replaced code, when it is the code the contract
+   * was deployed with. The receipt of the deploy names its `code_hash`
+   * beside the CodeHash, so a browser that has not met that code can
+   * still find its interface.
    */
-  async forInputs(
-    domainId: number,
-    inputs: { contractId: string; inputIndex: bigint }[]
-  ): Promise<Map<string, ContractInterface | null>> {
-    const out = new Map<string, ContractInterface | null>()
-    const byContract = new Map<string, bigint[]>()
-    for (const { contractId, inputIndex } of inputs) {
-      const id = contractId.toLowerCase()
-      byContract.set(id, [...(byContract.get(id) ?? []), inputIndex])
+  private async forDeployed(known: KnownInterfaces, domainId: number, id: string, code: string): Promise<ContractInterface | null> {
+    try {
+      const deploy = await remember(this.deployed, this.keyOf(domainId, id), () => this.readDeployed(domainId, id))
+      const iface = deploy?.code === code ? known.byCode.get(deploy.source) : undefined
+      if (iface) await this.keep(code, iface)
+      return iface ?? null
+    } catch {
+      return null
     }
+  }
+
+  private async readDeployed(domainId: number, id: string): Promise<{ source: string; code: string } | null> {
+    const changes = await this.changesSince(domainId, id, 0n)
+    if (!changes?.length) return null
+    const { sendHash } = changes[0]
+    const client = await this.gateway.client()
+    const receipt = (await client.getReceipt(sendHash)).unverified
+    // What it names is kept for the code, so it has to pass the console's check first.
+    if (!(await client.verifyReceipt(sendHash, receipt))) throw new Error('The receipt of the deploy is not checked yet.')
+    const { deployer } = describeReceipt(receipt)
+    return deployer ? { source: deployer.first, code: deployer.codeHash } : null
+  }
+
+  /**
+   * The events, each with the interface of the code that emitted it. An
+   * event does not name that code. An upgrade names the code it
+   * replaced, so the upgrades since the oldest event tell the code of
+   * each, as the gateway lists them.
+   */
+  async withInterfaces(domainId: number, items: EventItem[]): Promise<EventRow[]> {
+    const byContract = new Map<string, EventItem[]>()
+    for (const item of items) {
+      const id = item.contractId.toLowerCase()
+      byContract.set(id, [...(byContract.get(id) ?? []), item])
+    }
+    const found = new Map<EventItem, EventRow['iface']>()
+    const known = await this.readKnown(domainId)
     await Promise.all(
-      [...byContract].map(async ([id, indexes]) => {
-        try {
-          const { changes, complete } = await this.historyOf(domainId, id, indexes.reduce((a, b) => (a > b ? a : b)))
-          if (complete && changes.length < 2) return
-          const read = new Map<string, Promise<ContractInterface | null>>()
-          for (const index of indexes) {
-            const change = changes.find((c) => c.index < index)
-            if (change && !read.has(change.sendHash)) read.set(change.sendHash, this.forChange(domainId, id, change))
-            out.set(inputKey(id, index), change ? await (read.get(change.sendHash) as Promise<ContractInterface | null>) : null)
+      [...byContract].map(async ([id, events]) => {
+        const span = await this.spanOf(domainId, id, events).catch(() => null)
+        if (!span) return
+        // Up to the next change, all of them are from the same code.
+        const upTo = new Map<CodeChange | undefined, Promise<EventRow['iface']>>()
+        for (const event of events) {
+          const next = span.changes.find((c) => c.index > event.inputIndex)
+          if (!upTo.has(next)) {
+            const read = next ? this.forReplaced(known, domainId, id, next) : this.forPresent(known, domainId, id, span)
+            upTo.set(next, read.catch(() => undefined))
           }
-        } catch {
-          for (const index of indexes) out.set(inputKey(id, index), null)
+          found.set(event, await upTo.get(next))
         }
       })
     )
-    return out
+    return items.map((item) => ({ ...item, iface: found.get(item) }))
   }
 
-  /** The contract's deploy and upgrades. One read before is reused for the inputs it covers. */
-  private historyOf(domainId: number, contractId: string, upTo: bigint): Promise<CodeHistory> {
-    const key = this.keyOf(domainId, contractId)
-    const kept = this.histories.get(key)
-    if (kept && kept.upTo >= upTo) return kept.read
-    const read = this.readHistory(domainId, contractId)
-    this.histories.set(key, { read, upTo })
+  /** The interface for the code that `change` replaced. Undefined when its receipt does not name that code. */
+  private async forReplaced(known: KnownInterfaces, domainId: number, id: string, change: CodeChange): Promise<EventRow['iface']> {
+    const code = (await this.returnedBy(change))?.first
+    return code ? this.forCode(known, domainId, id, code) : undefined
+  }
+
+  /** The interface for the code in place since the last change. Undefined when the console cannot tell that code. */
+  private async forPresent(
+    known: KnownInterfaces,
+    domainId: number,
+    id: string,
+    { current, changes }: CodeSpan
+  ): Promise<EventRow['iface']> {
+    const last = changes[changes.length - 1]
+    // `current` is from an accepted batch, and the last change can be in a later one.
+    if (last && (!current || current.batchId < last.batchId)) {
+      const code = (await this.returnedBy(last))?.codeHash
+      return code ? this.forContract(domainId, id, code) : undefined
+    }
+    return current ? this.forCode(known, domainId, id, current.code, current.source) : undefined
+  }
+
+  private returnedBy(change: CodeChange): Promise<ReceiptDetails['deployer']> {
+    return remember(this.returned, `${this.gateway.getUrl()}|${change.sendHash}`, async () => {
+      const client = await this.gateway.client()
+      return describeReceipt((await client.getReceipt(change.sendHash)).unverified).deployer
+    })
+  }
+
+  /** What the contract ran since the oldest of `events`, read once for all events it covers. */
+  private spanOf(domainId: number, id: string, events: EventItem[]): Promise<CodeSpan | null> {
+    const from = events.reduce((a, e) => (e.batchId < a ? e.batchId : a), events[0].batchId)
+    const upTo = events.reduce((a, e) => (e.inputIndex > a ? e.inputIndex : a), 0n)
+    const key = this.keyOf(domainId, id)
+    const kept = this.spans.get(key)
+    if (kept && kept.from <= from && kept.upTo >= upTo) return kept.read
+    const read = this.readSpan(domainId, id, from)
+    this.spans.set(key, { read, from, upTo })
     read.catch(() => {
-      if (this.histories.get(key)?.read === read) this.histories.delete(key)
+      if (this.spans.get(key)?.read === read) this.spans.delete(key)
     })
     return read
   }
 
-  private async readHistory(domainId: number, contractId: string): Promise<CodeHistory> {
+  private async readSpan(domainId: number, id: string, from: bigint): Promise<CodeSpan | null> {
+    const current = await this.hashesOf(domainId, id)
+    // A reused hash can be older than the events. What changed since then counts too.
+    const changes = await this.changesSince(domainId, id, current && current.batchId < from ? current.batchId : from)
+    return changes && { current, changes }
+  }
+
+  /** The contract's deploy and upgrades from `fromBatch` on, oldest first. Null when that is more than the console reads. */
+  private async changesSince(domainId: number, contractId: string, fromBatch: bigint): Promise<CodeChange[] | null> {
     const client = await this.gateway.client()
     const changes: CodeChange[] = []
-    let cursor: string | null | undefined
-    let pages = 0
-    // Anyone can send an upgrade that fails, so the finalizes can fill more than one page.
-    do {
+    let cursor: string | undefined
+    // The gateway looks through a limited number of the contract's inputs for one page.
+    for (let pages = 0; pages < CHANGE_PAGE_LIMIT; pages++) {
       const { value } = await this.gateway.withTagFallback('pending', (toBatch) =>
         client.getInputs({
           domainId,
           contractId,
           inputKind: InputKind.CHUNKED_INPUT_FINALIZE,
+          fromBatch,
           toBatch,
-          limit: FINALIZE_PAGE_SIZE,
-          cursor: cursor ?? undefined,
+          limit: CHANGE_PAGE_SIZE,
+          cursor,
         })
       )
-      const page = value.unverified
-      for (const item of page.items) {
-        if (item.receipt.status === 'SUCCESS') changes.push({ index: item.globalInputIndex, sendHash: item.sendHash })
+      const { items, nextCursor } = value.unverified
+      for (const { globalInputIndex: index, batchId, sendHash, receipt, input } of items) {
+        // Sent to another target, such an input is a call.
+        const toDeployer = input?.targetContract === WASM_DEPLOYER.toString()
+        if (receipt.status === 'SUCCESS' && toDeployer) changes.push({ index, batchId, sendHash })
       }
-      cursor = page.nextCursor
-      pages++
-    } while (cursor && pages < FINALIZE_PAGE_LIMIT)
-    return { changes: changes.sort((a, b) => (a.index < b.index ? 1 : -1)), complete: !cursor }
-  }
-
-  /** The interface for the code a deploy or an upgrade put in place. */
-  private async forChange(domainId: number, contractId: string, change: CodeChange): Promise<ContractInterface | null> {
-    const receipt = (await (await this.gateway.client()).getReceipt(change.sendHash)).unverified
-    const code = describeReceipt(receipt).deployer?.codeHash
-    return code ? this.forContract(domainId, contractId, code) : null
+      if (!nextCursor) return changes.sort((a, b) => (a.index < b.index ? -1 : 1))
+      cursor = nextCursor
+    }
+    return null
   }
 
   /**
@@ -274,30 +396,20 @@ export class InterfaceResolver {
    */
   async forContracts(domainId: number, contractIds: string[]): Promise<Record<string, ContractInterface>> {
     const ids = [...new Set(contractIds.map((id) => id.toLowerCase()))]
-    const saved = await this.registry.list(domainId)
-    const own = new Map(saved.flatMap((c) => (c.iface ? [[c.contractId.toLowerCase(), c.iface] as const] : [])))
-    const byCode = await this.byCodeHash()
+    const known = await this.readKnown(domainId)
     const out: Record<string, ContractInterface> = {}
-    const read = new Map<string, ContractInterface>()
     await Promise.all(
       ids.map(async (id) => {
         try {
           const hashes = await this.hashesOf(domainId, id)
-          const codeHash = hashes?.source
-          const iface = own.get(id)
-          const match = codeHash
-            ? iface?.code_hash.toLowerCase() === codeHash
-              ? iface
-              : byCode.get(codeHash)
-            : undefined
+          const match = hashes && this.match(known, id, hashes.source)
           if (match) out[id] = match
-          if (match && hashes?.code) read.set(hashes.code, match)
+          if (match && hashes.code) await this.keep(hashes.code, match)
         } catch {
           // The contract's code could not be read; its events stay raw.
         }
       })
     )
-    for (const [code, iface] of read) await this.keep(code, iface)
     return out
   }
 

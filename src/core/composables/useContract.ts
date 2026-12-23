@@ -99,7 +99,7 @@ export function useContract(contractId: MaybeRef<string>, options: UseContractOp
         // The resolver reads the latest tag, so only a latest view
         // may replace its entry.
         const codeHash = view.value.result?.codeHash
-        if (used === 'latest') resolver.observe(domain, id.value, checkedHash, codeHash)
+        if (used === 'latest') resolver.observe(domain, id.value, checkedHash, codeHash, view.value.batchId)
         const known = (await resolver.byCodeHash()).get(checkedHash)
         if (run !== loadId) return
         knownIface.value = { hash: checkedHash, iface: known ?? null }

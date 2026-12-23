@@ -47,7 +47,12 @@ function registry(contracts: { contractId: string; domainId: number; iface?: Con
   const list = vi.fn(async (domainId?: number) =>
     contracts.filter((c) => domainId === undefined || c.domainId === domainId)
   )
-  vi.spyOn(ContractRegistryService, 'getInstance').mockReturnValue({ list, keepForCode: async () => undefined, interfaceOfCode: async () => kept } as never)
+  vi.spyOn(ContractRegistryService, 'getInstance').mockReturnValue({
+    list,
+    keepForCode: async () => undefined,
+    keptInterfaces: async () => [],
+    interfaceOfCode: async () => kept,
+  } as never)
   return list
 }
 
@@ -89,21 +94,16 @@ describe('DomainEvents', () => {
     /** Events of input 2, before the upgrade in input 5, and of input 8 after it. */
     function upgraded(kept: ContractInterface | null) {
       registry([{ contractId: REGISTERED, domainId: 1, iface: renamed }], kept)
-      const finalize = (index: number) => ({ globalInputIndex: BigInt(index), sendHash: `send ${index}`, receipt: { status: 'SUCCESS' } })
+      const input = { kind: 'ChunkedInputFinalize', targetContract: WASM_DEPLOYER.toString() }
+      const upgrade = { globalInputIndex: 5n, batchId: 3n, sendHash: 'upgrade', receipt: { status: 'SUCCESS' }, input }
       return useFakeClient({
         getEvents: vi.fn(async () => pageOf([event({ inputIndex: 8n }), event({ inputIndex: 2n })])),
         contracts: vi.fn(async () => ({
           contract: async () => ({ ...checkedView(iface.code_hash), result: { sourceCodeHash: iface.code_hash, codeHash: NEW } }),
         })),
-        getInputs: vi.fn(async () => ({ unverified: { items: [finalize(5), finalize(1)] } })),
-        getReceipt: vi.fn(async (sendHash: string) => ({
-          unverified: {
-            receipt: { status: 'SUCCESS', gasUsed: 0n, abortCode: 0 },
-            returnData: '00'.repeat(32) + (sendHash === 'send 5' ? NEW : 'a1'.repeat(32)),
-            events: [],
-            outbox: [],
-            input: { kind: 'ChunkedInputFinalize', targetContract: WASM_DEPLOYER.toString() },
-          },
+        getInputs: vi.fn(async () => pageOf([upgrade])),
+        getReceipt: vi.fn(async () => ({
+          unverified: { receipt: { status: 'SUCCESS', gasUsed: 0n, abortCode: 0 }, returnData: 'a1'.repeat(32) + NEW, events: [], outbox: [], input },
         })),
       })
     }

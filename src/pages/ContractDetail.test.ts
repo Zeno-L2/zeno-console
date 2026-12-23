@@ -393,18 +393,19 @@ describe('ContractDetail', () => {
       const event = (inputIndex: bigint) => ({
         batchId: 3n, verified: true, contractId: CONTRACT_ID, inputIndex, eventIndex: 0, topics: [topic], data: '0000000000000005',
       })
-      const finalize = (index: number) => ({ globalInputIndex: BigInt(index), sendHash: `send ${index}`, receipt: { status: 'SUCCESS' } })
+      const input = { kind: 'ChunkedInputFinalize', targetContract: WASM_DEPLOYER.toString() }
+      const upgrade = { globalInputIndex: 5n, batchId: 3n, sendHash: 'upgrade', receipt: { status: 'SUCCESS' }, input }
       useFakeClient({
         contracts: vi.fn(async () => ({ features: {}, interfaceEncodings: [], contract: async () => checked(result('read contract')) })),
         getEvents: vi.fn(async () => pageOf([event(8n), event(2n)])),
-        getInputs: vi.fn(async () => ({ unverified: { items: [finalize(5), finalize(1)] } })),
-        getReceipt: vi.fn(async (sendHash: string) => ({
+        getInputs: vi.fn(async () => pageOf([upgrade])),
+        getReceipt: vi.fn(async () => ({
           unverified: {
             receipt: { status: 'SUCCESS', gasUsed: 0n, abortCode: 0 },
-            returnData: '00'.repeat(32) + (sendHash === 'send 5' ? codeHash : 'a1'.repeat(32)),
+            returnData: 'a1'.repeat(32) + codeHash,
             events: [],
             outbox: [],
-            input: { kind: 'ChunkedInputFinalize', targetContract: WASM_DEPLOYER.toString() },
+            input,
           },
         })),
       })

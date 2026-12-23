@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ContractInterface } from 'zeno-client'
-import { ContractRegistryService, STORAGE_KEY_CODE_INTERFACES } from './contract-registry-service'
+import { ContractRegistryService, KEPT_INTERFACES, STORAGE_KEY_CODE_INTERFACES } from './contract-registry-service'
 
 class MemoryStorage {
   data = new Map<string, unknown>()
@@ -238,6 +238,58 @@ describe('ContractRegistryService', () => {
       expect(await r.interfaceOfCode(NEW)).toBeNull()
       await r.keepForCode(NEW, iface(HASH))
       expect((await r.interfaceOfCode(NEW))?.code_hash).toBe(HASH)
+    })
+
+    it('loses none of several that are kept at once, even when one cannot be written', async () => {
+      const storage = new MemoryStorage()
+      const r = new ContractRegistryService(storage, () => 1)
+      const set = storage.set.bind(storage)
+      vi.spyOn(storage, 'set').mockImplementationOnce(async () => {
+        throw new Error('QuotaExceededError')
+      }).mockImplementation(set)
+      const results = await Promise.allSettled([OLD, NEW, 'c3'.repeat(32)].map((code, i) => r.keepForCode(code, iface(`${i}${i}`.repeat(32)))))
+      expect(results.map((x) => x.status)).toEqual(['rejected', 'fulfilled', 'fulfilled'])
+      expect((await r.keptInterfaces()).map((i) => i.code_hash)).toEqual(['11'.repeat(32), '22'.repeat(32)])
+    })
+
+    it('needs no copy under the code_hash once the CodeHash is known', async () => {
+      const storage = new MemoryStorage()
+      const r = new ContractRegistryService(storage, () => 1)
+      const keys = async () => Object.keys((await storage.get(STORAGE_KEY_CODE_INTERFACES)) as object)
+      await r.keepForCode(HASH.toUpperCase(), iface(HASH))
+      expect(await keys()).toEqual([HASH])
+      await r.keepForCode(NEW, iface(HASH))
+      expect(await keys()).toEqual([NEW])
+      await r.keepForCode(HASH, iface(HASH))
+      expect(await keys()).toEqual([NEW])
+      // Another contract can run the same module under another CodeHash.
+      await r.keepForCode(OLD, iface(HASH))
+      expect(await keys()).toEqual([NEW, OLD.toLowerCase()])
+    })
+
+    it('drops the ones kept first when there are too many', async () => {
+      const storage = new MemoryStorage()
+      const r = new ContractRegistryService(storage, () => 1)
+      const code = (i: number) => i.toString(16).padStart(64, '0')
+      const keep = async (from: number, to: number) => {
+        for (let i = from; i < to; i++) await r.keepForCode(code(i), iface(HASH))
+      }
+      await keep(0, KEPT_INTERFACES - 1)
+      // One that is written anew counts as the last.
+      await r.keepForCode(code(0), iface('22'.repeat(32)))
+      await keep(KEPT_INTERFACES, KEPT_INTERFACES + 2)
+      expect(await r.keptInterfaces()).toHaveLength(KEPT_INTERFACES)
+      expect((await r.interfaceOfCode(code(0)))?.code_hash).toBe('22'.repeat(32))
+      expect(await r.interfaceOfCode(code(1))).toBeNull()
+      expect((await r.interfaceOfCode(code(2)))?.code_hash).toBe(HASH)
+    })
+
+    it('lists the kept ones that still parse', async () => {
+      const storage = new MemoryStorage()
+      const r = new ContractRegistryService(storage, () => 1)
+      expect(await r.keptInterfaces()).toEqual([])
+      await storage.set(STORAGE_KEY_CODE_INTERFACES, { [NEW]: { interface_version: 9 }, [OLD]: iface(HASH) })
+      expect((await r.keptInterfaces()).map((i) => i.code_hash)).toEqual([HASH])
     })
   })
 

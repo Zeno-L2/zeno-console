@@ -159,6 +159,7 @@ describe('useContract', () => {
     const counter = knownInterfaces()[1] as ContractInterface
     const VERIFIED = { proofs: 3, rootChecked: true, pathsChecked: true }
     const answer = (hash: string, check: object | null = VERIFIED) => ({
+      batchId: 4n,
       result: { codeHash: '22'.repeat(32), sourceCodeHash: hash },
       ...(check ? { check } : {}),
     })
@@ -187,6 +188,7 @@ describe('useContract', () => {
         list: async () => [],
         setInterface,
         keepForCode,
+        keptInterfaces: async () => [],
       } as never)
       InterfaceResolver.getInstance().clear()
       return setInterface
@@ -217,7 +219,7 @@ describe('useContract', () => {
       expect(observe).not.toHaveBeenCalled()
       c.tag.value = 'latest'
       await c.load()
-      expect(observe).toHaveBeenCalledWith(1, ID, vault.code_hash, '22'.repeat(32))
+      expect(observe).toHaveBeenCalledWith(1, ID, vault.code_hash, '22'.repeat(32), 4n)
     })
 
     it('keeps the interface with the CodeHash read beside its code_hash, on a load and on an import', async () => {

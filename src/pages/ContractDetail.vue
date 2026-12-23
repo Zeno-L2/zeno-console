@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   Address,
@@ -25,7 +25,7 @@ import {
 } from 'nom-ui-vue'
 import { DownloadIcon, TriangleAlertIcon } from '@lucide/vue'
 import { DomainInconsistentError } from 'zeno-client'
-import type { ContractInterface, TagName } from 'zeno-client'
+import type { TagName } from 'zeno-client'
 import { ContractSummary, TagSelector, VerificationBadge } from '@/components'
 import { GatewayService, InterfaceResolver, STALE_NOTE, useContract } from '@/core'
 import { CURSOR_PAGE_SIZES, useCursorList, useLiveHead } from '@/core'
@@ -78,19 +78,17 @@ const kind = ref('')
 const senderFilter = computed(() => (/^z1[0-9a-z]{38}$/.test(sender.value.trim()) ? sender.value.trim() : undefined))
 const inputKind = computed(() => (/^\d+$/.test(kind.value) ? Number(kind.value) : undefined))
 
-/** The interfaces of events from before an upgrade, and of all others once there was one, by `inputKey`. */
-const byInput = shallowRef<ReadonlyMap<string, ContractInterface | null>>(new Map())
-
 const events = useCursorList(async (cursor, limit) => {
+  const domain = domainId.value
   const gateway = GatewayService.getInstance()
   const client = await gateway.client()
   const { value, tag: used } = await gateway.withTagFallback(c.tag.value, (t) =>
-    client.getEvents({ domainId: domainId.value, contractId: contractId.value, toBatch: t, limit, cursor: cursor ?? undefined })
+    client.getEvents({ domainId: domain, contractId: contractId.value, toBatch: t, limit, cursor: cursor ?? undefined })
   )
   eventsAnswered.value = used as TagName
   // Read before the rows show, so none is decoded with the interface of other code.
-  byInput.value = await InterfaceResolver.getInstance().forInputs(domainId.value, value.unverified.items)
-  return value
+  const items = await InterfaceResolver.getInstance().withInterfaces(domain, value.unverified.items)
+  return { unverified: { ...value.unverified, items } }
 }, 'Failed to load the events')
 
 const activity = useCursorList(async (cursor, limit) => {
@@ -110,10 +108,6 @@ const activity = useCursorList(async (cursor, limit) => {
   activityAnswered.value = used as TagName
   return value
 }, 'Failed to load the activity')
-
-const interfaces = computed<Record<string, ContractInterface>>(() =>
-  c.iface.value ? { [contractId.value]: c.iface.value } : {}
-)
 
 /** Loads the list of the open tab. Overview and State read nothing from the lists. */
 function loadList(restart = false) {
@@ -359,8 +353,6 @@ async function importInterface(file: File | null) {
           :items="events.items.value"
           :domain-id="domainId"
           :domain-status="domainStatus"
-          :interfaces="interfaces"
-          :by-input="byInput"
         />
       </TabsContent>
 
