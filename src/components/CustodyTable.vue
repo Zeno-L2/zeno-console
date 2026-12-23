@@ -13,6 +13,9 @@ defineProps<{
 }>()
 
 const SYMBOLS: Record<string, string> = { [ZNN_ZTS.toString()]: 'ZNN', [QSR_ZTS.toString()]: 'QSR' }
+
+/** What Settlement stores for a token without a limit: 2^256 - 1. */
+const NO_LIMIT = 2n ** 256n - 1n
 </script>
 
 <template>
@@ -25,6 +28,7 @@ const SYMBOLS: Record<string, string> = { [ZNN_ZTS.toString()]: 'ZNN', [QSR_ZTS.
         <TableHead>Deposited</TableHead>
         <TableHead>Pending withdrawals</TableHead>
         <TableHead>Released</TableHead>
+        <TableHead>Limit per batch</TableHead>
         <TableHead>Queue depth</TableHead>
       </TableRow>
     </TableHeader>
@@ -41,6 +45,10 @@ const SYMBOLS: Record<string, string> = { [ZNN_ZTS.toString()]: 'ZNN', [QSR_ZTS.
         </TableCell>
         <TableCell v-for="(amount, i) in [row.info.totalDeposited, row.info.pendingWithdrawalReserve, row.info.totalReleased]" :key="i">
           <AssetAmount :asset="describeAsset(row.assetId, amount.toString())" hide-address />
+        </TableCell>
+        <TableCell data-slot="batch-limit">
+          <template v-if="row.info.maxBatchWithdrawal === NO_LIMIT">None</template>
+          <AssetAmount v-else :asset="describeAsset(row.assetId, row.info.maxBatchWithdrawal.toString())" hide-address />
         </TableCell>
         <TableCell class="font-mono tabular-nums">{{ row.queueDepth }}</TableCell>
       </TableRow>
