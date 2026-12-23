@@ -27,6 +27,8 @@ async function readAll(): Promise<SettlementDomainInfo[]> {
   }
 }
 
+const reasonOf = (err: unknown) => (err instanceof Error ? err.message : 'Failed to load the domains')
+
 async function load() {
   const id = ++requestId
   isLoaded.value = false
@@ -39,7 +41,7 @@ async function load() {
     isLoaded.value = true
   } catch (err) {
     if (id !== requestId) return
-    error.value = err instanceof Error ? err.message : 'Failed to load the domains'
+    error.value = reasonOf(err)
     console.error('Failed to load the domains:', err)
   } finally {
     if (id === requestId) isLoading.value = false
@@ -49,7 +51,7 @@ async function load() {
 /**
  * Reads the list again without taking it off the screen, for a domain
  * registered since and for the inputs each has received. A read that
- * fails changes nothing: the caller refreshes again.
+ * fails keeps the list: the caller refreshes again.
  */
 async function refresh() {
   if (isLoading.value || isRefreshing) return
@@ -62,6 +64,8 @@ async function refresh() {
     isLoaded.value = true
     error.value = null
   } catch (err) {
+    // With no list on screen, the reason is, and it may be another one by now.
+    if (id === requestId && !isLoaded.value) error.value = reasonOf(err)
     console.error('Failed to refresh the domains:', err)
   } finally {
     isRefreshing = false

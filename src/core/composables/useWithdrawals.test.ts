@@ -232,9 +232,10 @@ describe('useWithdrawals refresh', () => {
 
   it('keeps why a send failed apart from why the list could not be read', async () => {
     let down = true
+    let reason: unknown = 'no reason'
     setWithdrawalService({
       list: async () => {
-        if (down) throw 'no reason'
+        if (down) throw reason
         return { withdrawals: [], more: false }
       },
       relayPaused: async () => false,
@@ -246,10 +247,17 @@ describe('useWithdrawals refresh', () => {
     expect(w.error.value).toBeNull()
     await w.release(1)
     expect(w.error.value).toBe('Connect a wallet first.')
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    reason = new Error('another one')
+    await w.refresh(1, null)
+    expect([w.loadError.value, w.error.value]).toEqual(['The withdrawals could not be read: another one', 'Connect a wallet first.'])
     down = false
     await w.refresh(1, null)
     expect([w.loadError.value, w.error.value]).toEqual([null, 'Connect a wallet first.'])
     down = true
+    await w.refresh(1, null)
+    expect(w.loadError.value).toBeNull()
+    reason = 'no reason'
     await w.load(1, null)
     expect([w.loadError.value, w.error.value]).toEqual(['The withdrawals could not be read.', null])
     down = false

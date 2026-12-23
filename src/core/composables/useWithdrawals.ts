@@ -49,6 +49,8 @@ async function receivedIn<K>(svc: WithdrawalService, sent: ReadonlyMap<K, string
 const without = <K>(sent: ReadonlyMap<K, string>, received: Set<K>): ReadonlyMap<K, string> =>
   new Map([...sent].filter(([key]) => !received.has(key)))
 
+const reasonOf = (err: unknown) => `The withdrawals could not be read${err instanceof Error ? `: ${err.message}` : '.'}`
+
 function withdrawalService(): WithdrawalService {
   if (!service) {
     const settlement = SettlementService.getInstance()
@@ -98,7 +100,7 @@ export function useWithdrawals() {
       more.value = false
       relayPaused.value = false
       hasQueued.value = false
-      loadError.value = `The withdrawals could not be read${err instanceof Error ? `: ${err.message}` : '.'}`
+      loadError.value = reasonOf(err)
     } finally {
       if (request === loadRequest) isLoading.value = false
     }
@@ -106,7 +108,7 @@ export function useWithdrawals() {
 
   /**
    * Reads the rows on screen again, or a list that could not be read. It leaves the last send's hash
-   * and error, and a read that fails changes nothing: the caller refreshes again.
+   * and error, and a read that fails keeps the rows: the caller refreshes again.
    */
   async function refresh(domainId: number, recipient: string | null) {
     if (isLoading.value || loadedDomainId !== domainId) return
@@ -130,6 +132,8 @@ export function useWithdrawals() {
       relaysSent.value = without(relaysSent.value, relays)
       releasesSent.value = without(releasesSent.value, releases)
     } catch (err) {
+      // With no list on screen, the reason is, and it may be another one by now.
+      if (request === loadRequest && loadError.value !== null) loadError.value = reasonOf(err)
       console.error('Failed to refresh the withdrawals:', err)
     }
   }

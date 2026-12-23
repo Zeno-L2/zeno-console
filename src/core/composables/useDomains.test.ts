@@ -126,6 +126,9 @@ describe('useDomains', () => {
 
     await d.load()
     expect([d.isLoaded.value, d.error.value]).toEqual([false, 'node unreachable'])
+    down.getDomains.mockRejectedValue(new Error('no such method'))
+    await d.refresh()
+    expect([d.isLoaded.value, d.error.value]).toEqual([false, 'no such method'])
     register([3])
     await d.refresh()
     expect(d.domains.value.map((x) => x.domainId)).toEqual([3])
@@ -154,6 +157,7 @@ describe('useDomains', () => {
     answers[1]([1, 2])
     await refreshing
     expect(d.domains.value.map((x) => x.domainId)).toEqual([5])
+    expect(d.error.value).toBeNull()
 
     const last = d.refresh()
     expect(getDomains).toHaveBeenCalledTimes(4)
