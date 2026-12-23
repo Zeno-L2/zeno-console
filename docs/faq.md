@@ -186,6 +186,8 @@ Settlement's administrator can stop a domain in three ways.
 - Inputs and batches are paused, for one domain or for all. Settlement refuses every input, calls without a value included, and every batch. It ends at the height the console shows, or earlier when the administrator resumes.
 - Relay is paused, for one domain or for all. Settlement refuses relays and releases.
 
+A pause of the last two kinds ends by itself after 7 epochs (420 momentums on a devnet build), and the same kind cannot start again for the epoch after it. A pending administrator change for the domain waits as well, and its delay starts over when the pause ends.
+
 During the first two, the Call and Manage tabs of a contract say so, and the Deploy page sends nothing. A refused send has no effect. Settlement sends the amount it carried back, and your account receives it like any other send.
 
 ### Why does Settlement keep custody, and what does the executor do?

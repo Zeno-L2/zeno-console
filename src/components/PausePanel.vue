@@ -59,7 +59,10 @@ async function apply(active: boolean) {
   <Card data-slot="pause-panel">
     <CardHeader>
       <CardTitle>Pause and resume</CardTitle>
-      <CardDescription>Applies at once. It is not time-challenged.</CardDescription>
+      <CardDescription>
+        Applies at once. It is not time-challenged. A pending administrator change for what is paused waits too: its delay
+        starts over when the pause ends.
+      </CardDescription>
     </CardHeader>
     <CardContent class="space-y-6">
       <Field>
