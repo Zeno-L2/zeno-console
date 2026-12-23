@@ -34,7 +34,7 @@ import {
   TableRow,
 } from 'nom-ui-vue'
 import { settlement } from 'znn-typescript-sdk'
-import { ContractRegistryService, describeReceipt, fieldsChecked, formatZnn, useDomains, useSettlement, useTxTracker } from '@/core'
+import { ContractRegistryService, describeReceipt, fieldsChecked, formatZnn, useDomains, useNetwork, useTxTracker } from '@/core'
 import { TriangleAlertIcon } from '@lucide/vue'
 import DomainSelect from '@/components/DomainSelect.vue'
 import DryRunPanel from '@/components/DryRunPanel.vue'
@@ -47,7 +47,7 @@ const wallet = useWalletProvider()
 const route = useRoute()
 const router = useRouter()
 const { defaultDomainId } = useDomains()
-const overview = useSettlement()
+const network = useNetwork()
 const tracker = useTxTracker()
 
 // The last send's receipt carries the contract id once its batch is accepted.
@@ -122,12 +122,15 @@ watch(
 )
 
 onMounted(async () => {
-  if (overview.frontierHeight.value === 0) overview.loadOverview()
   await Promise.all([deploy.loadPending(), deploy.loadRecords(domainId.value)])
 })
 watch([domainId, () => wallet.address.value], () => deploy.loadRecords(domainId.value))
 
-const remaining = (expiresAtHeight: number) => Math.max(0, expiresAtHeight - overview.frontierHeight.value)
+/** The time an unfinished deploy has left, by the height the top bar keeps current. That is 0 until a node has answered. */
+function timeLeft(expiresAtHeight: number): string {
+  const height = network.currentMomentum.value
+  return height === 0 ? `Expires at height ${expiresAtHeight}` : `${Math.max(0, expiresAtHeight - height)} momentums left`
+}
 
 const canContinue = computed(
   () =>
@@ -249,7 +252,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
               <TableCell class="font-mono tabular-nums">{{ r.receivedCount }} / {{ r.chunkCount }}</TableCell>
               <TableCell>
                 <Badge v-if="r.isExpired" variant="destructive">Expired</Badge>
-                <Badge v-else variant="pending">{{ remaining(r.expiresAtHeight) }} momentums left</Badge>
+                <Badge v-else variant="pending">{{ timeLeft(r.expiresAtHeight) }}</Badge>
               </TableCell>
             </TableRow>
           </TableBody>

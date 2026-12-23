@@ -590,6 +590,16 @@ describe('Deploy page domain', () => {
     expect(asked).toContain(2)
     expect(w.find('[data-slot="l1-records"]').exists()).toBe(true)
     expect(w.findAll('[data-slot="l1-records"] tbody tr')).toHaveLength(1)
+
+    // Before a node has answered, the height is unknown and no countdown can be right.
+    const left = () => w.find('[data-slot="l1-records"] tbody tr').findAll('td')[2].text()
+    expect(left()).toBe('Expires at height 150')
+    for (const [height, text] of [[100, '50 momentums left'], [149, '1 momentums left'], [160, '0 momentums left']] as const) {
+      useNetwork().currentMomentum.value = height
+      await flushPromises()
+      expect(left()).toBe(text)
+    }
+    useNetwork().currentMomentum.value = 0
     w.unmount()
   })
 })
