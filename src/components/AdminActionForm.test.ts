@@ -177,6 +177,24 @@ describe('AdminActionForm', () => {
       expect(w.text()).toContain('Settlement refused this send.')
     })
 
+    it('speaks of the change chosen while the send of another one runs', async () => {
+      s.challenges.value = [challenge(hashed.hash, 900)]
+      const { end } = held()
+      const shown = shallowRef(action)
+      const w = mount({ render: () => h(TooltipProvider, null, () => h(AdminActionForm, { action: shown.value })) })
+      await fill(w, texts)
+      await submit(w).trigger('click')
+      await flushPromises()
+      expect(w.text()).toContain('Ready to execute')
+      shown.value = actionFor('SetDomainConfig')
+      await flushPromises()
+      expect(w.text()).not.toContain('Ready to execute')
+      expect(submit(w).text()).toBe('Propose')
+      expect(submit(w).attributes('disabled')).toBeDefined()
+      await end(() => (s.challenges.value = []))
+      expect(doneText(w)).toBeNull()
+    })
+
     it('drops the hash and the error of the last send when another change is chosen', async () => {
       fakeService(null, new AdminSendError('Settlement refused this send.', 'cd'.repeat(32), true))
       const shown = shallowRef(action)

@@ -29,17 +29,18 @@ const emit = defineEmits<{ sent: [hash: string] }>()
 
 const admin = useAdmin()
 const texts = reactive<Record<string, string>>({})
+/** What the form said when its running send began. Meanwhile it says nothing of a next send. */
+const sending = shallowRef<Evaluation | null>(null)
 
 function reset() {
   for (const key of Object.keys(texts)) delete texts[key]
   for (const f of props.action.fields) texts[f.key] = f.default ?? ''
+  sending.value = null
   // The page would show the send of another form below this one.
   admin.forgetLast()
 }
 watch(() => props.action, reset, { immediate: true })
 
-/** What the form said when its running send began. Meanwhile it says nothing of a next send. */
-const sending = shallowRef<Evaluation | null>(null)
 const evaluation = computed(() => sending.value ?? admin.evaluate(props.action, { ...texts }))
 const state = computed(() => evaluation.value.state)
 const effect = computed(() => evaluation.value.effect)
