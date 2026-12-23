@@ -59,7 +59,7 @@ const tab = computed<TabName>(() => {
   const name = route.hash.slice(1)
   if (!(TABS as readonly string[]).includes(name)) return 'overview'
   if (name === 'manage' && !wallet.isConnected.value) return 'overview'
-  if ((name === 'call' || name === 'manage') && !c.exists.value && (c.view.value || c.error.value)) return 'overview'
+  if ((name === 'call' || name === 'manage') && !c.exists.value && (c.view.value || c.error.value || c.stale.value)) return 'overview'
   return name as TabName
 })
 const interfaceFile = ref<File | null>(null)
@@ -317,6 +317,9 @@ async function importInterface(file: File | null) {
         />
       </TabsContent>
 
+      <!-- These two need the contract, and the page moves on to Overview when it cannot be read. -->
+      <Skeleton v-if="(tab === 'call' || tab === 'manage') && !c.exists.value" class="mt-4 h-48 w-full" data-slot="contract-unread" />
+
       <TabsContent v-if="c.exists.value" value="call" class="pt-4">
         <CallTab
           :domain-id="domainId"
@@ -335,6 +338,7 @@ async function importInterface(file: File | null) {
           :iface="c.iface.value"
           :tag="c.tag.value"
           :domain-status="domainStatus"
+          :unread="c.isLoading.value && !c.view.value"
         />
       </TabsContent>
 

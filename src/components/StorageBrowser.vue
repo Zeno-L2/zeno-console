@@ -31,6 +31,8 @@ const props = defineProps<{
   iface: ContractInterface | null
   tag: TagName
   domainStatus: DomainStatus | null
+  /** The contract is being read for the first time, so nobody knows yet whether it has an interface. */
+  unread?: boolean
 }>()
 
 interface Entry {
@@ -216,7 +218,8 @@ const fellBack = computed(() => Object.values(reads.value).some((r) => r.answere
 
 <template>
   <div class="space-y-6" data-slot="storage-browser">
-    <Alert v-if="!iface" data-slot="no-interface">
+    <Skeleton v-if="!iface && unread" class="h-24 w-full" data-slot="contract-unread" />
+    <Alert v-else-if="!iface" data-slot="no-interface">
       <AlertTitle>No interface file</AlertTitle>
       <AlertDescription>Import the contract's interface file on the Overview tab to read named entries. Without it, read a raw local key.</AlertDescription>
     </Alert>

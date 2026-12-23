@@ -64,7 +64,8 @@ function loadCustody() {
   custody.load([domainId.value])
 }
 
-const batches = ref<SettlementBatch[]>([])
+/** Null until they have been read for this domain. */
+const batches = ref<SettlementBatch[] | null>(null)
 const batchesError = ref<string | null>(null)
 let batchesRequest = 0
 
@@ -99,7 +100,10 @@ function loadAll() {
 }
 
 onMounted(loadAll)
-watch(domainId, loadAll)
+watch(domainId, () => {
+  batches.value = null
+  loadAll()
+})
 // A status-only change leaves the batch id alone, so it reloads nothing.
 watch(
   [domainId, () => (head.value ? `${head.value.latest?.batchId ?? ''}` : null)],
@@ -136,7 +140,8 @@ useMomentumTick(() => {
       </CardHeader>
       <CardContent>
         <p v-if="batchesError" role="alert" class="text-sm text-destructive">{{ batchesError }}</p>
-        <BatchTable :batches="batches" />
+        <BatchTable v-if="batches" :batches="batches" />
+        <Skeleton v-else-if="!batchesError" class="h-48 w-full" data-slot="batches-unread" />
       </CardContent>
     </Card>
 
