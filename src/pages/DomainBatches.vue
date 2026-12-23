@@ -40,7 +40,7 @@ useMomentumTick(() => {
       <BatchTable v-else :batches="list.items.value" />
       <div class="flex flex-wrap items-center justify-between gap-2">
         <span class="text-sm text-muted-foreground" data-slot="batch-count">
-          {{ list.totalCount.value.toLocaleString() }} batches
+          {{ list.totalCount.value.toLocaleString('en-US') }} batches
         </span>
         <Pagination
           v-slot="{ page }"

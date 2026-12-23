@@ -38,6 +38,18 @@ describe('DomainBatches', () => {
     wrapper.unmount()
   })
 
+  it("writes the count like the amounts, whatever the browser's language is", async () => {
+    useFakeNode()
+    const format = Number.prototype.toLocaleString
+    vi.spyOn(Number.prototype, 'toLocaleString').mockImplementation(function (this: number, locale) {
+      return format.call(this, locale ?? 'de-DE')
+    })
+    vi.spyOn(SettlementService, 'getInstance').mockReturnValue({ getBatches: serve(1234) } as never)
+    const { wrapper } = await mountAt('/domains/3/batches', routes)
+    await vi.waitFor(() => expect(wrapper.find('[data-slot="batch-count"]').text()).toBe('1,234 batches'))
+    wrapper.unmount()
+  })
+
   it('says no batch was submitted for an empty domain', async () => {
     useFakeNode()
     vi.spyOn(SettlementService, 'getInstance').mockReturnValue({ getBatches: serve(0) } as never)
