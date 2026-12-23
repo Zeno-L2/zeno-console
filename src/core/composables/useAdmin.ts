@@ -5,6 +5,7 @@ import { useNetwork } from './useNetwork'
 import { useSettlement } from './useSettlement'
 import { effectOf, evaluateProposal, executeProblem, registerProblem } from '../admin-actions'
 import type { AdminAction, ProposalState, SendEffect, TimedMethod } from '../admin-actions'
+import { storedTexts } from '../admin-stored'
 import type { NetworkRules } from '../../config'
 import { isAdminAddress } from '../admin-gate'
 import { AdminSendError, AdminService, createAdminService } from '../admin-service'
@@ -99,6 +100,25 @@ export function useAdmin() {
   async function loadDomain(domainId: number): Promise<void> {
     await loadRecord(domainId)
     if (records.value.get(domainId) === null && domainId > 1) await loadRecord(domainId - 1)
+  }
+
+  /**
+   * The values Settlement stores now of a change that sends several at
+   * once, as the form's texts. Throws why there are none. `domainId` is
+   * null for a change of the network.
+   */
+  async function stored(action: AdminAction, domainId: number | null): Promise<Record<string, string>> {
+    if (domainId === null) {
+      const prices = await SettlementService.getInstance().getPeripheryConfig().catch(() => undefined)
+      if (prices === undefined) throw new Error('The console could not read the values from the node. Try again.')
+      if (prices === null) throw new Error('Settlement has no such values yet.')
+      return storedTexts(action, prices)
+    }
+    await loadRecord(domainId)
+    const record = records.value.get(domainId)
+    if (record === undefined) throw new Error(`The console could not read domain ${domainId} from the node. Try again.`)
+    if (record === null) throw new Error(`Domain ${domainId} is not registered, so Settlement stores no values for it.`)
+    return storedTexts(action, record)
   }
 
   /** Parses the typed values and matches them to the challenge pending under their key. */
@@ -215,5 +235,5 @@ export function useAdmin() {
   const pause = (request: PauseRequest) => run('pause', (rules) => adminService().pause(request, rules))
   const saved = (key: string): Promise<SavedProposal | null> => adminService().saved(key)
 
-  return { administrator, records, loadRecord, loadDomain, isAdmin, isSending, error, lastHash, lastRefused, lastSender, executors: settlement.executors, challenges: settlement.challenges, frontierHeight: settlement.frontierHeight, evaluate, send, pause, saved, loadOverview: settlement.loadOverview }
+  return { administrator, records, loadRecord, loadDomain, isAdmin, isSending, error, lastHash, lastRefused, lastSender, executors: settlement.executors, challenges: settlement.challenges, frontierHeight: settlement.frontierHeight, evaluate, send, pause, saved, stored, loadOverview: settlement.loadOverview }
 }

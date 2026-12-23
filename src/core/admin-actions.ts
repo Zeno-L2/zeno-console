@@ -337,7 +337,7 @@ export const TIMED_ACTIONS: AdminAction[] = [
       { key: 'profileConfig', label: 'Profile config (hex)', type: 'hex', default: '' },
       { key: 'chainBinding', label: 'Chain binding (hex)', type: 'hex', default: '' },
       { key: 'proposerPolicy', label: 'Proposer policy', type: 'u8', default: String(settlement.ProposerPolicy.SINGLE),
-        help: 'Must equal the stored record for a registered domain.' },
+        help: '3 round robin. Settlement takes 0, a single proposer, only while at most one executor is active. It can never change once the domain is registered.' },
       { key: 'finalityModel', label: 'Finality model', type: 'u8', default: String(settlement.FinalityModel.DELAY),
         help: 'Must equal the stored record for a registered domain.' },
       { key: 'status', label: 'Status', type: 'u8', default: String(settlement.DomainStatus.ACTIVE), help: '0 active, 1 paused. Applied at once, not time-challenged.' },

@@ -22,6 +22,8 @@ import { TriangleAlertIcon } from '@lucide/vue'
 import { canExecute, delayText } from '@/core/admin-actions'
 import { useAdmin } from '@/core/composables/useAdmin'
 import type { Evaluation } from '@/core/composables/useAdmin'
+import { useNetwork } from '@/core/composables/useNetwork'
+import { startsFromStored, typedDomainId } from '@/core/admin-stored'
 import type { AdminAction } from '@/core/admin-actions'
 
 const props = defineProps<{ action: AdminAction }>()
@@ -29,10 +31,13 @@ const emit = defineEmits<{ sent: [hash: string] }>()
 
 const admin = useAdmin()
 const texts = reactive<Record<string, string>>({})
+/** The text last typed into each field. A field that holds another one was filled in. */
+let typed: Record<string, string> = {}
 /** What the form said when its running send began. Meanwhile it says nothing of a next send. */
 const sending = shallowRef<Evaluation | null>(null)
 
 function reset() {
+  typed = {}
   for (const key of Object.keys(texts)) delete texts[key]
   for (const f of props.action.fields) texts[f.key] = f.default ?? ''
   sending.value = null
@@ -45,7 +50,7 @@ const effect = computed(() => evaluation.value.effect)
 const blocked = computed(() => evaluation.value.blocked)
 const executable = computed(() => state.value !== null && canExecute(state.value) && blocked.value === null)
 /** True while a send would fail: the proposal is not due, or Settlement refuses the values. Also until the pending changes are read. */
-const waiting = computed(() => state.value === null || state.value.kind === 'pending' || blocked.value !== null)
+const waiting = computed(() => state.value === null || state.value.kind === 'pending' || blocked.value !== null || unchanged.value)
 const different = computed(() => state.value?.kind === 'different')
 
 /** The executors that keep Settlement from taking a new domain with one proposer. Those of inactive pillars do not count there. */
@@ -93,7 +98,57 @@ const outcome = computed(() => {
   return `Settlement changed the status.${by.effect.challenge ? ' The runtime config waits for the delay.' : ''}`
 })
 
+// A change sends all its values at once, so changing one of them means
+// repeating the others exactly. The form can start from the stored ones.
+const ofDomain = computed(() => props.action.fields.some((f) => f.key === 'domainId'))
+const storedDomain = computed(() => (ofDomain.value ? typedDomainId(texts.domainId) : null))
+const filling = ref(false)
+const fillProblem = ref<string | null>(null)
+/** What Settlement stores, as last read for the domain and the node the form shows. */
+const stored = shallowRef<Record<string, string> | null>(null)
+let fillRequest = 0
+
+/** Forgets the last read and a running one: they are for the domain and the node they were asked for. */
+function dropFill() {
+  fillRequest++
+  filling.value = false
+  fillProblem.value = null
+  stored.value = null
+}
+// Another change empties the domain id, so this covers it too.
+watch([() => texts.domainId, useNetwork().currentNode], dropFill)
+
+async function fillIn() {
+  dropFill()
+  const request = fillRequest
+  const before = { ...texts }
+  filling.value = true
+  try {
+    const values = await admin.stored(props.action, storedDomain.value)
+    if (request !== fillRequest) return
+    // Saved values that were loaded meanwhile are the later choice.
+    if (Object.keys(values).some((key) => texts[key] !== before[key] && texts[key] !== typed[key])) return
+    for (const [key, value] of Object.entries(values)) if (texts[key] === '' || texts[key] !== typed[key]) texts[key] = value
+    stored.value = values
+  } catch (err) {
+    if (request === fillRequest) fillProblem.value = err instanceof Error ? err.message : 'The read failed.'
+  } finally {
+    if (request === fillRequest) filling.value = false
+  }
+}
+
+/**
+ * True while the form holds what Settlement stores and nothing is
+ * pending. Settlement would take such a proposal, and refuse a change of
+ * the runtime until it is over.
+ */
+const unchanged = computed(() => {
+  const now = stored.value
+  return now !== null && state.value?.kind === 'none' && blocked.value === null && Object.keys(now).every((key) => texts[key] === now[key])
+})
+
 async function submit() {
+  dropFill()
   const began = evaluation.value
   const values = { ...texts }
   done.value = null
@@ -124,12 +179,29 @@ const label = computed(() => {
       <p class="text-sm text-muted-foreground">{{ delayText(action) }}</p>
     </CardHeader>
     <CardContent class="space-y-6">
+      <div v-if="startsFromStored(action)" class="space-y-2" data-slot="admin-stored">
+        <Button
+          size="sm"
+          variant="outline"
+          :disabled="filling || submitting || (ofDomain && storedDomain === null)"
+          @click="fillIn"
+        >
+          {{ filling ? 'Reading the values' : 'Fill in the current values' }}
+        </Button>
+        <p v-if="fillProblem" role="alert" class="text-sm text-destructive">{{ fillProblem }}</p>
+        <p v-else class="text-sm text-muted-foreground">
+          A send carries every value. This fills in what Settlement stores{{ ofDomain ? ' for the domain' : '' }} now and keeps what you typed.
+          <template v-if="ofDomain && storedDomain === null">Type the domain id first.</template>
+        </p>
+      </div>
+
       <div class="grid gap-4 sm:grid-cols-2">
         <Field v-for="f in action.fields" :key="f.key">
           <FieldLabel :for="`a-${f.key}`">{{ f.label }}</FieldLabel>
           <Input
             :id="`a-${f.key}`"
             v-model="texts[f.key]"
+            @update:model-value="typed[f.key] = String($event)"
             :placeholder="f.placeholder"
             :class="f.type === 'hash' || f.type === 'address' || f.type === 'hex' ? 'font-mono' : undefined"
           />
@@ -187,7 +259,10 @@ const label = computed(() => {
             </AlertDescription>
           </div>
         </Alert>
-        <Alert v-if="state.kind === 'none' && effect?.challenge && effect.status === null && blocked === null">
+        <p v-if="unchanged" class="text-sm text-muted-foreground" data-slot="admin-unchanged">
+          Settlement stores these values now, so a send would change nothing.
+        </p>
+        <Alert v-else-if="state.kind === 'none' && effect?.challenge && effect.status === null && blocked === null">
           <AlertTitle>The send succeeds with no visible change</AlertTitle>
           <AlertDescription>
             A first send only records the proposal's hash. The change applies when you send the same
