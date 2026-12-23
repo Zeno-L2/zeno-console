@@ -133,6 +133,8 @@ A withdrawal a contract registers is paid out in three stages, and the Withdrawa
 
 The executor also relays the withdrawals of a final batch on its own, so a withdrawal can already be queued when you open the page.
 
+One batch may withdraw no more of a token than the domain's limit, which the custody table on the domain's page lists under "Limit per batch". A call that asks for more fails with RUNTIME_FAULT and withdraws nothing. Withdraw a larger amount with several calls.
+
 The page shows each withdrawal as "Ready to relay", "Queued for release" or "Released". Settlement rejects relays and releases while the administrator has paused relaying, and the page shows "Relaying is paused".
 
 ### What does "Test before deploy" do?

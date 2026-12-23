@@ -5,8 +5,13 @@ import type { ReceiptDetails } from '../core/receipt'
 import { formatValue } from '../core/receipt'
 import { guessEvent } from '../core/event-guess'
 import { useEventNames } from '../core/composables/useEventNames'
+import DecodedValue from './DecodedValue.vue'
 
-const props = defineProps<{ events: ReceiptDetails['events'] }>()
+const props = defineProps<{
+  events: ReceiptDetails['events']
+  /** The account that sent the call, where it is known. */
+  sender?: string
+}>()
 
 const { names } = useEventNames()
 
@@ -39,7 +44,7 @@ const rows = computed(() =>
       </div>
       <div v-if="e.decoded" class="grid gap-3 sm:grid-cols-2">
         <DescriptionItem v-for="(value, name) in e.decoded.fields" :key="name" :label="String(name)">
-          <span class="font-mono tabular-nums break-all">{{ formatValue(value) }}</span>
+          <DecodedValue :text="formatValue(value)" :sender="sender" />
         </DescriptionItem>
       </div>
       <template v-else-if="e.guess">

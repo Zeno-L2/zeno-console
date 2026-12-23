@@ -106,6 +106,14 @@ describe('StorageBrowser', () => {
     w.unmount()
   })
 
+  it('names the token of a stored asset id', async () => {
+    useStorage({ '01': '00'.repeat(22) + '14e66318c6318c6318c6' })
+    const total = { ...iface.storage[0], value: 'assetId' }
+    const w = await render({ iface: { ...iface, storage: [total] } })
+    expect(entry(w, 'total').find('[data-slot="value-meaning"]').text()).toBe('Token ZNN')
+    w.unmount()
+  })
+
   it('reads a map entry only after the typed key is entered, at the namespace plus the encoded key', async () => {
     const storage = useStorage({ '020000000000000003': hex256(250) })
     const w = await render()

@@ -24,6 +24,7 @@ import type { ContractFeatures, ContractView } from 'zeno-client'
 import type { Check } from '@/core/verification'
 import { formatZnn } from '@/core'
 import { TriangleAlertIcon } from '@lucide/vue'
+import TokenHint from '@/components/TokenHint.vue'
 import { DEFAULT_PLASMA_LIMIT } from '@/core/composables/useContractCall'
 import { useContractManage } from '@/core/composables/useContractManage'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
@@ -97,6 +98,7 @@ function submitStorage() {
         <Field>
           <FieldLabel for="m-token">Token standard</FieldLabel>
           <Input id="m-token" v-model="depositToken" class="font-mono" />
+          <TokenHint :zts="depositToken" />
         </Field>
         <Field>
           <FieldLabel for="m-amount">Amount</FieldLabel>

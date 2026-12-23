@@ -1,11 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import type { Head } from 'zeno-client'
 import { BLOCK_TIME_SECONDS } from '@/config'
 import { GatewayService, useDomainHeads, useDomains } from '@/core'
 import { call, decoded, emptyPage } from '../../test/replay-client'
 import type { RecordedCall } from '../../test/replay-client'
-import { gatewayService, mountAt, useFakeNode, useRecordedGateway, useRecordedSettlement } from '../../test/helpers'
+import { gatewayService, holdTokens, mountAt, useFakeNode, useRecordedGateway, useRecordedSettlement } from '../../test/helpers'
+import { CUSTODY_TOKEN_LIMIT } from '@/core/composables/useCustody'
 import DomainOverview from './DomainOverview.vue'
 
 const routes = [{ path: '/domains/:domainId(\\d+)', component: DomainOverview }]
@@ -18,16 +19,18 @@ const head = (edit: (result: Record<string, any>) => void): RecordedCall => { //
   return { ...source, response: { result } }
 }
 
-async function render(domainId: number, extra: RecordedCall[] = []) {
+async function render(domainId: number, extra: RecordedCall[] = [], queue: unknown = emptyQueue) {
   useFakeNode()
   useRecordedGateway([...extra, emptyPage('zeno_getInputs', { domainId, toBatch: 'latest', limit: 10 })])
-  useRecordedSettlement({ 'embedded.settlement.getReleaseQueue': emptyQueue })
+  useRecordedSettlement({ 'embedded.settlement.getReleaseQueue': queue })
   await useDomains().load()
   await useDomainHeads().load(domainId)
   const { wrapper } = await mountAt(`/domains/${domainId}`, routes)
   await flushPromises()
   return wrapper
 }
+
+beforeEach(() => holdTokens(0))
 
 describe('DomainOverview', () => {
   afterEach(() => {
@@ -85,7 +88,33 @@ describe('DomainOverview', () => {
     const w = await render(3)
     expect(w.find('[data-slot="domain-card"]').exists()).toBe(true)
     await vi.waitFor(() => expect(w.find('[data-slot="custody-table"]').text()).toContain('ZNN'))
+    expect(w.find('[data-slot="custody-more"]').exists()).toBe(false)
     w.unmount()
+
+    holdTokens(CUSTODY_TOKEN_LIMIT + 1)
+    const full = await render(3)
+    await vi.waitFor(() => expect(full.find('[data-slot="custody-more"]').exists()).toBe(true))
+    full.unmount()
+
+    const unread = await render(3, [], new Promise(() => undefined))
+    expect(unread.find('[data-slot="custody-unread"]').exists()).toBe(true)
+    expect(unread.find('[data-slot="custody-table"]').exists()).toBe(false)
+    unread.unmount()
+  })
+
+  it('does not say of one domain what it has read of another', async () => {
+    useFakeNode()
+    useRecordedGateway([3, 4].map((domainId) => emptyPage('zeno_getInputs', { domainId, toBatch: 'latest', limit: 10 })))
+    const { settlement } = useRecordedSettlement({ 'embedded.settlement.getReleaseQueue': emptyQueue })
+    vi.spyOn(settlement, 'getAssetInfo').mockImplementation(async (domainId) => (domainId === 3 ? null : new Promise(() => undefined)))
+    await useDomains().load()
+    const { wrapper, router } = await mountAt('/domains/3', routes)
+    await vi.waitFor(() => expect(wrapper.find('[data-slot="custody-table"]').text()).toBe('Settlement holds no custody for these domains.'))
+    await router.push('/domains/4')
+    await flushPromises()
+    expect(wrapper.find('[data-slot="custody-table"]').exists()).toBe(false)
+    expect(wrapper.find('[data-slot="custody-unread"]').exists()).toBe(true)
+    wrapper.unmount()
   })
 })
 

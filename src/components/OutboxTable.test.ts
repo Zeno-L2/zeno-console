@@ -40,7 +40,8 @@ describe('OutboxTable', () => {
     const rows = w.findAll('tbody tr')
     expect(rows[0].text()).toContain('ZNN')
     expect(rows[0].text()).toContain('1')
-    expect(rows[1].text()).toContain('777')
+    expect(rows[1].text()).toContain('777 base units')
+    expect(rows[1].text()).toContain('111111')
     expect(rows[1].text()).not.toContain('ZNN')
   })
 

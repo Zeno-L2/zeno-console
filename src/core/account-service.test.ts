@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { AccountBlock, Address, Hash, Zenon } from 'znn-typescript-sdk'
+import { AccountBlock, Address, Hash, TokenStandard, Zenon } from 'znn-typescript-sdk'
 import type { AccountBlockTemplate } from 'znn-typescript-sdk'
 import { AccountService } from './account-service'
 import { toWalletBlock } from './wallet-provider-service'
@@ -81,5 +81,35 @@ describe('AccountService node reads of a send', () => {
     expect(await none.getNodeChainId()).toBeNull()
     const text = serviceOver({ getFrontierMomentum: async () => ({ chainIdentifier: '3' }) })
     expect(await text.getNodeChainId()).toBeNull()
+  })
+})
+
+describe('AccountService token reads', () => {
+  const ZTS = 'zts1znnxxxxxxxxxxxxx9z4ulx'
+  const OTHER = TokenStandard.fromCore(Buffer.from('00112233445566778899', 'hex')).toString()
+
+  const serviceWith = (token: object | null) => {
+    const getByZts = vi.fn(async () => token)
+    const service = new AccountService({
+      getZenon: () => ({ embedded: { token: { getByZts } } }) as never,
+      ensureInitialized: async () => undefined,
+    })
+    return { service, getByZts }
+  }
+
+  it('gives the symbol and the decimals of a token, and null for one the node does not know', async () => {
+    const { service, getByZts } = serviceWith({ name: 'Test', symbol: 'TEST', decimals: 6, owner: SIGNER })
+    expect(await service.getToken(OTHER)).toEqual({ symbol: 'TEST', decimals: 6 })
+    expect(await service.getTokenDecimals(OTHER)).toBe(6)
+    expect(String((getByZts.mock.calls[0] as unknown[])[0])).toBe(OTHER)
+    const unknown = serviceWith(null).service
+    expect(await unknown.getToken(OTHER)).toBeNull()
+    expect(await unknown.getTokenDecimals(OTHER)).toBeNull()
+  })
+
+  it('gives the decimals of ZNN without asking the node', async () => {
+    const { service, getByZts } = serviceWith(null)
+    expect(await service.getTokenDecimals(ZTS)).toBe(8)
+    expect(getByZts).not.toHaveBeenCalled()
   })
 })

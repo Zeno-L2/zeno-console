@@ -80,6 +80,7 @@ describe('describeReceipt', () => {
     r.events = [{ contractId: '11'.repeat(32), inputIndex: 1n, eventIndex: 0, topics: [iface.events[0].topic!], data: '0000000000000005' }]
     const d = describeReceipt(r, iface)
     expect(d.method).toBe('add')
+    expect(d.args).toEqual({ amount: 5n })
     expect(d.returnValue).toEqual({ total: 9n })
     expect(d.events[0].decoded).toEqual({ name: 'Added', fields: { amount: 5n } })
   })
@@ -90,8 +91,32 @@ describe('describeReceipt', () => {
     r.returnData = ''
     const d = describeReceipt(r, iface)
     expect(d.method).toBe('reset')
+    expect(d.args).toBeUndefined()
     expect(d.returnValue).toBeUndefined()
     expect(d.decodeError).toBeUndefined()
+  })
+
+  it('gives no arguments for a payload that does not fit the method, and reads the rest', () => {
+    const r = base()
+    r.receipt.status = 'REVERT'
+    r.receipt.abortCode = -1
+    r.returnData = ''
+    r.input = { kind: 'CallL2', inputKind: 0, sourceAccountBlockHash: '00'.repeat(32), payload: hex(selectorOf('add')) + '05' }
+    const d = describeReceipt(r, iface)
+    expect(d.method).toBe('add')
+    expect(d.args).toBeUndefined()
+    expect(d.error?.name).toBe('SDK failure -1')
+    expect(d.decodeError).toBeUndefined()
+  })
+
+  it('gives what the input attached, with or without an interface', () => {
+    const r = base()
+    const assetId = '00'.repeat(22) + '14e66318c6318c6318c6'
+    r.input = { kind: 'Deposit', inputKind: 1, sourceAccountBlockHash: '00'.repeat(32), depositAsset: assetId, depositAmount: '125000000' }
+    expect(describeReceipt(r).deposit).toEqual({ assetId, amount: '125000000' })
+    r.input = { ...r.input, depositAmount: '0' }
+    expect(describeReceipt(r, iface).deposit).toBeUndefined()
+    expect(describeReceipt(base()).deposit).toBeUndefined()
   })
 
   it('names a revert and decodes its fields', () => {

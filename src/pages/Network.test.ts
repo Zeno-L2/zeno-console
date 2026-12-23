@@ -3,7 +3,8 @@ import { flushPromises } from '@vue/test-utils'
 import { useNetwork } from '@/core'
 import { useDomains } from '@/core'
 import { fixture } from '../../test/rpc-fixture'
-import { mountAt, useFakeNode, useRecordedSettlement } from '../../test/helpers'
+import { holdTokens, mountAt, useFakeNode, useRecordedSettlement } from '../../test/helpers'
+import { CUSTODY_TOKEN_LIMIT } from '@/core/composables/useCustody'
 import Network from './Network.vue'
 
 const routes = [{ path: '/network', component: Network }]
@@ -24,6 +25,7 @@ const cells = (w: Awaited<ReturnType<typeof render>>, slot: string) =>
 
 describe('Network', () => {
   beforeEach(() => {
+    holdTokens(0)
     useNetwork().isConnected.value = true
   })
   afterEach(() => {
@@ -87,11 +89,42 @@ describe('Network', () => {
     w.unmount()
   })
 
+  it('says when Settlement holds more tokens than the custody table lists', async () => {
+    holdTokens(CUSTODY_TOKEN_LIMIT + 1)
+    const w = await render()
+    await vi.waitFor(() => expect(w.find('[data-slot="custody-more"]').exists()).toBe(true))
+    w.unmount()
+    holdTokens(CUSTODY_TOKEN_LIMIT)
+    const all = await render()
+    await vi.waitFor(() => expect(all.find('[data-slot="custody-table"]').text()).toContain('ZNN'))
+    expect(all.find('[data-slot="custody-more"]').exists()).toBe(false)
+    all.unmount()
+  })
+
+  it('calls the custody empty only after it has been read', async () => {
+    const unread = await render({ 'embedded.settlement.getReleaseQueue': new Promise(() => undefined) })
+    expect(unread.find('[data-slot="custody-unread"]').exists()).toBe(true)
+    expect(unread.text()).not.toContain('Settlement holds no custody')
+    unread.unmount()
+
+    const empty = await render({ 'embedded.settlement.getAssetInfo': null })
+    await vi.waitFor(() => expect(empty.find('[data-slot="custody-table"]').text()).toBe('Settlement holds no custody for these domains.'))
+    expect(empty.find('[data-slot="custody-unread"]').exists()).toBe(false)
+
+    // A switch to another node reads its domains first.
+    useDomains().isLoaded.value = false
+    await flushPromises()
+    expect(empty.find('[data-slot="custody-unread"]').exists()).toBe(true)
+    expect(empty.find('[data-slot="custody-table"]').exists()).toBe(false)
+    empty.unmount()
+  })
+
   it('shows a custody error instead of the table when the queue read fails', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const w = await render({ 'embedded.settlement.getReleaseQueue': undefined })
     await vi.waitFor(() => expect(w.text()).toContain('Cannot read properties of undefined'))
     expect(w.find('[data-slot="custody-table"]').exists()).toBe(false)
+    expect(w.find('[data-slot="custody-unread"]').exists()).toBe(false)
     w.unmount()
   })
 })

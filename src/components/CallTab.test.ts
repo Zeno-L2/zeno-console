@@ -75,6 +75,31 @@ describe('CallTab', () => {
     expect(sim.find('[data-slot="verification-badge"]').attributes('data-state')).toBe('gateway')
   })
 
+  it('names the token of an asset id in a previewed error, return value and event', async () => {
+    const rig = useSimulateGateway()
+    const znn = '00'.repeat(22) + '14e66318c6318c6318c6'
+    const fields = [{ name: 'asset', type: 'assetId' }]
+    const naming = {
+      ...iface,
+      methods: iface.methods.map((m) => (m.name === 'add' ? { ...m, outputs: fields } : m)),
+      events: [{ ...iface.events[0], fields: [{ ...fields[0], indexed: true }] }],
+      errors: [{ ...iface.errors[0], fields }],
+    }
+    await connectWallet()
+    const preview = async (answer: Parameters<typeof simulation>[0]) => {
+      rig.answers.latest = simulation({ events: [], returnData: znn, ...answer })
+      const w = await render({ iface: naming })
+      await w.find('#arg-amount').setValue('5')
+      await w.findAll('button').find((b) => b.text() === 'Preview')?.trigger('click')
+      await vi.waitFor(() => expect(w.find('[data-slot="simulation"]').exists()).toBe(true))
+      return w.findAll('[data-slot="value-meaning"]').map((m) => m.text())
+    }
+    expect(await preview({})).toEqual(['Token ZNN'])
+    expect(await preview({ status: 'REVERT', abortCode: 1 })).toEqual(['Token ZNN'])
+    const emitted = { contractId: CONTRACT_ID, inputIndex: 14n, eventIndex: 0, topics: [iface.events[0].topic, znn], data: '' }
+    expect(await preview({ events: [emitted] })).toEqual(['Token ZNN', 'Token ZNN'])
+  })
+
   it('shows a simulated revert by name before anything is sent', async () => {
     const rig = useSimulateGateway()
     rig.answers.latest = simulation({ status: 'REVERT', abortCode: 1, returnData: '000000000000002a' })
@@ -110,6 +135,8 @@ describe('CallTab', () => {
     await connectWallet()
     const w = await render()
     expect(w.text()).toContain('Attach a deposit')
+    await w.find('#deposit-on').trigger('click')
+    expect(w.find('[data-slot="token-hint"]').text()).toBe('ZNN, 8 decimals')
   })
 
   it('shows the receipt check next to the sent call', async () => {
