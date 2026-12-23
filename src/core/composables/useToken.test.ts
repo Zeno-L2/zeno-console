@@ -3,6 +3,7 @@ import { effectScope, ref } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { AccountService } from '../account-service'
 import type { TokenInfo } from '../account-service'
+import { useNetwork } from './useNetwork'
 import { clearTokens, useToken } from './useToken'
 
 const TEST = 'zts1test'
@@ -10,16 +11,24 @@ const OTHER = 'zts1other'
 
 /** A node that knows `known`, and how often it was asked for each token. */
 function node(known: Record<string, TokenInfo>) {
-  const getToken = vi.fn(async (zts: string) => known[zts] ?? null)
+  const getToken = vi.fn(async (zts: string): Promise<TokenInfo | null> => known[zts] ?? null)
   vi.spyOn(AccountService, 'getInstance').mockReturnValue({ getToken } as never)
   return getToken
 }
-const use = (zts: Parameters<typeof useToken>[0]) => effectScope().run(() => useToken(zts))!
+let callers = effectScope()
+const use = (zts: Parameters<typeof useToken>[0]) => callers.run(() => useToken(zts))!
 
 describe('useToken', () => {
+  const { currentNode, currentMomentum, isChecking } = useNetwork()
+  const [before, height] = [currentNode.value, currentMomentum.value]
   afterEach(() => {
+    callers.stop()
+    callers = effectScope()
     clearTokens()
     vi.restoreAllMocks()
+    currentNode.value = before
+    currentMomentum.value = height
+    isChecking.value = false
   })
 
   it('gives undefined until the node answers, then the token, read once for every caller', async () => {
@@ -60,16 +69,68 @@ describe('useToken', () => {
     expect(getToken).toHaveBeenCalledTimes(2)
   })
 
-  it('stays undefined when the read fails, and asks again for the next caller', async () => {
+  it('stays undefined when the read fails, and asks again for the next caller and with the next momentum', async () => {
     const getToken = node({ [TEST]: { symbol: 'TEST', decimals: 6 } })
-    getToken.mockRejectedValueOnce(new Error('down'))
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    for (const again of [() => use(ref(TEST)), () => currentMomentum.value++]) {
+      clearTokens()
+      getToken.mockRejectedValueOnce(new Error('down'))
+      const token = use(ref(TEST))
+      await flushPromises()
+      expect(token.value).toBeUndefined()
+      expect(logged).toHaveBeenCalled()
+      again()
+      await flushPromises()
+      expect(token.value?.symbol).toBe('TEST')
+    }
+  })
+
+  it('asks no more with each momentum once the node has answered', async () => {
+    const getToken = node({ [TEST]: { symbol: 'TEST', decimals: 6 } })
+    use(ref(TEST))
+    use(ref(OTHER))
+    await flushPromises()
+    currentMomentum.value++
+    await flushPromises()
+    expect(getToken.mock.calls).toEqual([[TEST], [OTHER]])
+  })
+
+  it('takes the word of the node in use, not of the one before', async () => {
+    const getToken = node({ [TEST]: { symbol: 'TEST', decimals: 6 } })
+    const [known, unknown] = [use(ref(TEST)), use(ref(OTHER))]
+    await flushPromises()
+    expect([known.value?.symbol, unknown.value]).toEqual(['TEST', null])
+
+    // The console names the new node before it is connected to it.
+    getToken.mockImplementation(async (zts) => (zts === OTHER ? { symbol: 'OTHER', decimals: 0 } : null))
+    isChecking.value = true
+    currentNode.value = 'ws://other'
+    await flushPromises()
+    expect([known.value, unknown.value, getToken.mock.calls.length]).toEqual([undefined, undefined, 2])
+    isChecking.value = false
+    await flushPromises()
+    expect([known.value, unknown.value?.symbol]).toEqual([null, 'OTHER'])
+
+    // Back on the first one, what it said still holds.
+    currentNode.value = before
+    expect([known.value?.symbol, unknown.value]).toEqual(['TEST', null])
+  })
+
+  it('drops an answer that arrives while the node is switched, or after', async () => {
+    let answer!: (token: TokenInfo) => void
+    const getToken = node({})
+    getToken.mockImplementation(() => new Promise((resolve) => (answer = resolve)))
     const token = use(ref(TEST))
+    isChecking.value = true
+    answer({ symbol: 'OLD', decimals: 1 })
     await flushPromises()
     expect(token.value).toBeUndefined()
-    expect(logged).toHaveBeenCalled()
-    use(ref(TEST))
+    isChecking.value = false
     await flushPromises()
-    expect(token.value?.symbol).toBe('TEST')
+    currentNode.value = 'ws://other'
+    answer({ symbol: 'OLD', decimals: 1 })
+    await flushPromises()
+    currentNode.value = before
+    expect(token.value).toBeUndefined()
   })
 })
