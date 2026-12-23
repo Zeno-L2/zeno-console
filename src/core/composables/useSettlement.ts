@@ -17,6 +17,7 @@ const periphery = ref<SettlementPeripheryConfig | null>(null)
 const executors = ref<SettlementExecutor[]>([])
 const fees = ref<SettlementFeeInfo | null>(null)
 const challenges = ref<SettlementTimeChallenge[]>([])
+/** 0 until the state has been read. */
 const frontierHeight = ref(0)
 /** The state has been read. Before that an empty list says nothing. */
 const isLoaded = ref(false)
@@ -37,6 +38,7 @@ export function useSettlement() {
     if (currentNode.value !== answeredBy) {
       isLoaded.value = false
       pause.value = null
+      frontierHeight.value = 0
     }
     try {
       const [domainList, pauseInfo, prices, executorList, feeInfo, challengeList, height] =
