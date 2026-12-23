@@ -32,8 +32,8 @@ const show = computed(() => wallet.isConnected.value && (otherChain.value || wal
           console is set to
           <span class="font-mono tabular-nums">{{ network.chainId.value }}</span>.
           <template v-if="network.nodeChainId.value === wallet.walletChainId.value">
-            Your node is on the wallet's chain, so set the console to it: open Select node in the top bar and
-            change the chain id.
+            Your node is on the wallet's chain, so set the console to it: change the chain id under the globe in the
+            top bar.
           </template>
           <template v-else-if="network.nodeChainId.value === network.chainId.value">
             Your node is on the console's chain, so switch the wallet.

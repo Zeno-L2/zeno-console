@@ -31,12 +31,16 @@ describe('ContractSummary', () => {
   })
 
   it.each([
-    ['none is bought', 0n, 0n, true],
-    ['all of it is used', 10n, 10n, true],
-    ['some is left', 9n, 10n, false],
-  ])('says what a contract without storage cannot do when %s: %s of %s bytes', (_name, used, purchased, said) => {
-    const w = mount(ContractSummary, { props: { view: view({ used, purchased }), answeredTag: 'latest' } })
-    expect(w.find('[data-slot="no-storage-left"]').exists()).toBe(said)
+    ['none is bought', 0n, 0n, 'latest', true],
+    ['all of it is used', 10n, 10n, 'pending', true],
+    ['some is left', 9n, 10n, 'latest', false],
+    ['none was bought at the last final batch', 0n, 0n, 'finalized', false],
+  ] as const)('says what a contract without storage cannot do when %s: %s of %s bytes at %s', (_name, used, purchased, answeredTag, said) => {
+    const w = mount(ContractSummary, { props: { view: view({ used, purchased }), answeredTag } })
+    const note = w.find('[data-slot="no-storage-left"]')
+    expect(note.exists()).toBe(said)
+    // The Manage tab shows only while a wallet is connected.
+    if (said) expect(note.text().replace(/\s+/g, ' ')).toMatch(/until more storage is bought\. With a wallet connected, the Manage tab offers it\.$/)
   })
 
   it('omits the quota when the contract has none', () => {

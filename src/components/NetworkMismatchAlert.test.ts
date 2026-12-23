@@ -79,7 +79,7 @@ describe('NetworkMismatchAlert', () => {
   })
 
   it.each([
-    [69, "set the console to it: open Select node in the top bar and change the chain id."],
+    [69, 'set the console to it: change the chain id under the globe in the top bar.'],
     [1, 'so switch the wallet.'],
     [7, null],
     [null, null],

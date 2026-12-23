@@ -12,6 +12,12 @@ const props = defineProps<{
 
 const result = computed(() => props.view.result)
 
+/** The finalized view is a past one: a purchase after it already counts for the next call. */
+const outOfStorage = computed(() => {
+  const q = result.value?.quota
+  return !!q && q.used >= q.purchased && props.answeredTag !== 'finalized'
+})
+
 const quotaPercent = computed(() => {
   const q = result.value?.quota
   if (!q || q.purchased === 0n) return 0
@@ -51,8 +57,9 @@ const quotaPercent = computed(() => {
           <p class="font-mono text-xs tabular-nums">
             {{ result.quota.used }} / {{ result.quota.purchased }} bytes
           </p>
-          <p v-if="result.quota.used >= result.quota.purchased" class="text-xs text-muted-foreground" data-slot="no-storage-left">
-            A call or a deposit that stores more fails until more storage is bought, on the Manage tab.
+          <p v-if="outOfStorage" class="text-xs text-muted-foreground" data-slot="no-storage-left">
+            A call or a deposit that stores more fails until more storage is bought. With a wallet connected, the
+            Manage tab offers it.
           </p>
         </div>
       </DescriptionItem>
