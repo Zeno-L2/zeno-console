@@ -195,11 +195,14 @@ const receipt = computed(() => tracker.state.value?.receipt)
             </AlertDescription>
           </div>
         </Alert>
-        <Alert v-else-if="sim.tone === 'destructive' && !call.isReadMethod.value">
+        <Alert v-else-if="sim.tone === 'destructive'" data-slot="would-fail">
           <TriangleAlertIcon />
           <div>
-            <AlertTitle>The call would fail</AlertTitle>
-            <AlertDescription>You can still send it. The wallet opens as usual.</AlertDescription>
+            <AlertTitle>{{ call.isReadMethod.value ? 'The read failed' : 'The call would fail' }}</AlertTitle>
+            <AlertDescription>
+              <p>{{ sim.explanation }}</p>
+              <p v-if="!call.isReadMethod.value">You can still send it. The wallet opens as usual.</p>
+            </AlertDescription>
           </div>
         </Alert>
         <div class="grid gap-6 sm:grid-cols-3">

@@ -93,6 +93,29 @@ describe('CallTab', () => {
     expect(buttons(w)).toContain('Send')
   })
 
+  it('says what the status of a failed preview or read means', async () => {
+    const rig = useSimulateGateway()
+    rig.answers.latest = simulation({ status: 'RUNTIME_FAULT' })
+    await connectWallet()
+    const run = async (method: number, label: string) => {
+      const w = await render({ iface: { ...iface, methods: [{ ...iface.methods[method], inputs: [] }] } })
+      await w.findAll('button').find((b) => b.text() === label)?.trigger('click')
+      await vi.waitFor(() => expect(w.find('[data-slot="simulation"]').exists()).toBe(true))
+      return w.find('[data-slot="would-fail"]')
+    }
+    const failed = async (method: number, label: string) => (await run(method, label)).text()
+    const call = await failed(0, 'Preview')
+    expect(call).toContain('The call would fail')
+    expect(call).toContain('than the domain lets one batch withdraw')
+    expect(call).toContain('You can still send it.')
+    const read = await failed(1, 'Read')
+    expect(read).toContain('The read failed')
+    expect(read).toContain('Try a smaller amount')
+    expect(read).not.toContain('send it')
+    rig.answers.latest = simulation()
+    expect((await run(0, 'Preview')).exists()).toBe(false)
+  })
+
   it('shows what the interface says about the method', async () => {
     const described = { ...iface.methods[0], description: 'Adds to the total.' }
     const w = await render({ iface: { ...iface, methods: [described] } })

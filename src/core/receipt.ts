@@ -42,15 +42,16 @@ export const STATUS_INFO: Record<ReceiptStatusName, StatusInfo> = {
     refundsDeposit: false,
   },
   REVERT: {
-    summary: 'The contract rejected the call with an error and nothing changed. Check the error below, fix the arguments and send again.',
+    summary: 'The contract rejected the call with an error and nothing changed. Check the error below, fix the arguments and try again.',
     refundsDeposit: true,
   },
   OUT_OF_GAS: {
-    summary: 'The call used more than its plasma limit and was rolled back. Send it again with a higher plasma limit.',
+    summary: 'The call used more than its plasma limit and was rolled back. Try again with a higher plasma limit.',
     refundsDeposit: true,
   },
   RUNTIME_FAULT: {
-    summary: 'The contract crashed or returned malformed output, so the call was rolled back. Contact the contract author if it repeats.',
+    summary:
+      'The contract crashed, returned malformed output, or tried to withdraw more of a token than it holds or than the domain lets one batch withdraw, so the call was rolled back. Try a smaller amount, and contact the contract author if it repeats.',
     refundsDeposit: true,
   },
   VALIDATION_FAILED: {
