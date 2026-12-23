@@ -35,11 +35,13 @@ export async function recordDeploy(state: TrackState): Promise<boolean> {
   const { domainId, deployer, codeHash } = journal
   const contractId = receipt.receipt.contractId.toLowerCase()
   const registry = ContractRegistryService.getInstance()
+  const saved = await registry.get(domainId, contractId)
   // One saved with its interface may run other code by now.
-  const missing = !(await registry.get(domainId, contractId))?.iface
+  const missing = !saved?.iface
   if (missing) {
     const iface = (await InterfaceResolver.getInstance().byCodeHash()).get(codeHash.toLowerCase())
-    await registry.add({ contractId, domainId, deployer, sourceCodeHash: codeHash, iface })
+    const name = saved?.name ?? journal.name
+    await registry.add({ contractId, domainId, name, deployer, sourceCodeHash: codeHash, iface })
   }
   await storageService.set(STORAGE_KEY_DEPLOY_JOURNALS, { ...(await readJournals()), [journal.id]: { ...journal, deployedId: contractId } })
   return missing

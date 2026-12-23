@@ -202,6 +202,7 @@ export function useDeploy() {
       iface: iface.value,
       encodings: acceptedEncodings.value,
       codeHash: moduleHash.value as string,
+      name: moduleFile.value?.name.replace(/\.wasm$/i, '') || undefined,
     }
     try {
       const settlementReads = SettlementService.getInstance()
@@ -257,6 +258,7 @@ export function useDeploy() {
         deployer: address,
         upgradeContractId: input.mode === 'upgrade' ? input.target : null,
         codeHash: input.codeHash,
+        name: input.name,
         policy: input.mode === 'deploy' ? input.policy : null,
         owner: ownerAddress ? ownerAddress.toString() : null,
         plasmaLimit: config.maxInputGas,

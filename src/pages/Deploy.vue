@@ -95,8 +95,8 @@ const outcome = computed(() => {
 })
 const deployedId = computed(() => (outcome.value?.status === 'SUCCESS' ? tracker.state.value?.receipt?.receipt.contractId : null))
 
-// A successful deploy goes into the local registry with the module hash, and with the interface
-// file when the one loaded belongs to that module.
+// A successful deploy goes into the local registry with the module's name and hash, and with the
+// interface file when the one loaded belongs to that module.
 watch(deployedId, async (id) => {
   const journal = deploy.journal.value
   if (!id || !journal || journal.kind !== 'deploy') return
@@ -105,6 +105,7 @@ watch(deployedId, async (id) => {
   await ContractRegistryService.getInstance().add({
     contractId: id,
     domainId: journal.domainId,
+    name: journal.name,
     deployer: journal.deployer,
     sourceCodeHash: journal.codeHash,
     iface: iface?.code_hash.toLowerCase() === journal.codeHash.toLowerCase() ? iface : undefined,
@@ -218,6 +219,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
           :key="j.id"
           class="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-sm"
         >
+          <span v-if="j.name" class="font-medium" data-slot="journal-name">{{ j.name }}</span>
           <span class="font-mono text-xs break-all">{{ j.codeHash }}</span>
           <span class="text-xs text-muted-foreground" data-slot="journal-domain">Domain {{ j.domainId }}</span>
           <span v-if="j.kind === 'deploy'" class="text-xs text-muted-foreground" data-slot="journal-policy">

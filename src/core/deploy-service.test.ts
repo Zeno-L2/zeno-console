@@ -195,7 +195,8 @@ describe('DeployService', () => {
     it('begins a journal with one step per send and saves it', async () => {
       const r = rig()
       const plan = planOf(r.deps.writer as SettlementWriteService)
-      const journal = await r.service.begin(rv(plan, { domainId: 1 }))
+      const journal = await r.service.begin(rv(plan, { domainId: 1, name: 'vault' }))
+      expect((await r.service.journal(journal.id))?.name).toBe('vault')
       expect(journal.steps.map((s) => s.id)).toEqual(['start', 'chunk-0', 'chunk-1', 'chunk-2', 'finalize'])
       expect(journal.id).toBe(journalId(1, DEPLOYER, plan.payloadHash.toString()))
       expect(journal.fee).toBe((40_064n * 100n).toString())

@@ -39,6 +39,8 @@ export interface DeployJournal {
   deployer: string
   /** `SHA3-256` of the module, hex. */
   codeHash: string
+  /** The module's file name without `.wasm`. */
+  name?: string
   /** `SHA3-256` of the WASM_DEPLOYER payload, hex: the chunked-input record key. */
   payloadHash: string
   /** The start's plasma limit, as a decimal string. */
@@ -68,6 +70,8 @@ export interface ReviewedPlan {
   upgradeContractId: string | null
   /** SHA3-256 of the module, hex. */
   codeHash: string
+  /** The module's file name without `.wasm`. */
+  name?: string
   /** A deploy's upgrade policy and owner, as encoded; else null. */
   policy: UpgradePolicyName | null
   owner: string | null
@@ -200,6 +204,7 @@ export class DeployService {
       domainId: reviewed.domainId,
       deployer: reviewed.deployer,
       codeHash: reviewed.codeHash,
+      name: reviewed.name,
       payloadHash,
       plasmaLimit: reviewed.plasmaLimit.toString(),
       totalSize: Number(reviewed.plan.totalSize),

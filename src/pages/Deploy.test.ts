@@ -171,7 +171,7 @@ describe('Deploy page domain', () => {
         return []
       },
       journal: async () => null,
-      begin: async (input: { domainId: number; deployer: string; mode: string; upgradeContractId: string | null }) => {
+      begin: async (input: { domainId: number; deployer: string; mode: string; name?: string; upgradeContractId: string | null }) => {
         begun.push(input.domainId)
         return {
           id: 'j',
@@ -179,6 +179,7 @@ describe('Deploy page domain', () => {
           contractId: input.upgradeContractId ?? undefined,
           domainId: input.domainId,
           deployer: input.deployer,
+          name: input.name,
           codeHash,
           chunkCount: 1,
           steps: [{ id: 's', kind: 'finalize', status: 'published', hash: TX }],
@@ -318,6 +319,7 @@ describe('Deploy page domain', () => {
     expect(add).toHaveBeenCalledWith({
       contractId: DEPLOYED,
       domainId: 2,
+      name: 'vault',
       deployer: expect.any(String),
       sourceCodeHash: codeHash,
       iface: sameModule ? iface : undefined,
@@ -629,12 +631,13 @@ describe('Deploy page domain', () => {
   it('shows the policy and owner of an unfinished deploy and a link to continue an upgrade', async () => {
     setDeployService({
       journals: async () => [
-        { id: 'd', kind: 'deploy', domainId: 1, codeHash: 'bb'.repeat(32), policy: 'OWNER_UPGRADEABLE', owner: 'z1qowner', steps: [{ status: 'waiting' }] },
+        { id: 'd', kind: 'deploy', domainId: 1, codeHash: 'bb'.repeat(32), name: 'vault', policy: 'OWNER_UPGRADEABLE', owner: 'z1qowner', steps: [{ status: 'waiting' }] },
         { id: 'o', kind: 'deploy', domainId: 1, codeHash: 'cc'.repeat(32), steps: [{ status: 'waiting' }] },
         { id: 'u', kind: 'upgrade', domainId: 3, codeHash: 'dd'.repeat(32), contractId: CONTRACT, steps: [{ status: 'waiting' }] },
       ],
     } as unknown as DeployService)
     const w = await render('/deploy')
+    expect(w.findAll('[data-slot="journal-name"]').map((e) => e.text())).toEqual(['vault'])
     const policies = w.findAll('[data-slot="journal-policy"]').map((e) => e.text())
     expect(policies[0]).toContain('OWNER_UPGRADEABLE')
     expect(policies[0]).toContain('z1qowner')

@@ -23,6 +23,7 @@ const journal = (n: number, over: Partial<DeployJournal> = {}) =>
     domainId: 1,
     deployer: DEPLOYER,
     codeHash: MODULE,
+    name: 'poll',
     createdAt: n,
     steps: [
       { id: 'start', kind: 'start', status: 'published', hash: 'ee'.repeat(32) },
@@ -54,16 +55,18 @@ describe('recordDeploy', () => {
     await keepLoadedInterface(iface())
     expect(await recordDeploy(checked(1))).toBe(true)
     expect(await saved()).toMatchObject([
-      { contractId: CONTRACT, domainId: 1, deployer: DEPLOYER, sourceCodeHash: MODULE, iface: { code_hash: MODULE } },
+      { contractId: CONTRACT, domainId: 1, name: 'poll', deployer: DEPLOYER, sourceCodeHash: MODULE, iface: { code_hash: MODULE } },
     ])
     expect(stored('j1').deployedId).toBe(CONTRACT)
     expect(stored('j2').deployedId).toBeUndefined()
     expect(await recordDeploy(checked(1))).toBe(false)
   })
 
-  it('saves a contract without an interface when none was loaded', async () => {
+  it('saves a contract without an interface when none was loaded, and keeps the name it has', async () => {
     store(journal(1))
+    await new ContractRegistryService().add({ contractId: CONTRACT, domainId: 1, name: 'My poll' })
     expect(await recordDeploy(checked(1))).toBe(true)
+    expect(await saved()).toMatchObject([{ name: 'My poll', deployer: DEPLOYER }])
     expect((await saved())[0].iface).toBeUndefined()
   })
 
