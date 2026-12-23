@@ -70,7 +70,6 @@ export function useNetwork() {
 
     const previousNode = currentNode.value
     try {
-      currentNode.value = nodeUrl
       await zenonService.changeNode(nodeUrl)
       await checkConnection()
       if (!isConnected.value) {
@@ -81,8 +80,10 @@ export function useNetwork() {
       // Persist only after the node is proven reachable, so a node that can't
       // connect is never stored and reapplied on next boot.
       await storageService.set(STORAGE_KEY_SELECTED_NODE, nodeUrl)
+      // Last: what the node before answered is read again when this changes, and
+      // during the switch that read would meet the old node or no connection.
+      currentNode.value = nodeUrl
     } catch (err) {
-      currentNode.value = previousNode
       isConnected.value = false
       error.value = err instanceof Error ? err.message : 'Failed to change node'
       // The service may have connected to the new (unverified) node before the

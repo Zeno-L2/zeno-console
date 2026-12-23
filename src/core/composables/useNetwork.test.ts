@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick, watch } from 'vue'
+import { storageService } from '../storage/storage-service'
 import { ZenonService } from '../zenon-service'
 import { DEVNET_ADMIN, setNodeChain } from './call-test-helpers'
 import { NETWORK_RULES } from '../../config'
@@ -105,5 +107,72 @@ describe('useNetwork chain rules', () => {
     await network.checkConnection()
     expect(network.nodeChainId.value).toBeNull()
     expect(network.rules.value).toBeNull()
+  })
+})
+
+describe('useNetwork changeNode', () => {
+  const OLD = 'ws://old.example:35998'
+  const NEW = 'ws://new.example:35998'
+  const network = useNetwork()
+  /** The node behind the connection at each change of currentNode, or null with none. */
+  let met: (string | null)[]
+  let stop: () => void
+
+  /** A node service whose switch takes a while and has no connection meanwhile. */
+  function connect(unreachable?: string) {
+    let url = OLD
+    let up = true
+    vi.spyOn(ZenonService, 'getInstance').mockReturnValue({
+      getNodeUrl: () => url,
+      isConnected: () => up,
+      ensureInitialized: async () => undefined,
+      getZenon: () => ({ ledger: { getFrontierMomentum: async () => ({ height: 5 }) } }),
+      changeNode: async (next: string) => {
+        await nextTick()
+        up = false
+        url = next
+        await nextTick()
+        if (next === unreachable) throw new Error('Timeout after 8 seconds')
+        up = true
+      },
+    } as never)
+    met = []
+    stop = watch(network.currentNode, () => met.push(up ? url : null))
+    return () => (up ? url : null)
+  }
+
+  beforeEach(() => {
+    localStorage.clear()
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    network.currentNode.value = OLD
+  })
+  afterEach(() => {
+    stop()
+    vi.restoreAllMocks()
+  })
+
+  it('names the new node once a read reaches it', async () => {
+    connect()
+    await useNetwork().changeNode(NEW)
+    await nextTick()
+    expect(met).toEqual([NEW])
+    expect([network.currentNode.value, network.isConnected.value, network.isChecking.value]).toEqual([NEW, true, false])
+  })
+
+  it('never names a node that does not answer, and goes back to the one before', async () => {
+    const reached = connect(NEW)
+    await expect(useNetwork().changeNode(NEW)).rejects.toThrow('Timeout after 8 seconds')
+    await nextTick()
+    expect(met).toEqual([])
+    expect([network.currentNode.value, network.isConnected.value, reached()]).toEqual([OLD, true, OLD])
+  })
+
+  it('goes back too when the choice cannot be stored', async () => {
+    const reached = connect()
+    vi.spyOn(storageService, 'set').mockRejectedValue(new Error('QuotaExceededError'))
+    await expect(useNetwork().changeNode(NEW)).rejects.toThrow('QuotaExceededError')
+    await nextTick()
+    expect(met).toEqual([])
+    expect([network.currentNode.value, reached()]).toEqual([OLD, OLD])
   })
 })
