@@ -1,6 +1,7 @@
 export { useDomains } from './useDomains'
 export { useDomainHeads } from './useDomainHeads'
 export { useMomentumTick } from './useMomentumTick'
+export { useFinalizeHeight } from './useFinalizeHeight'
 export { useCustody } from './useCustody'
 export type { CustodyRow } from './useCustody'
 export { useBatch } from './useBatch'

@@ -26,6 +26,7 @@ import { TriangleAlertIcon } from '@lucide/vue'
 import { VerificationBadge } from '@/components'
 import { daModeLabel, formatZnn } from '@/core'
 import { useBatch, useDomainHeads } from '@/core'
+import FinalAt from '@/components/FinalAt.vue'
 import InconsistentBanner from '@/components/InconsistentBanner.vue'
 import RpcJson from '@/components/RpcJson.vue'
 
@@ -152,7 +153,8 @@ const roots = computed(() => {
             <span class="font-mono tabular-nums">{{ l1.submittedAtHeight }}</span>
           </DescriptionItem>
           <DescriptionItem :label="l1.isFinalized ? 'Finalized at' : 'Finalizes at'">
-            <span class="font-mono tabular-nums">{{ l1.finalizeAtHeight }}</span>
+            <span v-if="l1.isFinalized" class="font-mono tabular-nums">{{ l1.finalizeAtHeight }}</span>
+            <FinalAt v-else plain :height="l1.finalizeAtHeight" @reached="batch.load" />
           </DescriptionItem>
         </CardContent>
       </Card>

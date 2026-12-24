@@ -10,6 +10,7 @@ import { VerificationBadge } from '@/components'
 import type { WithdrawalState } from '@/core'
 import { useLiveHead } from '@/core'
 import InconsistentBanner from '@/components/InconsistentBanner.vue'
+import BatchFinalAt from '@/components/BatchFinalAt.vue'
 import RpcJson from '@/components/RpcJson.vue'
 
 const route = useRoute()
@@ -155,6 +156,13 @@ const head = useLiveHead(headDomain, load)
             >
               {{ proof.batchId }}
             </RouterLink>
+            <BatchFinalAt
+              v-if="state === 'awaitingFinality'"
+              :domain-id="proof.domainId"
+              :batch-id="proof.batchId"
+              class="block text-sm text-muted-foreground"
+              @reached="load"
+            />
           </DescriptionItem>
           <DescriptionItem label="Kind">{{ proof.message.kind }}</DescriptionItem>
           <DescriptionItem label="Source contract">

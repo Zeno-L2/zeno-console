@@ -20,6 +20,9 @@ import { advanceHead } from '../../test/lists'
 import { gatewayService, mountAt, useRecordedGateway } from '../../test/helpers'
 import OutboxDetail from './OutboxDetail.vue'
 
+// It reads the user's node. finality-wait.test.ts covers it.
+vi.mock('@/components/BatchFinalAt.vue', () => ({ default: { render: () => null } }))
+
 const routes = [{ path: '/outbox/:outboxId', component: OutboxDetail }]
 const proof0 = result<Record<string, any>>('outbox getOutboxProof 0') // eslint-disable-line @typescript-eslint/no-explicit-any
 const OUTBOX_ID = proof0.outboxId as string

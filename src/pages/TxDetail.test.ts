@@ -12,6 +12,9 @@ import { BURN_OUTBOX_ROOT, burnEntry, burnJson } from '../../test/burn'
 import { gatewayService, mountAt, useRecordedGateway } from '../../test/helpers'
 import TxDetail from './TxDetail.vue'
 
+// It reads the user's node. finality-wait.test.ts covers it.
+vi.mock('@/components/BatchFinalAt.vue', () => ({ default: { render: () => null } }))
+
 const routes = [{ path: '/tx/:sendHash', component: TxDetail }]
 const receipt = result<ReceiptResult>('getReceipt success')
 const SEND = receipt.sendHash

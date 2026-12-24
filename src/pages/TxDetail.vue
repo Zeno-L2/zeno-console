@@ -8,6 +8,7 @@ import { InterfaceResolver, bindingsChecked, fieldsChecked, useTxTracker } from 
 import { ReceiptView, SendStages } from '@/components'
 import { useLiveHead } from '@/core'
 import InconsistentBanner from '@/components/InconsistentBanner.vue'
+import BatchFinalAt from '@/components/BatchFinalAt.vue'
 import RpcJson from '@/components/RpcJson.vue'
 
 const route = useRoute()
@@ -62,6 +63,12 @@ const head = useLiveHead(computed(() => receipt.value?.domainId ?? null))
         </CardHeader>
         <CardContent>
           <SendStages :state="state" />
+          <BatchFinalAt
+            v-if="state?.stage === 'submitted' && receipt"
+            :domain-id="receipt.domainId"
+            :batch-id="receipt.batchId"
+            class="mt-4 block text-sm text-muted-foreground"
+          />
         </CardContent>
       </Card>
 
