@@ -401,7 +401,7 @@ const phaseFailed = computed(() => deploy.phase.value === 'failed')
             <span class="font-mono tabular-nums">{{ planRows.maxChunkPlasma }}</span>
           </DescriptionItem>
           <DescriptionItem label="Expires if unfinished">
-            about {{ expiryMinutes }} minutes ({{ settlement.ChunkedInputExpiryWindow }} momentums)
+            about {{ Math.round(expiryMinutes / 60) }} hours ({{ settlement.ChunkedInputExpiryWindow }} momentums)
           </DescriptionItem>
         </div>
         <Alert v-if="planRows.needsFusedPlasma">
