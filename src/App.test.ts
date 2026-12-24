@@ -86,7 +86,11 @@ describe('App', () => {
     } as never)
     const { wrapper } = await mountApp('/', [{ path: '/', component: Overview }])
     await flushPromises()
-    expect(wrapper.find('header [data-slot="app-search"]').classes()).toEqual(expect.arrayContaining(['hidden', 'md:block']))
+    const top = wrapper.find('header [data-slot="app-search"]')
+    expect(top.classes()).toEqual(expect.arrayContaining(['hidden', 'md:block']))
+    // It gives way, so that a large height pushes no button off the screen.
+    expect(top.classes()).toContain('min-w-0')
+    expect(top.element.parentElement?.classList.contains('min-w-0')).toBe(true)
     const search = wrapper.find('main [data-slot="app-search"]')
     expect(search.classes()).toContain('md:hidden')
     expect(search.classes()).not.toContain('hidden')

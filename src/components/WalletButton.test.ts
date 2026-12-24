@@ -45,7 +45,7 @@ describe('WalletButton', () => {
     expect(wrapper.find('[aria-label="Disconnect wallet"]').exists()).toBe(true)
   })
 
-  it('keeps the address and Disconnect in a popover below the sm breakpoint', async () => {
+  it('keeps the address and Disconnect in a popover below the lg breakpoint, and on one line above it', async () => {
     const stub = new StubProvider()
     stub.results.getAccounts = []
     window.zenon = stub
@@ -55,9 +55,10 @@ describe('WalletButton', () => {
     await vi.waitFor(() => expect(wrapper.find('[data-slot="wallet-menu"]').exists()).toBe(true))
     const menu = wrapper.find('[data-slot="wallet-menu"]')
     expect(menu.classes()).toContain('hidden')
-    expect(menu.classes()).toContain('max-sm:inline-flex')
+    expect(menu.classes()).toContain('max-lg:inline-flex')
     const inline = wrapper.find('[aria-label="Disconnect wallet"]').element.parentElement
     expect(inline?.classList.contains('hidden')).toBe(true)
-    expect(inline?.classList.contains('sm:flex')).toBe(true)
+    expect(inline?.classList.contains('lg:flex')).toBe(true)
+    expect(inline?.classList.contains('whitespace-nowrap')).toBe(true)
   })
 })

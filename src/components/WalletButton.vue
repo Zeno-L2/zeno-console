@@ -18,13 +18,13 @@ const wallet = useWalletProvider()
 <template>
   <div class="flex items-center gap-1" data-slot="wallet-button">
     <template v-if="wallet.isConnected.value && wallet.address.value">
-      <!-- Below sm the address and Disconnect sit in a popover so the header fits a phone. -->
+      <!-- Below lg the address and Disconnect sit in a popover so the header fits a phone and a tablet. -->
       <Popover>
         <PopoverTrigger as-child>
           <Button
             variant="ghost"
             size="icon"
-            class="hidden max-sm:inline-flex"
+            class="hidden max-lg:inline-flex"
             aria-label="Wallet"
             data-slot="wallet-menu"
           >
@@ -38,7 +38,7 @@ const wallet = useWalletProvider()
           </Button>
         </PopoverContent>
       </Popover>
-      <div class="hidden items-center gap-1 sm:flex">
+      <div class="hidden items-center gap-1 whitespace-nowrap lg:flex">
         <Address :address="wallet.address.value" :start="8" :end="6" />
         <Button variant="ghost" size="icon-sm" aria-label="Disconnect wallet" @click="wallet.disconnect()">
           <LogOutIcon />
