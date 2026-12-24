@@ -9,6 +9,7 @@ import {
   finalityModelLabel,
   runtimeKindLabel,
 } from '../core/labels'
+import { waitText } from '../core/wait-text'
 
 defineProps<{ domain: SettlementDomainInfo }>()
 </script>
@@ -26,10 +27,10 @@ defineProps<{ domain: SettlementDomainInfo }>()
       <DescriptionItem label="Runtime">{{ runtimeKindLabel(domain.runtimeKind) }}</DescriptionItem>
       <DescriptionItem label="Finality">{{ finalityModelLabel(domain.finalityModel) }}</DescriptionItem>
       <DescriptionItem label="Withdrawal delay">
-        <span class="font-mono tabular-nums">{{ domain.withdrawalDelay }}</span> momentums
+        {{ waitText(domain.withdrawalDelay) }}
       </DescriptionItem>
       <DescriptionItem label="Runtime upgrade delay">
-        <span class="font-mono tabular-nums">{{ domain.runtimeUpgradeDelay }}</span> momentums
+        {{ waitText(domain.runtimeUpgradeDelay) }}
       </DescriptionItem>
       <DescriptionItem label="DA modes">
         {{ domain.approvedDAModes.map(daModeLabel).join(', ') || 'None' }}

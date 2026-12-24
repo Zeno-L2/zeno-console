@@ -27,6 +27,12 @@ describe('DomainCard', () => {
     expect(text).not.toContain('Escape hatch')
   })
 
+  it('says how long both delays take', () => {
+    const text = card(settlement.DomainStatus.ACTIVE).text()
+    expect(text).toContain('Withdrawal delay10 momentums, about 2 min')
+    expect(text).toContain('Runtime upgrade delay20 momentums, about 4 min')
+  })
+
   it('notes what a paused domain still admits', () => {
     const paused = card(settlement.DomainStatus.PAUSED)
     expect(paused.find('[data-slot="paused-calls"]').text()).toContain('CallL2 calls that carry no value')
