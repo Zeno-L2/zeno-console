@@ -46,6 +46,8 @@ export interface NetworkRules {
   withdrawalDelayMin: bigint
   /** go-zenon MinRuntimeUpgradeDelay: shortest upgrade delay. */
   minRuntimeUpgradeDelay: bigint
+  /** go-zenon FeeEpochMomentums: how long one executor's turn lasts. */
+  feeEpochMomentums: number
 }
 
 /**
@@ -62,6 +64,7 @@ export const NETWORK_RULES: Readonly<Record<number, NetworkRules>> = {
     pauseCooldown: 8640,
     withdrawalDelayMin: 8640n,
     minRuntimeUpgradeDelay: 17280n,
+    feeEpochMomentums: 8640,
   },
   69: {
     administrator: 'z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d',
@@ -70,6 +73,7 @@ export const NETWORK_RULES: Readonly<Record<number, NetworkRules>> = {
     pauseCooldown: 60,
     withdrawalDelayMin: 30n,
     minRuntimeUpgradeDelay: 60n,
+    feeEpochMomentums: 60,
   },
 }
 

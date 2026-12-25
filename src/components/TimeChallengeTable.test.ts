@@ -21,7 +21,8 @@ describe('TimeChallengeTable', () => {
 
   it('shows the last valid height and what remains', () => {
     expect(row(10)[3]).toBe('100')
-    expect(row(10)[4]).toMatch(/^40 momentums/)
+    expect(row(10)[4]).toBe('40 momentums, about 7 min')
+    expect(row(10, { dueHeight: 8650, expiresAtHeight: 17291 })[4]).toBe('8640 momentums, about 24 hours')
     expect(row(60)[4]).toBe('Ready to apply before height 100')
     expect(row(99)[4]).toBe('Ready to apply before height 100')
   })

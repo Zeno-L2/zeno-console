@@ -131,6 +131,7 @@ useMomentumTick(refresh)
           :executors="settlement.executors.value"
           :periphery="settlement.periphery.value"
           :fees="settlement.fees.value"
+          :frontier-height="settlement.frontierHeight.value"
         />
       </CardContent>
     </Card>

@@ -128,6 +128,16 @@ export class SettlementService extends ChainService {
     return (await this.api()).getExecutorSet()
   }
 
+  /**
+   * The names of the active pillars: Settlement takes a batch from the
+   * executor of no other. 1024 is the node's largest page.
+   */
+  async getActivePillars(): Promise<Set<string>> {
+    await this.ensureInitialized()
+    const { list } = await this.zenon.embedded.pillar.getAll(0, 1024)
+    return new Set(list.map((pillar) => pillar.name))
+  }
+
   async getFeeInfo(): Promise<SettlementFeeInfo> {
     return (await this.api()).getFeeInfo()
   }

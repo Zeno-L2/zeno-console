@@ -206,6 +206,7 @@ describe('Deploy page domain', () => {
     await toReview(w)
     expect(preflight).toEqual([2])
     expect(w.find('[data-slot="planned-domain"]').text()).toBe('2')
+    expect(w.text()).toContain('about 8 hours (2880 momentums)')
     await button(w, 'Send')!.trigger('click')
     await vi.waitFor(() => expect(w.find('[data-slot="deploy-success"]').exists()).toBe(true))
     expect(begun).toEqual([2])

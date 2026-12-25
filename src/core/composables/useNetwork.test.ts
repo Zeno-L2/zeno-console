@@ -73,8 +73,8 @@ describe('useNetwork chain rules', () => {
 
   it('holds the build-time rules of chain 1 and chain 69 and no other chain', () => {
     expect(NETWORK_RULES).toEqual({
-      1: { administrator: MAINNET_ADMIN, fallbackDelayMin: 60n, fallbackDelayMax: 2160n, pauseCooldown: 8640, withdrawalDelayMin: 8640n, minRuntimeUpgradeDelay: 17280n },
-      69: { administrator: DEVNET_ADMIN, fallbackDelayMin: 6n, fallbackDelayMax: 15n, pauseCooldown: 60, withdrawalDelayMin: 30n, minRuntimeUpgradeDelay: 60n },
+      1: { administrator: MAINNET_ADMIN, fallbackDelayMin: 60n, fallbackDelayMax: 2160n, pauseCooldown: 8640, withdrawalDelayMin: 8640n, minRuntimeUpgradeDelay: 17280n, feeEpochMomentums: 8640 },
+      69: { administrator: DEVNET_ADMIN, fallbackDelayMin: 6n, fallbackDelayMax: 15n, pauseCooldown: 60, withdrawalDelayMin: 30n, minRuntimeUpgradeDelay: 60n, feeEpochMomentums: 60 },
     })
   })
 

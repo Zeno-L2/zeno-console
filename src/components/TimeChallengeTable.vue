@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { SettlementTimeChallenge } from 'znn-typescript-sdk'
 import { EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'nom-ui-vue'
-import { BLOCK_TIME_SECONDS } from '../config'
+import { waitText } from '../core/wait-text'
 
 const props = defineProps<{
   challenges: SettlementTimeChallenge[]
@@ -13,8 +13,7 @@ function countdown(c: SettlementTimeChallenge): string {
   if (c.isExpired || props.frontierHeight >= c.expiresAtHeight) return 'Lapsed'
   const left = c.dueHeight - props.frontierHeight
   if (left <= 0) return `Ready to apply before height ${c.expiresAtHeight}`
-  const minutes = Math.ceil((left * BLOCK_TIME_SECONDS) / 60)
-  return `${left} momentums, about ${minutes} min`
+  return waitText(left)
 }
 </script>
 

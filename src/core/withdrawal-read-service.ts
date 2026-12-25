@@ -29,6 +29,8 @@ export type WithdrawalState = 'pending' | 'awaitingFinality' | 'relayable' | 'qu
 export interface Withdrawal {
   item: OutboxItem
   state: WithdrawalState
+  /** The height at which its batch is final; absent until Settlement holds the batch. */
+  finalizeAtHeight?: number
 }
 
 /** At most this many withdrawals are listed. */
@@ -158,8 +160,14 @@ export class WithdrawalReadService {
     const more = items.length > WITHDRAWAL_LIST_LIMIT || !!cursor
     const kept = items.slice(0, WITHDRAWAL_LIST_LIMIT)
     if (kept.length === 0) return { withdrawals: [], more }
-    const states = await this.statesOf(domainId, kept)
-    return { withdrawals: kept.map((item) => ({ item, state: states.get(item.outboxId) as WithdrawalState })), more }
+    const held = new Map<bigint, number>()
+    const states = await this.statesOf(domainId, kept, held)
+    const withdrawals = kept.map((item) => ({
+      item,
+      state: states.get(item.outboxId) as WithdrawalState,
+      finalizeAtHeight: held.get(item.batchId),
+    }))
+    return { withdrawals, more }
   }
 
   /**
@@ -169,12 +177,16 @@ export class WithdrawalReadService {
    * withdrawal is `awaitingFinality` until the node's frontier reaches
    * its batch's `finalizeAtHeight`. A withdrawal whose batch the batch
    * read refuses is `refused`, and the others keep their states.
+   * `held` receives the `finalizeAtHeight` of each batch Settlement
+   * holds.
    */
-  async statesOf(domainId: number, items: OutboxItem[]): Promise<Map<string, WithdrawalState>> {
+  async statesOf(
+    domainId: number,
+    items: OutboxItem[],
+    held = new Map<bigint, number>()
+  ): Promise<Map<string, WithdrawalState>> {
     const withdrawals = items.filter((i) => i.kind === 'L1_WITHDRAWAL')
     const states = new Map<string, WithdrawalState>()
-    // The finalizeAtHeight of each batch Settlement holds.
-    const held = new Map<bigint, number>()
     const refused = new Set<bigint>()
     await Promise.all(
       [...new Set(withdrawals.map((i) => i.batchId))].map(async (batchId) => {

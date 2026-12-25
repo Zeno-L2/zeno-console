@@ -28,6 +28,7 @@ import { TriangleAlertIcon } from '@lucide/vue'
 import { WITHDRAWAL_STATE_LABEL, describeAsset, useDomains } from '@/core'
 import { VerificationBadge } from '@/components'
 import DomainSelect from '@/components/DomainSelect.vue'
+import FinalAt from '@/components/FinalAt.vue'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 import { useWithdrawals } from '@/core/composables/useWithdrawals'
 
@@ -149,8 +150,13 @@ const queued = computed(() => w.withdrawals.value.filter((x) => x.state === 'que
               </TableCell>
               <TableCell><Address v-if="x.item.recipient" :address="x.item.recipient" :copy="false" /></TableCell>
               <TableCell class="font-mono tabular-nums">{{ x.item.batchId }}</TableCell>
-              <TableCell>
+              <TableCell class="whitespace-normal">
                 <Badge :variant="WITHDRAWAL_STATE_LABEL[x.state].variant">{{ WITHDRAWAL_STATE_LABEL[x.state].label }}</Badge>
+                <FinalAt
+                  v-if="x.state === 'awaitingFinality' && x.finalizeAtHeight !== undefined"
+                  :height="x.finalizeAtHeight"
+                  class="mt-1 block text-xs text-muted-foreground"
+                />
               </TableCell>
               <TableCell><VerificationBadge :check="null" /></TableCell>
               <TableCell class="text-right">
