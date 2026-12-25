@@ -14,6 +14,7 @@ import TxDetail from './TxDetail.vue'
 
 // It reads the user's node. finality-wait.test.ts covers it.
 vi.mock('@/components/BatchFinalAt.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/components/BatchWait.vue', () => ({ default: { render: () => null } }))
 
 const routes = [{ path: '/tx/:sendHash', component: TxDetail }]
 const receipt = result<ReceiptResult>('getReceipt success')

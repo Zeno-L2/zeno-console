@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { settlement as znn } from 'znn-typescript-sdk'
 import type {
   SettlementExecutor,
   SettlementFeeInfo,
@@ -18,13 +19,25 @@ import {
   TableRow,
 } from 'nom-ui-vue'
 import { RouterLink } from 'vue-router'
-import { formatZnn } from '@/core'
+import { formatZnn, useNetwork } from '@/core'
+import { backInRotationAt } from '@/core/batch-turn'
 
-defineProps<{
+const props = defineProps<{
   executors: SettlementExecutor[]
   periphery: SettlementPeripheryConfig | null
   fees: SettlementFeeInfo | null
+  frontierHeight: number
 }>()
+
+const { nodeChainId } = useNetwork()
+
+function status(e: SettlementExecutor): { variant: 'success' | 'warning' | 'secondary'; label: string } {
+  if (e.status !== znn.ExecutorStatus.ACTIVE) return { variant: 'secondary', label: `Status ${e.status}` }
+  const back = backInRotationAt(e, props.frontierHeight, nodeChainId.value)
+  return back === null
+    ? { variant: 'success', label: 'Active' }
+    : { variant: 'warning', label: `Missed its turn, back at height ${back}` }
+}
 </script>
 
 <template>
@@ -77,7 +90,7 @@ defineProps<{
           </TableCell>
           <TableCell class="font-mono tabular-nums">{{ e.registrationHeight }}</TableCell>
           <TableCell>
-            <Badge :variant="e.status === 0 ? 'success' : 'secondary'">{{ e.status === 0 ? 'Active' : `Status ${e.status}` }}</Badge>
+            <Badge :variant="status(e).variant">{{ status(e).label }}</Badge>
           </TableCell>
         </TableRow>
       </TableBody>
