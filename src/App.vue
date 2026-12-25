@@ -84,7 +84,7 @@ async function handleNetworkConfigChange(chainId: number, networkId: number) {
           :items="navItems"
           :is-active="isActive"
           :link-as="RouterLink"
-          class="sm:inline-flex lg:hidden"
+          class="shrink-0 sm:inline-flex lg:hidden"
         />
         <RouterLink
           to="/"
@@ -98,7 +98,7 @@ async function handleNetworkConfigChange(chainId: number, networkId: number) {
             aria-hidden="true"
           >
             <span class="text-lg leading-none font-bold tracking-[-0.03em]">zeno</span>
-            <span class="text-ledger text-muted-foreground">Console</span>
+            <span class="text-ledger text-muted-foreground max-[370px]:hidden">Console</span>
           </span>
           <h1 class="sr-only">Zeno Console</h1>
         </RouterLink>
@@ -117,14 +117,14 @@ async function handleNetworkConfigChange(chainId: number, networkId: number) {
           </div>
         </div>
 
-        <div class="ml-auto flex items-center gap-0.5 sm:gap-2">
-          <AppSearch />
+        <div class="ml-auto flex min-w-0 items-center gap-0.5 sm:gap-2">
+          <AppSearch class="hidden w-56 min-w-0 md:block lg:w-72" />
           <WalletButton />
           <Popover>
             <PopoverTrigger as-child>
               <button
                 type="button"
-                class="flex h-9 w-9 items-center justify-center rounded-md hover:bg-sidebar-accent"
+                class="flex h-9 w-9 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-accent"
                 aria-label="Select node"
               >
                 <NetworkIndicator
@@ -141,7 +141,7 @@ async function handleNetworkConfigChange(chainId: number, networkId: number) {
               />
             </PopoverContent>
           </Popover>
-          <Button as-child variant="ghost" size="icon" class="text-muted-foreground hover:bg-sidebar-accent">
+          <Button as-child variant="ghost" size="icon" class="shrink-0 text-muted-foreground hover:bg-sidebar-accent">
             <RouterLink to="/settings" aria-label="Settings">
               <SettingsIcon class="h-5 w-5" />
             </RouterLink>
@@ -149,7 +149,7 @@ async function handleNetworkConfigChange(chainId: number, networkId: number) {
           <Button
             variant="ghost"
             size="icon"
-            class="text-muted-foreground hover:bg-sidebar-accent"
+            class="shrink-0 text-muted-foreground hover:bg-sidebar-accent"
             aria-label="Toggle theme"
             @click="toggleTheme"
           >

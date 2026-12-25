@@ -13,18 +13,21 @@ import { LogOutIcon, WalletIcon } from '@lucide/vue'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 
 const wallet = useWalletProvider()
+
+/** The words show where the row has room for them: not on a phone, nor beside the search on a tablet. */
+const LABEL = 'max-sm:sr-only md:max-lg:sr-only'
 </script>
 
 <template>
-  <div class="flex items-center gap-1" data-slot="wallet-button">
+  <div class="flex shrink-0 items-center gap-1" data-slot="wallet-button">
     <template v-if="wallet.isConnected.value && wallet.address.value">
-      <!-- Below sm the address and Disconnect sit in a popover so the header fits a phone. -->
+      <!-- Below lg the address and Disconnect sit in a popover so the header fits a phone and a tablet. -->
       <Popover>
         <PopoverTrigger as-child>
           <Button
             variant="ghost"
             size="icon"
-            class="hidden max-sm:inline-flex"
+            class="hidden max-lg:inline-flex"
             aria-label="Wallet"
             data-slot="wallet-menu"
           >
@@ -38,7 +41,7 @@ const wallet = useWalletProvider()
           </Button>
         </PopoverContent>
       </Popover>
-      <div class="hidden items-center gap-1 sm:flex">
+      <div class="hidden items-center gap-1 whitespace-nowrap lg:flex">
         <Address :address="wallet.address.value" :start="8" :end="6" />
         <Button variant="ghost" size="icon-sm" aria-label="Disconnect wallet" @click="wallet.disconnect()">
           <LogOutIcon />
@@ -50,7 +53,7 @@ const wallet = useWalletProvider()
         <span tabindex="0">
           <Button variant="outline" size="sm" disabled>
             <WalletIcon />
-            No wallet
+            <span :class="LABEL">No wallet</span>
           </Button>
         </span>
       </TooltipTrigger>
@@ -58,7 +61,7 @@ const wallet = useWalletProvider()
     </Tooltip>
     <Button v-else size="sm" :disabled="wallet.isConnecting.value" @click="wallet.connect()">
       <WalletIcon />
-      {{ wallet.isConnecting.value ? 'Waiting for wallet' : 'Connect wallet' }}
+      <span :class="LABEL">{{ wallet.isConnecting.value ? 'Waiting for wallet' : 'Connect wallet' }}</span>
     </Button>
   </div>
 </template>

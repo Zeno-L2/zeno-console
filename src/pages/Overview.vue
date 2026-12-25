@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router'
 import { settlement } from 'znn-typescript-sdk'
 import { EmptyState, Skeleton, StatTile } from 'nom-ui-vue'
 import { DomainCard } from '@/components'
+import AppSearch from '@/components/AppSearch.vue'
 import { useDomains, useMomentumTick, useNetwork } from '@/core'
 
 // The network-wide view. Everything about one domain lives on that domain's pages.
@@ -25,6 +26,9 @@ useMomentumTick(() => {})
       <p class="text-ledger text-muted-foreground">Zenon L1 · Settlement</p>
       <h2 class="mt-1 text-2xl font-semibold tracking-tight">Dashboard</h2>
     </div>
+
+    <!-- The top bar has no room for it on a phone. -->
+    <AppSearch class="md:hidden" />
 
     <p v-if="domainsError" role="alert" class="text-sm text-destructive">{{ domainsError }}</p>
 

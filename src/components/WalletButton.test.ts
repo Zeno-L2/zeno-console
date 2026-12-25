@@ -12,6 +12,9 @@ const render = async () => {
   return wrapper
 }
 
+/** The words stay the button's name where only the icon shows: on a phone, and beside the search below lg. */
+const ICON_ONLY = ['max-sm:sr-only', 'md:max-lg:sr-only']
+
 describe('WalletButton', () => {
   afterEach(async () => {
     await useWalletProvider().disconnect()
@@ -23,6 +26,7 @@ describe('WalletButton', () => {
     const wrapper = await render()
     expect(wrapper.text()).toContain('No wallet')
     expect(wrapper.find('button').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('button span').classes()).toEqual(ICON_ONLY)
   })
 
   it('offers to connect when a wallet is present', async () => {
@@ -31,6 +35,7 @@ describe('WalletButton', () => {
     window.zenon = stub
     const wrapper = await render()
     expect(wrapper.text()).toContain('Connect wallet')
+    expect(wrapper.find('button span').classes()).toEqual(ICON_ONLY)
     expect(stub.calls).toEqual([])
   })
 
@@ -45,7 +50,7 @@ describe('WalletButton', () => {
     expect(wrapper.find('[aria-label="Disconnect wallet"]').exists()).toBe(true)
   })
 
-  it('keeps the address and Disconnect in a popover below the sm breakpoint', async () => {
+  it('keeps the address and Disconnect in a popover below the lg breakpoint, and on one line above it', async () => {
     const stub = new StubProvider()
     stub.results.getAccounts = []
     window.zenon = stub
@@ -55,9 +60,10 @@ describe('WalletButton', () => {
     await vi.waitFor(() => expect(wrapper.find('[data-slot="wallet-menu"]').exists()).toBe(true))
     const menu = wrapper.find('[data-slot="wallet-menu"]')
     expect(menu.classes()).toContain('hidden')
-    expect(menu.classes()).toContain('max-sm:inline-flex')
+    expect(menu.classes()).toContain('max-lg:inline-flex')
     const inline = wrapper.find('[aria-label="Disconnect wallet"]').element.parentElement
     expect(inline?.classList.contains('hidden')).toBe(true)
-    expect(inline?.classList.contains('sm:flex')).toBe(true)
+    expect(inline?.classList.contains('lg:flex')).toBe(true)
+    expect(inline?.classList.contains('whitespace-nowrap')).toBe(true)
   })
 })

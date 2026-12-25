@@ -11,6 +11,7 @@ import { anyRoute, useFakeNode } from '../test/helpers'
 import { StubProvider } from '@/core/stub-provider'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 import DomainLayout from '@/pages/DomainLayout.vue'
+import Overview from '@/pages/Overview.vue'
 import App from './App.vue'
 
 const SAVED_URL = 'http://saved-gateway.example:4321'
@@ -75,6 +76,30 @@ describe('App', () => {
     expect(classes).toContain('lg:hidden')
     expect(classes).toContain('sm:inline-flex')
     expect(classes).not.toContain('sm:' + 'hidden')
+    wrapper.unmount()
+  })
+
+  it('has one search in view: in the top bar from md on, and below that on the dashboard', async () => {
+    useFakeNode()
+    vi.spyOn(SettlementService, 'getInstance').mockReturnValue({
+      getDomains: async () => ({ count: 0, list: [] }),
+    } as never)
+    const { wrapper } = await mountApp('/', [{ path: '/', component: Overview }])
+    await flushPromises()
+    const top = wrapper.find('header [data-slot="app-search"]')
+    expect(top.classes()).toEqual(expect.arrayContaining(['hidden', 'md:block']))
+    // It gives way, so that a large height pushes no button off the screen.
+    expect(top.classes()).toContain('min-w-0')
+    const row = top.element.parentElement!
+    expect(row.classList.contains('min-w-0')).toBe(true)
+    // Nothing else in the row does: a button that shrinks is hard to hit.
+    const others = [...row.children].filter((child) => child !== top.element)
+    expect(others).toHaveLength(4)
+    for (const other of others) expect(other.classList.contains('shrink-0')).toBe(true)
+    expect(wrapper.find('header [aria-label="Open menu"]').classes()).toContain('shrink-0')
+    const search = wrapper.find('main [data-slot="app-search"]')
+    expect(search.classes()).toContain('md:hidden')
+    expect(search.classes()).not.toContain('hidden')
     wrapper.unmount()
   })
 
