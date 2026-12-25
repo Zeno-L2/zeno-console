@@ -12,6 +12,9 @@ const render = async () => {
   return wrapper
 }
 
+/** The words stay the button's name where only the icon shows: on a phone, and beside the search below lg. */
+const ICON_ONLY = ['max-sm:sr-only', 'md:max-lg:sr-only']
+
 describe('WalletButton', () => {
   afterEach(async () => {
     await useWalletProvider().disconnect()
@@ -23,6 +26,7 @@ describe('WalletButton', () => {
     const wrapper = await render()
     expect(wrapper.text()).toContain('No wallet')
     expect(wrapper.find('button').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('button span').classes()).toEqual(ICON_ONLY)
   })
 
   it('offers to connect when a wallet is present', async () => {
@@ -31,6 +35,7 @@ describe('WalletButton', () => {
     window.zenon = stub
     const wrapper = await render()
     expect(wrapper.text()).toContain('Connect wallet')
+    expect(wrapper.find('button span').classes()).toEqual(ICON_ONLY)
     expect(stub.calls).toEqual([])
   })
 

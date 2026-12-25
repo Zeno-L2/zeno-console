@@ -13,10 +13,13 @@ import { LogOutIcon, WalletIcon } from '@lucide/vue'
 import { useWalletProvider } from '@/core/composables/useWalletProvider'
 
 const wallet = useWalletProvider()
+
+/** The words show where the row has room for them: not on a phone, nor beside the search on a tablet. */
+const LABEL = 'max-sm:sr-only md:max-lg:sr-only'
 </script>
 
 <template>
-  <div class="flex items-center gap-1" data-slot="wallet-button">
+  <div class="flex shrink-0 items-center gap-1" data-slot="wallet-button">
     <template v-if="wallet.isConnected.value && wallet.address.value">
       <!-- Below lg the address and Disconnect sit in a popover so the header fits a phone and a tablet. -->
       <Popover>
@@ -50,7 +53,7 @@ const wallet = useWalletProvider()
         <span tabindex="0">
           <Button variant="outline" size="sm" disabled>
             <WalletIcon />
-            No wallet
+            <span :class="LABEL">No wallet</span>
           </Button>
         </span>
       </TooltipTrigger>
@@ -58,7 +61,7 @@ const wallet = useWalletProvider()
     </Tooltip>
     <Button v-else size="sm" :disabled="wallet.isConnecting.value" @click="wallet.connect()">
       <WalletIcon />
-      {{ wallet.isConnecting.value ? 'Waiting for wallet' : 'Connect wallet' }}
+      <span :class="LABEL">{{ wallet.isConnecting.value ? 'Waiting for wallet' : 'Connect wallet' }}</span>
     </Button>
   </div>
 </template>

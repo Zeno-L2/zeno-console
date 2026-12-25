@@ -90,7 +90,13 @@ describe('App', () => {
     expect(top.classes()).toEqual(expect.arrayContaining(['hidden', 'md:block']))
     // It gives way, so that a large height pushes no button off the screen.
     expect(top.classes()).toContain('min-w-0')
-    expect(top.element.parentElement?.classList.contains('min-w-0')).toBe(true)
+    const row = top.element.parentElement!
+    expect(row.classList.contains('min-w-0')).toBe(true)
+    // Nothing else in the row does: a button that shrinks is hard to hit.
+    const others = [...row.children].filter((child) => child !== top.element)
+    expect(others).toHaveLength(4)
+    for (const other of others) expect(other.classList.contains('shrink-0')).toBe(true)
+    expect(wrapper.find('header [aria-label="Open menu"]').classes()).toContain('shrink-0')
     const search = wrapper.find('main [data-slot="app-search"]')
     expect(search.classes()).toContain('md:hidden')
     expect(search.classes()).not.toContain('hidden')
