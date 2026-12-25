@@ -60,6 +60,13 @@ export function useBatch(domainId: Ref<number>, batchId: Ref<bigint>) {
   // The pair the refs hold. A different pair drops them, a reload of the same pair keeps them.
   let loaded: string | null = null
 
+  function clearErrors() {
+    error.value = null
+    inconsistent.value = null
+    l2Error.value = null
+    failedCheck.value = false
+  }
+
   async function load() {
     const id = ++requestId
     const domain = domainId.value
@@ -69,13 +76,10 @@ export function useBatch(domainId: Ref<number>, batchId: Ref<bigint>) {
       l1.value = null
       l2.value = null
       l2Missing.value = false
+      clearErrors()
       loaded = key
     }
     isLoading.value = true
-    error.value = null
-    inconsistent.value = null
-    l2Error.value = null
-    failedCheck.value = false
     // Settle the layers apart so a gateway failure leaves the Settlement record.
     const [layer1, layer2] = await Promise.allSettled([
       SettlementService.getInstance().getBatch(domain, batch),
@@ -84,6 +88,8 @@ export function useBatch(domainId: Ref<number>, batchId: Ref<bigint>) {
         .then((client) => client.getBatch(domain, batch)),
     ])
     if (id !== requestId) return
+    // Only now: an alert that went and came back with each reload would be read out again.
+    clearErrors()
     if (layer1.status === 'fulfilled') l1.value = layer1.value
     else error.value = layer1.reason instanceof Error ? layer1.reason.message : 'The batch could not be read.'
     if (layer2.status === 'fulfilled') {

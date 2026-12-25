@@ -20,7 +20,7 @@ import {
 } from 'nom-ui-vue'
 import { RouterLink } from 'vue-router'
 import { formatZnn, useNetwork } from '@/core'
-import { backInRotationAt } from '@/core/batch-turn'
+import { missedTurn } from '@/core/batch-turn'
 
 const props = defineProps<{
   executors: SettlementExecutor[]
@@ -33,10 +33,11 @@ const { nodeChainId } = useNetwork()
 
 function status(e: SettlementExecutor): { variant: 'success' | 'warning' | 'secondary'; label: string } {
   if (e.status !== znn.ExecutorStatus.ACTIVE) return { variant: 'secondary', label: `Status ${e.status}` }
-  const back = backInRotationAt(e, props.frontierHeight, nodeChainId.value)
-  return back === null
-    ? { variant: 'success', label: 'Active' }
-    : { variant: 'warning', label: `Missed its turn, back at height ${back}` }
+  const missed = missedTurn(e, props.frontierHeight, nodeChainId.value)
+  if (!missed) return { variant: 'success', label: 'Active' }
+  return missed.backAt === null
+    ? { variant: 'secondary', label: `Missed its turn in fee epoch ${missed.epoch}` }
+    : { variant: 'warning', label: `Missed its turn, back at height ${missed.backAt} at the latest` }
 }
 </script>
 

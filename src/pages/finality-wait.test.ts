@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { effectScope, nextTick, ref } from 'vue'
+import { DomainInconsistentError } from 'zeno-client'
 import { BLOCK_TIME_SECONDS } from '@/config'
 import FinalAt from '@/components/FinalAt.vue'
-import { InterfaceResolver, TxTrackerService, WithdrawalReadService, setTrackerFactory, useDomainHeads, useNetwork } from '@/core'
+import { InterfaceResolver, TxTrackerService, WithdrawalReadService, setTrackerFactory, useBatch, useDomainHeads, useNetwork } from '@/core'
 import type { Withdrawal } from '@/core'
 import { useFinalizeHeight } from '@/core/composables/useFinalizeHeight'
 import { setWithdrawalService } from '@/core/composables/useWithdrawals'
@@ -31,8 +32,11 @@ async function mountAt(...args: Parameters<typeof mountPage>) {
 let frontier = 1000
 let chainIdentifier = 69
 
-/** The user's node: its frontier, and one answer for every batch. */
-function node(getBatch: SettlementService['getBatch'] = async () => ({ finalizeAtHeight: 9640 }) as never) {
+/** The user's node: its frontier, and the batch of the recorded receipt and proof, batch 0 of domain 1. */
+function node(
+  getBatch: SettlementService['getBatch'] = async (domainId, batchId) =>
+    (domainId === 1 && batchId === 0n ? { finalizeAtHeight: 9640 } : null) as never
+) {
   vi.spyOn(ZenonService, 'getInstance').mockReturnValue({
     ensureInitialized: async () => undefined,
     getNodeUrl: () => 'ws://node',
@@ -59,6 +63,7 @@ afterEach(() => {
   useDomainHeads().heads.value = {}
   useNetwork().currentMomentum.value = 0
   useNetwork().nodeChainId.value = null
+  useNetwork().isChecking.value = false
 })
 
 describe('the wait for finality', () => {
@@ -159,19 +164,131 @@ describe('the wait for finality', () => {
     const service = new WithdrawalReadService({ gateway: gatewayService, reads: {} as never })
     const state = vi.spyOn(service, 'withdrawalState').mockResolvedValue('awaitingFinality')
     vi.spyOn(WithdrawalReadService, 'getInstance').mockReturnValue(service)
-    vi.spyOn(SettlementService.getInstance(), 'getBatch').mockImplementation(async () => ({ ...entry }) as never)
+    let fails = false
+    const getBatch = vi.spyOn(SettlementService.getInstance(), 'getBatch').mockImplementation(async () => {
+      if (fails) throw new Error('no answer')
+      return { ...entry } as never
+    })
+    const checkProof = vi.spyOn(service, 'checkProof')
 
     const batch = await mountAt('/batches/1/3', [{ path: '/batches/:domainId(\\d+)/:batchId(\\d+)', component: BatchDetail }])
     const outbox = await mountAt(`/outbox/${id}`, [{ path: '/outbox/:outboxId', component: OutboxDetail }])
     await vi.waitFor(() => expect(batch.find('[data-slot="final-at"]').exists() && outbox.find('[data-slot="final-at"]').exists()).toBe(true))
 
-    entry.isFinalized = true
-    state.mockResolvedValue('relayable')
+    // The first read at that height fails, and the one after it does not.
+    fails = true
+    checkProof.mockRejectedValueOnce(new Error('no answer'))
     frontier = 1001
     await vi.advanceTimersByTimeAsync(TICK)
+    await vi.waitFor(() => expect(batch.text()).toContain('no answer'))
+    await vi.waitFor(() => expect(outbox.text()).toContain('no answer'))
+    expect(batch.find('[data-slot="batch-l1"]').text()).toContain('Submitted')
+    expect(outbox.find('[data-slot="withdrawal-state"]').text()).toBe('Waiting for finality')
+
+    // The error stays while the next read runs.
+    let answer = () => {}
+    const until = new Promise<void>((resolve) => { answer = resolve })
+    getBatch.mockImplementationOnce(async () => { await until; return { ...entry } as never })
+    checkProof.mockImplementationOnce(async (id) => { await until; return new WithdrawalReadService({ gateway: gatewayService, reads: {} as never }).checkProof(id) })
+    frontier = 1002
+    await vi.advanceTimersByTimeAsync(TICK)
+    await flushPromises()
+    expect(batch.text()).toContain('no answer')
+    expect(outbox.text()).toContain('no answer')
+
+    fails = false
+    entry.isFinalized = true
+    state.mockResolvedValue('relayable')
+    answer()
     await vi.waitFor(() => expect(batch.find('[data-slot="batch-l1"]').text()).toContain('Finalized at'))
     await vi.waitFor(() => expect(outbox.find('[data-slot="withdrawal-state"]').text()).toBe('Ready to relay'))
     expect(outbox.find('[data-slot="final-at"]').exists()).toBe(false)
+
+    expect(batch.text()).not.toContain('no answer')
+    expect(outbox.text()).not.toContain('no answer')
+
+    // Final, so no further momentum brings a read.
+    const reads = [getBatch.mock.calls.length, checkProof.mock.calls.length]
+    frontier = 1004
+    await vi.advanceTimersByTimeAsync(TICK)
+    await flushPromises()
+    expect([getBatch.mock.calls.length, checkProof.mock.calls.length]).toEqual(reads)
+  })
+
+  it('lets a read that takes longer than a momentum end', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    node()
+    useRecordedGateway([], outboxSettlement())
+    const entry = { ...fixture.batch, domainId: 1, batchId: 3, isFinalized: false, finalizeAtHeight: 1001 }
+    useRecordedSettlement({ 'embedded.settlement.getBatch': entry })
+    const id = result<{ outboxId: string }>('outbox getOutboxProof 0').outboxId
+    const service = new WithdrawalReadService({ gateway: gatewayService, reads: {} as never })
+    vi.spyOn(service, 'withdrawalState').mockResolvedValue('awaitingFinality')
+    vi.spyOn(WithdrawalReadService, 'getInstance').mockReturnValue(service)
+    const getBatch = vi.spyOn(SettlementService.getInstance(), 'getBatch').mockImplementation(async () => ({ ...entry }) as never)
+    const checkProof = vi.spyOn(service, 'checkProof')
+    const batch = await mountAt('/batches/1/3', [{ path: '/batches/:domainId(\\d+)/:batchId(\\d+)', component: BatchDetail }])
+    const outbox = await mountAt(`/outbox/${id}`, [{ path: '/outbox/:outboxId', component: OutboxDetail }])
+    await vi.waitFor(() => expect(batch.find('[data-slot="final-at"]').exists() && outbox.find('[data-slot="final-at"]').exists()).toBe(true))
+
+    getBatch.mockClear().mockImplementation(() => new Promise(() => undefined))
+    checkProof.mockClear().mockImplementation(() => new Promise(() => undefined))
+    for (frontier = 1001; frontier < 1004; frontier++) {
+      await vi.advanceTimersByTimeAsync(TICK)
+      await flushPromises()
+    }
+    expect(getBatch).toHaveBeenCalledTimes(1)
+    expect(checkProof).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('an error of the last read', () => {
+  const never = () => new Promise<never>(() => undefined)
+
+  it('goes with the outbox message it was about', async () => {
+    node()
+    const checkProof = vi.fn().mockRejectedValueOnce(new Error('no answer')).mockImplementation(never)
+    vi.spyOn(WithdrawalReadService, 'getInstance').mockReturnValue({ checkProof } as never)
+    const { wrapper, router } = await mountPage(`/outbox/${'01'.repeat(32)}`, [{ path: '/outbox/:outboxId', component: OutboxDetail }])
+    open.push(wrapper)
+    await vi.waitFor(() => expect(wrapper.text()).toContain('no answer'))
+    await router.push(`/outbox/${'02'.repeat(32)}`)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('no answer')
+  })
+
+  it('gives way to an error of another kind', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    frontier = 9640
+    node()
+    useRecordedGateway([], outboxSettlement())
+    const id = result<{ outboxId: string }>('outbox getOutboxProof 0').outboxId
+    const service = new WithdrawalReadService({ gateway: gatewayService, reads: {} as never })
+    vi.spyOn(service, 'withdrawalState').mockResolvedValue('awaitingFinality')
+    vi.spyOn(WithdrawalReadService, 'getInstance').mockReturnValue(service)
+    const w = await mountAt(`/outbox/${id}`, [{ path: '/outbox/:outboxId', component: OutboxDetail }])
+    await vi.waitFor(() => expect(w.find('[data-slot="final-at"]').exists()).toBe(true))
+    const checkProof = vi.spyOn(service, 'checkProof')
+    for (const [error, other] of [[new DomainInconsistentError('the roots differ', -32003), 'no answer'], [new Error('no answer'), 'the roots differ']] as const) {
+      checkProof.mockRejectedValue(error)
+      frontier++
+      await vi.advanceTimersByTimeAsync(TICK)
+      await vi.waitFor(() => expect(w.text()).toContain(error.message))
+      expect(w.text()).not.toContain(other)
+    }
+  })
+
+  it('goes with the batch it was about', async () => {
+    const getBatch = vi.fn().mockRejectedValueOnce(new Error('no answer'))
+    node(getBatch)
+    const batchId = ref(5n)
+    const batch = useBatch(ref(1), batchId)
+    await batch.load()
+    expect(batch.error.value).toBe('no answer')
+    getBatch.mockImplementation(never)
+    batchId.value = 6n
+    void batch.load()
+    expect(batch.error.value).toBeNull()
   })
 })
 
@@ -195,7 +312,7 @@ describe('FinalAt', () => {
     return { w, atFirst, momentum }
   }
 
-  it('counts down from the first answer of the node, then leaves the height and calls once for a new read', async () => {
+  it('counts down from the first answer of the node, then leaves the height and calls for a new read with each momentum', async () => {
     const { w, atFirst, momentum } = await show()
     expect(atFirst).not.toContain('momentums')
     expect(w.text()).toContain('in 3 momentums, about 1 min')
@@ -203,14 +320,38 @@ describe('FinalAt', () => {
     expect(await momentum()).toContain('in 1 momentums')
     expect(reached).not.toHaveBeenCalled()
     expect(await momentum()).toBe('Final at momentum 1003')
-    expect(await momentum()).toBe('Final at momentum 1003')
     expect(reached).toHaveBeenCalledTimes(1)
+    expect(await momentum()).toBe('Final at momentum 1003')
+    expect(reached).toHaveBeenCalledTimes(2)
+    // No momentum, no read.
+    await momentum(frontier)
+    expect(reached).toHaveBeenCalledTimes(2)
   })
 
   it('calls for a new read when the height is passed already', async () => {
     frontier = 1010
     const { w } = await show()
     expect(w.text()).not.toContain('momentums')
+    expect(reached).toHaveBeenCalledTimes(1)
+  })
+
+  it('tells the time after it appeared while the console was changing to another network', async () => {
+    useNetwork().nodeChainId.value = 1
+    useNetwork().isChecking.value = true
+    const { w } = await show()
+    expect(w.text()).toBe('Final at momentum 1003')
+    useNetwork().nodeChainId.value = 69
+    useNetwork().isChecking.value = false
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.text()).toContain('in 3 momentums')
+  })
+
+  it('calls at once when it appears on a page that knows the frontier', () => {
+    node()
+    reached.mockClear()
+    useNetwork().currentMomentum.value = 1010
+    useNetwork().nodeChainId.value = 69
+    open.push(mount(FinalAt, { props: { height: 1003, onReached: reached } }))
     expect(reached).toHaveBeenCalledTimes(1)
   })
 
@@ -256,9 +397,10 @@ describe('WithdrawalReadService.list', () => {
 
 describe('useFinalizeHeight', () => {
   const run = () => {
+    const domainId = ref(1)
     const batchId = ref(5n)
     const scope = effectScope()
-    return { batchId, scope, height: scope.run(() => useFinalizeHeight(() => 1, () => batchId.value))! }
+    return { domainId, batchId, scope, height: scope.run(() => useFinalizeHeight(() => domainId.value, () => batchId.value))! }
   }
 
   it('asks again with the next momentum after a failed read and after one that finds no batch', async () => {
@@ -294,6 +436,49 @@ describe('useFinalizeHeight', () => {
     batchId.value = 7n
     await flushPromises()
     expect(height.value).toBeNull()
+    scope.stop()
+  })
+
+  it('asks for the batch of the same number in another domain', async () => {
+    node(async (domainId) => ({ finalizeAtHeight: 9000 + domainId }) as never)
+    const { domainId, scope, height } = run()
+    await flushPromises()
+    expect(height.value).toBe(9001)
+    domainId.value = 2
+    await flushPromises()
+    expect(height.value).toBe(9002)
+    scope.stop()
+  })
+
+  it('asks no node of another network, and keeps a height it has', async () => {
+    vi.useFakeTimers()
+    const getBatch = vi.fn().mockRejectedValue(new Error('offline'))
+    node(getBatch)
+    const { scope, height } = run()
+    await vi.advanceTimersByTimeAsync(0)
+    frontier++
+    await vi.advanceTimersByTimeAsync(TICK)
+    expect(getBatch).toHaveBeenCalledTimes(2)
+    getBatch.mockResolvedValue({ finalizeAtHeight: 50 })
+    chainIdentifier = 1
+    for (let i = 0; i < 2; i++) {
+      frontier++
+      await vi.advanceTimersByTimeAsync(TICK)
+    }
+    expect(getBatch).toHaveBeenCalledTimes(2)
+    expect(height.value).toBeNull()
+
+    chainIdentifier = 69
+    getBatch.mockResolvedValue({ finalizeAtHeight: 9640 })
+    for (let i = 0; i < 2; i++) {
+      frontier++
+      await vi.advanceTimersByTimeAsync(TICK)
+    }
+    expect(height.value).toBe(9640)
+    chainIdentifier = 1
+    frontier++
+    await vi.advanceTimersByTimeAsync(TICK)
+    expect(height.value).toBe(9640)
     scope.stop()
   })
 })

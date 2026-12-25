@@ -28,6 +28,12 @@ const error = ref<string | null>(null)
 let requestId = 0
 let loaded: string | null = null
 
+function clearErrors() {
+  proofError.value = null
+  inconsistent.value = null
+  error.value = null
+}
+
 async function load() {
   if (!valid.value) return
   const id = ++requestId
@@ -35,12 +41,12 @@ async function load() {
   if (target !== loaded) {
     result.value = null
     state.value = null
+    clearErrors()
     loaded = target
   }
   isLoading.value = true
-  proofError.value = null
-  inconsistent.value = null
-  error.value = null
+  // What the last read said stays until this one ends: a screen reader
+  // would read an alert that goes and comes back again each time.
   try {
     const service = WithdrawalReadService.getInstance()
     const checked = await service.checkProof(target)
@@ -49,8 +55,10 @@ async function load() {
     const next = checked.checked ? await service.withdrawalState(checked.proof) : null
     if (id !== requestId) return
     state.value = next
+    clearErrors()
   } catch (err) {
     if (id !== requestId) return
+    clearErrors()
     if (err instanceof OutboxProofError || isFailedCheck(err)) {
       proofError.value = err.message
       result.value = null
@@ -161,7 +169,7 @@ const head = useLiveHead(headDomain, load)
               :domain-id="proof.domainId"
               :batch-id="proof.batchId"
               class="block text-sm text-muted-foreground"
-              @reached="load"
+              @reached="isLoading || load()"
             />
           </DescriptionItem>
           <DescriptionItem label="Kind">{{ proof.message.kind }}</DescriptionItem>

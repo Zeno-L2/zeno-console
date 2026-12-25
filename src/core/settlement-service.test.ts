@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Hash } from 'znn-typescript-sdk'
 import { fakeZenonService, fixture } from '../../test/rpc-fixture'
 import { BATCH_U64_FIELDS, SettlementService } from './settlement-service'
@@ -27,6 +27,13 @@ describe('SettlementService', () => {
     expect(periphery?.fallbackDelay).toBe(60)
     expect((await settlement.getExecutorSet()).list[0].pillarName).toBe('pillar-one')
     expect((await settlement.getFeeInfo()).totalFeesCollected).toBe(1000n)
+  })
+
+  it('reads the names of all active pillars in one page of the node', async () => {
+    const getAll = vi.fn(async () => ({ count: 2, list: [{ name: 'one' }, { name: 'two' }] }))
+    const service = { ensureInitialized: async () => undefined, getZenon: () => ({ embedded: { pillar: { getAll } } }) as never }
+    expect(await new SettlementService(service).getActivePillars()).toEqual(new Set(['one', 'two']))
+    expect(getAll).toHaveBeenCalledWith(0, 1024)
   })
 
   it('returns null prices before the first SetPeripheryConfig', async () => {

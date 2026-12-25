@@ -154,7 +154,7 @@ const roots = computed(() => {
           </DescriptionItem>
           <DescriptionItem :label="l1.isFinalized ? 'Finalized at' : 'Finalizes at'">
             <span v-if="l1.isFinalized" class="font-mono tabular-nums">{{ l1.finalizeAtHeight }}</span>
-            <FinalAt v-else plain :height="l1.finalizeAtHeight" @reached="batch.load" />
+            <FinalAt v-else plain :height="l1.finalizeAtHeight" @reached="batch.isLoading.value || batch.load()" />
           </DescriptionItem>
         </CardContent>
       </Card>
