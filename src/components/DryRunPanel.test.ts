@@ -227,4 +227,37 @@ describe('DryRunPanel', () => {
     expect(w.text()).toContain('SUCCESS')
     expect(w.text()).toContain('zeno-exec 1.0.0 (abcdef012345)')
   })
+
+  it('lists what a step would pay out, and the deposit a failed one gives back', async () => {
+    const to = 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp'
+    const message = { outboxId: null, sourceContract: CONTRACT, inputIndex: 3, outboxIndex: 0, targetContract: null, payload: '', kind: 'L1_WITHDRAWAL', recipient: to }
+    const other = '00'.repeat(22) + '00112233445566778899'
+    const deploy = ok(receipt(), { contractId: CONTRACT })
+    const answers = [
+      [deploy],
+      [
+        deploy,
+        ok(receipt()),
+        ok(receipt({ outbox: [{ ...message, assetId: ZNN_ASSET, amount: '250000000' }, { ...message, kind: 'L1_BURN', recipient: null, assetId: ZNN_ASSET, amount: '7' }, { ...message, assetId: other, amount: '1500000' }] })),
+        ok(receipt({ status: 'REVERT', abortCode: 2, outbox: [{ ...message, assetId: ZNN_ASSET, amount: '300000000' }] })),
+      ],
+    ]
+    let posts = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        Response.json(url.endsWith('/v1/version') ? { version: '1.0.0', revision: 'abcdef0123456789', modified: false } : { results: answers[posts++] })
+      )
+    )
+    const w = render({ iface: null })
+    await click(w, 'Add call')
+    await click(w, 'Add call')
+    await click(w, 'Run')
+    await vi.waitFor(() => expect(w.findAll('[data-slot="dry-run-row"]')).toHaveLength(4))
+    const lists = w.findAll('[data-slot="dry-run-row"]').map((r) => r.findAll('[data-slot="dry-run-withdrawals"] p').slice(1).map((p) => p.text()))
+    expect(lists.map((l) => l.length)).toEqual([0, 0, 2, 1])
+    expect(lists[2][0]).toMatch(/^2\.5\s*ZNN\s*to z1qxem/)
+    expect(lists[2][1]).toMatch(/^1500000 base units of\s*zts1.*to z1qxem/)
+    expect(lists[3][0]).toMatch(/^3\s*ZNN/)
+  })
 })

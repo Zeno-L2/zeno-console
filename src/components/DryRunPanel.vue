@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, toRef } from 'vue'
 import {
+  Address,
   Alert,
   AlertDescription,
   AlertTitle,
+  Amount,
   Badge,
   Button,
   Card,
@@ -25,7 +27,7 @@ import {
 } from 'nom-ui-vue'
 import type { ContractInterface } from 'zeno-client'
 import { EventList } from '@/components'
-import { formatValue, useSettings } from '@/core'
+import { describeAsset, formatValue, useSettings } from '@/core'
 import { TriangleAlertIcon, Trash2Icon } from '@lucide/vue'
 import PayloadForm from '@/components/PayloadForm.vue'
 import { MAX_DRY_RUN_STEPS, useDryRun } from '@/core/composables/useDryRun'
@@ -253,6 +255,21 @@ function onRun() {
             {{ row.details.decodeError }}
           </p>
           <EventList :events="row.details.events" />
+          <div v-if="row.withdrawals.length > 0" class="space-y-2" data-slot="dry-run-withdrawals">
+            <p class="text-ledger text-muted-foreground">Withdrawals to L1</p>
+            <p
+              v-for="(x, j) in row.withdrawals.map((m) => ({ ...describeAsset(m.assetId ?? '', m.amount), to: m.recipient }))"
+              :key="j"
+              class="flex flex-wrap items-center gap-2 text-sm"
+            >
+              <Amount v-if="x.symbol" :value="x.value" :symbol="x.symbol" trailing-zeros="hide" />
+              <template v-else>
+                <span class="font-mono tabular-nums">{{ x.value }}</span> base units of
+                <Address :address="x.zts" :copy="false" />
+              </template>
+              to <Address v-if="x.to" :address="x.to" :copy="false" />
+            </p>
+          </div>
         </template>
       </div>
     </CardContent>

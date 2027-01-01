@@ -15,7 +15,7 @@ import {
   runnerVersion,
   toSimulateResult,
 } from '../local-runner'
-import type { RunnerCommand, RunnerResult, RunnerVersion } from '../local-runner'
+import type { RunnerCommand, RunnerOutbox, RunnerResult, RunnerVersion } from '../local-runner'
 
 export const DRY_RUN_STORAGE_BYTES = 65536
 /** 0x00 then 19 bytes of 0x01: a user address that is not zero. */
@@ -40,6 +40,8 @@ export interface DryRunStep {
 export interface DryRunRow {
   label: string
   details: ReceiptDetails | null
+  /** What the step would pay out on L1, a returned deposit included. */
+  withdrawals: RunnerOutbox[]
   error: string | null
 }
 
@@ -286,10 +288,11 @@ function rowOf(
   payload?: string
 ): DryRunRow {
   if (!result.ok)
-    return { label, details: null, error: `${result.error.kind}: ${result.error.message}` }
+    return { label, details: null, withdrawals: [], error: `${result.error.kind}: ${result.error.message}` }
   return {
     label,
     details: describeSimulation(toSimulateResult(result.receipt), ifc, payload),
+    withdrawals: result.receipt.outbox.filter((m) => m.kind === 'L1_WITHDRAWAL'),
     error: null,
   }
 }
