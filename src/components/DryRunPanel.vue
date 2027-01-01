@@ -75,6 +75,15 @@ function onRun() {
         </FieldDescription>
       </Field>
 
+      <Field>
+        <FieldLabel for="dry-run-plasma">Plasma limit (L2 gas)</FieldLabel>
+        <Input id="dry-run-plasma" v-model="dry.plasmaLimit.value" numeric />
+        <FieldDescription v-if="dry.plasmaProblem.value" class="text-destructive">
+          {{ dry.plasmaProblem.value }}
+        </FieldDescription>
+        <FieldDescription v-else>The most that each deposit and call below may use.</FieldDescription>
+      </Field>
+
       <div
         v-for="step in dry.steps.value"
         :key="step.id"

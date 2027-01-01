@@ -151,6 +151,32 @@ describe('DryRunPanel', () => {
     expect(w.text()).toContain('Enter the deposit in base units')
   })
 
+  it('runs the steps with the plasma limit that is typed, and says what is wrong with one', async () => {
+    const posts: { commands: { plasmaLimit?: number }[] }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/v1/version')) return Response.json({ version: '1.0.0', revision: 'abcdef0123456789', modified: false })
+        posts.push(JSON.parse(init?.body as string))
+        const deploy = ok(receipt(), { contractId: CONTRACT })
+        const spent = ok(receipt({ status: 'OUT_OF_GAS', gasUsed: 20_000_000 }))
+        return Response.json({ results: posts.length === 1 ? [deploy] : [deploy, ok(receipt()), spent] })
+      })
+    )
+    const w = render({ iface: null })
+    const limit = w.find('#dry-run-plasma')
+    expect((limit.element as HTMLInputElement).value).toBe('10000000')
+    await click(w, 'Add call')
+    await limit.setValue('200000000')
+    expect(w.text()).toContain('The plasma limit is above MaxInputGas 100000000.')
+    await limit.setValue('20000000')
+    expect(w.text()).not.toContain('MaxInputGas')
+    await click(w, 'Run')
+    await vi.waitFor(() => expect(w.findAll('[data-slot="dry-run-row"]')).toHaveLength(3))
+    expect(posts[1].commands[2].plasmaLimit).toBe(20_000_000)
+    expect(w.findAll('[data-slot="dry-run-row"]')[2].text()).toContain('with a higher plasma limit')
+  })
+
   it('gives each call step its own argument ids', async () => {
     const w = render()
     await click(w, 'Add call')

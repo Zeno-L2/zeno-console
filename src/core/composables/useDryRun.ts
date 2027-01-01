@@ -1,10 +1,11 @@
-import { ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import type { Ref, ShallowRef } from 'vue'
 import { TokenStandard, ZNN_ZTS, settlement } from 'znn-typescript-sdk'
 import { prepareCall } from 'zeno-client'
 import type { ContractInterface } from 'zeno-client'
 import { describeSimulation } from '../receipt'
 import { parseArgs } from '../arg-parser'
+import { DEFAULT_PLASMA_LIMIT } from './useContractCall'
 import { useSettings } from './useSettings'
 import type { ReceiptDetails } from '../receipt'
 import {
@@ -57,6 +58,8 @@ export function useDryRun(
 ) {
   const { settings } = useSettings()
   const steps = ref<DryRunStep[]>([])
+  /** What each deposit and call may use. Without one zeno-exec takes its own default. */
+  const plasmaLimit = ref(DEFAULT_PLASMA_LIMIT)
   // shallow: ReceiptDetails holds recursive Value types that deep ref unwrapping cannot type
   const rows: ShallowRef<DryRunRow[]> = shallowRef([])
   const isRunning = ref(false)
@@ -134,6 +137,13 @@ export function useDryRun(
     return { hex: text.replace(/^0x/i, '').toLowerCase(), problem: null }
   }
 
+  /** Why the plasma limit cannot be used, or null. zeno-exec refuses one above MaxInputGas. */
+  const plasmaProblem = computed(() => {
+    const text = plasmaLimit.value.trim()
+    if (!WHOLE.test(text)) return 'Enter the plasma limit as a whole number.'
+    return BigInt(text) > settlement.MaxInputGas ? `The plasma limit is above MaxInputGas ${settlement.MaxInputGas}.` : null
+  })
+
   function stepProblem(step: DryRunStep): string | null {
     if (assetIdOf(step.token) === null)
       return 'Enter a token standard, for example zts1znnxxxxxxxxxxxxx9z4ulx.'
@@ -162,6 +172,11 @@ export function useDryRun(
     }
     // Edits made while the run is in flight do not reach the commands.
     const planned = steps.value.map((s) => ({ ...s, argTexts: [...s.argTexts] }))
+    if (plasmaProblem.value) {
+      error.value = plasmaProblem.value
+      return
+    }
+    const limit = Number(plasmaLimit.value.trim())
     for (const [i, step] of planned.entries()) {
       const problem = stepProblem(step)
       if (problem) {
@@ -208,6 +223,7 @@ export function useDryRun(
             contractId,
             asset,
             amount: amount.toString(),
+            plasmaLimit: limit,
           })
           labels.push('Deposit')
           payloads.push(undefined)
@@ -219,6 +235,7 @@ export function useDryRun(
           sender: DRY_RUN_SENDER,
           contractId,
           payload,
+          plasmaLimit: limit,
           ...(amount > 0n ? { deposit: { asset, amount: amount.toString() } } : {}),
         })
         labels.push(ifc ? `Call ${step.method}` : 'Call (raw payload)')
@@ -244,6 +261,8 @@ export function useDryRun(
 
   return {
     steps,
+    plasmaLimit,
+    plasmaProblem,
     rows,
     isRunning,
     error,
