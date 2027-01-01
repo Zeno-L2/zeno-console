@@ -142,6 +142,7 @@ It runs your module on your own computer and shows the result. Nothing is sent, 
 - It runs in `zeno-exec serve`, a local tool. When the runner does not answer, the panel shows the command that starts it.
 - It sends the deploy twice. The first request learns the contract id, and the second replays the deploy, buys 65,536 bytes of storage and runs your steps. Each request starts from empty state, so nothing carries over between runs.
 - Amounts are in base units. Add Deposit and Call steps, then press Run.
+- The plasma limit counts for each step. One run has 200,000,000 in all, and the runner refuses a step whose limit is above what is left.
 - It deploys as immutable from a fixed test sender.
 
 Start the runner with `zeno-exec serve`. It prints a line with `listen` and `token`. Paste the token into Session token on the panel; each start prints a new one. It listens on `127.0.0.1:8547` and accepts pages from `localhost` and `127.0.0.1`. For a console served from another origin, add the origin:

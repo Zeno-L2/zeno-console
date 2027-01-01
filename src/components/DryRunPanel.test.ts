@@ -164,6 +164,8 @@ describe('DryRunPanel', () => {
       })
     )
     const w = render({ iface: null })
+    expect(w.find('label[for="dry-run-plasma"]').text()).toBe('Plasma limit (L2 gas)')
+    expect(w.text()).toContain('One run has 200,000,000 in all')
     const limit = w.find('#dry-run-plasma')
     expect((limit.element as HTMLInputElement).value).toBe('10000000')
     await click(w, 'Add call')
@@ -228,9 +230,10 @@ describe('DryRunPanel', () => {
     expect(w.text()).toContain('zeno-exec 1.0.0 (abcdef012345)')
   })
 
-  it('lists what a step would pay out, and the deposit a failed one gives back', async () => {
+  it('lists what a step would pay out, and apart from it the deposit that comes back', async () => {
     const to = 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp'
     const message = { outboxId: null, sourceContract: CONTRACT, inputIndex: 3, outboxIndex: 0, targetContract: null, payload: '', kind: 'L1_WITHDRAWAL', recipient: to }
+    const refund = { ...message, sourceContract: '00'.repeat(32), recipient: 'z1qqqszqgpqyqszqgpqyqszqgpqyqszqgpd6w0ct' }
     const other = '00'.repeat(22) + '00112233445566778899'
     const deploy = ok(receipt(), { contractId: CONTRACT })
     const answers = [
@@ -238,8 +241,18 @@ describe('DryRunPanel', () => {
       [
         deploy,
         ok(receipt()),
-        ok(receipt({ outbox: [{ ...message, assetId: ZNN_ASSET, amount: '250000000' }, { ...message, kind: 'L1_BURN', recipient: null, assetId: ZNN_ASSET, amount: '7' }, { ...message, assetId: other, amount: '1500000' }] })),
-        ok(receipt({ status: 'REVERT', abortCode: 2, outbox: [{ ...message, assetId: ZNN_ASSET, amount: '300000000' }] })),
+        ok(
+          receipt({
+            outbox: [
+              { ...message, assetId: ZNN_ASSET, amount: '250000000' },
+              { ...message, kind: 'L1_BURN', recipient: null, assetId: ZNN_ASSET, amount: '7' },
+              { ...message, kind: 'L2_DELIVERY', recipient: null, assetId: null, amount: null },
+              { ...message, assetId: other, amount: '1500000' },
+              { ...refund, assetId: ZNN_ASSET, amount: '100000000' },
+            ],
+          })
+        ),
+        ok(receipt({ status: 'REVERT', abortCode: 2, outbox: [{ ...refund, assetId: other, amount: '300' }] })),
       ],
     ]
     let posts = 0
@@ -254,10 +267,16 @@ describe('DryRunPanel', () => {
     await click(w, 'Add call')
     await click(w, 'Run')
     await vi.waitFor(() => expect(w.findAll('[data-slot="dry-run-row"]')).toHaveLength(4))
-    const lists = w.findAll('[data-slot="dry-run-row"]').map((r) => r.findAll('[data-slot="dry-run-withdrawals"] p').slice(1).map((p) => p.text()))
-    expect(lists.map((l) => l.length)).toEqual([0, 0, 2, 1])
-    expect(lists[2][0]).toMatch(/^2\.5\s*ZNN\s*to z1qxem/)
-    expect(lists[2][1]).toMatch(/^1500000 base units of\s*zts1.*to z1qxem/)
-    expect(lists[3][0]).toMatch(/^3\s*ZNN/)
+    const lists = (slot: string) => w.findAll('[data-slot="dry-run-row"]').map((r) => r.findAll(`[data-slot="${slot}"] p`).map((p) => p.text()))
+    const paid = lists('dry-run-withdrawals')
+    expect(paid.map((l) => l.length)).toEqual([0, 0, 3, 0])
+    expect(paid[2][0]).toBe('Withdrawals to L1')
+    expect(paid[2][1]).toMatch(/^2\.5\s*ZNN\s*to z1qxem/)
+    expect(paid[2][2]).toMatch(/^1500000 base units of\s*zts1.*to z1qxem/)
+    const returned = lists('dry-run-refunds')
+    expect(returned.map((l) => l.length)).toEqual([0, 0, 2, 2])
+    expect(returned[2][0]).toBe('Deposit returned to the sender')
+    expect(returned[2][1]).toMatch(/^1\s*ZNN$/)
+    expect(returned[3][1]).toMatch(/^300 base units of\s*zts1/)
   })
 })

@@ -136,7 +136,12 @@ function checkResult(result: unknown): RunnerResult {
           Array.isArray(e.topics) &&
           e.topics.every(isString)
       ) ||
-      !receipt.outbox.every((o) => isObject(o) && isIndex(o.inputIndex)) ||
+      !receipt.outbox.every(
+        (o) =>
+          isObject(o) &&
+          isIndex(o.inputIndex) &&
+          (o.kind !== 'L1_WITHDRAWAL' || [o.sourceContract, o.recipient, o.assetId, o.amount].every(isString))
+      ) ||
       (result.contractId !== undefined && typeof result.contractId !== 'string') ||
       !Array.isArray(receipt.stateDiff) ||
       !isString(receipt.contractId) ||

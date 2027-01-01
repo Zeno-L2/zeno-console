@@ -32,6 +32,7 @@ import { TriangleAlertIcon, Trash2Icon } from '@lucide/vue'
 import PayloadForm from '@/components/PayloadForm.vue'
 import { MAX_DRY_RUN_STEPS, useDryRun } from '@/core/composables/useDryRun'
 import { ZENO_EXEC_RELEASES_URL, serveCommand } from '@/core/local-runner'
+import type { RunnerOutbox } from '@/core/local-runner'
 
 const props = defineProps<{
   moduleBytes: Uint8Array
@@ -48,6 +49,9 @@ function onRun() {
   attempted.value = true
   dry.run()
 }
+
+/** A withdrawal as the row shows it. The runner's answer was checked for these fields. */
+const payout = (m: RunnerOutbox) => ({ ...describeAsset(m.assetId as string, m.amount), to: m.recipient as string })
 </script>
 
 <template>
@@ -83,7 +87,10 @@ function onRun() {
         <FieldDescription v-if="dry.plasmaProblem.value" class="text-destructive">
           {{ dry.plasmaProblem.value }}
         </FieldDescription>
-        <FieldDescription v-else>The most that each deposit and call below may use.</FieldDescription>
+        <FieldDescription v-else>
+          The most that each deposit and call below may use. One run has 200,000,000 in all, so a long
+          run may need a lower limit or fewer steps.
+        </FieldDescription>
       </Field>
 
       <div
@@ -258,7 +265,7 @@ function onRun() {
           <div v-if="row.withdrawals.length > 0" class="space-y-2" data-slot="dry-run-withdrawals">
             <p class="text-ledger text-muted-foreground">Withdrawals to L1</p>
             <p
-              v-for="(x, j) in row.withdrawals.map((m) => ({ ...describeAsset(m.assetId ?? '', m.amount), to: m.recipient }))"
+              v-for="(x, j) in row.withdrawals.map(payout)"
               :key="j"
               class="flex flex-wrap items-center gap-2 text-sm"
             >
@@ -267,7 +274,21 @@ function onRun() {
                 <span class="font-mono tabular-nums">{{ x.value }}</span> base units of
                 <Address :address="x.zts" :copy="false" />
               </template>
-              to <Address v-if="x.to" :address="x.to" :copy="false" />
+              to <Address :address="x.to" :copy="false" />
+            </p>
+          </div>
+          <div v-if="row.refunds.length > 0" class="space-y-2" data-slot="dry-run-refunds">
+            <p class="text-ledger text-muted-foreground">Deposit returned to the sender</p>
+            <p
+              v-for="(x, j) in row.refunds.map(payout)"
+              :key="j"
+              class="flex flex-wrap items-center gap-2 text-sm"
+            >
+              <Amount v-if="x.symbol" :value="x.value" :symbol="x.symbol" trailing-zeros="hide" />
+              <template v-else>
+                <span class="font-mono tabular-nums">{{ x.value }}</span> base units of
+                <Address :address="x.zts" :copy="false" />
+              </template>
             </p>
           </div>
         </template>

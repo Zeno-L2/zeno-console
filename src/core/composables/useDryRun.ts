@@ -18,6 +18,8 @@ import {
 import type { RunnerCommand, RunnerOutbox, RunnerResult, RunnerVersion } from '../local-runner'
 
 export const DRY_RUN_STORAGE_BYTES = 65536
+/** The source of a deposit refund, which the runtime sends and no contract. */
+const RUNTIME = '00'.repeat(32)
 /** 0x00 then 19 bytes of 0x01: a user address that is not zero. */
 export const DRY_RUN_SENDER = '00' + '01'.repeat(19)
 /** 64 commands per request, minus the deploy and the storage purchase. */
@@ -40,8 +42,10 @@ export interface DryRunStep {
 export interface DryRunRow {
   label: string
   details: ReceiptDetails | null
-  /** What the step would pay out on L1, a returned deposit included. */
+  /** What the contract would pay out on L1. */
   withdrawals: RunnerOutbox[]
+  /** What the runtime would give back of the step's deposit. */
+  refunds: RunnerOutbox[]
   error: string | null
 }
 
@@ -288,11 +292,13 @@ function rowOf(
   payload?: string
 ): DryRunRow {
   if (!result.ok)
-    return { label, details: null, withdrawals: [], error: `${result.error.kind}: ${result.error.message}` }
+    return { label, details: null, withdrawals: [], refunds: [], error: `${result.error.kind}: ${result.error.message}` }
+  const paid = result.receipt.outbox.filter((m) => m.kind === 'L1_WITHDRAWAL')
   return {
     label,
     details: describeSimulation(toSimulateResult(result.receipt), ifc, payload),
-    withdrawals: result.receipt.outbox.filter((m) => m.kind === 'L1_WITHDRAWAL'),
+    withdrawals: paid.filter((m) => m.sourceContract !== RUNTIME),
+    refunds: paid.filter((m) => m.sourceContract === RUNTIME),
     error: null,
   }
 }
