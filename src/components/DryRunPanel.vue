@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, toRef } from 'vue'
 import {
+  Address,
   Alert,
   AlertDescription,
   AlertTitle,
+  Amount,
   Badge,
   Button,
   Card,
@@ -25,11 +27,12 @@ import {
 } from 'nom-ui-vue'
 import type { ContractInterface } from 'zeno-client'
 import { EventList } from '@/components'
-import { formatValue, useSettings } from '@/core'
+import { describeAsset, formatValue, useSettings } from '@/core'
 import { TriangleAlertIcon, Trash2Icon } from '@lucide/vue'
 import PayloadForm from '@/components/PayloadForm.vue'
 import { MAX_DRY_RUN_STEPS, useDryRun } from '@/core/composables/useDryRun'
 import { ZENO_EXEC_RELEASES_URL, serveCommand } from '@/core/local-runner'
+import type { RunnerOutbox } from '@/core/local-runner'
 
 const props = defineProps<{
   moduleBytes: Uint8Array
@@ -46,6 +49,9 @@ function onRun() {
   attempted.value = true
   dry.run()
 }
+
+/** A withdrawal as the row shows it. The runner's answer was checked for these fields. */
+const payout = (m: RunnerOutbox) => ({ ...describeAsset(m.assetId as string, m.amount), to: m.recipient as string })
 </script>
 
 <template>
@@ -72,6 +78,18 @@ function onRun() {
         />
         <FieldDescription>
           zeno-exec serve prints it when it starts, as "token". Each start prints a new one.
+        </FieldDescription>
+      </Field>
+
+      <Field>
+        <FieldLabel for="dry-run-plasma">Plasma limit (L2 gas)</FieldLabel>
+        <Input id="dry-run-plasma" v-model="dry.plasmaLimit.value" numeric />
+        <FieldDescription v-if="dry.plasmaProblem.value" class="text-destructive">
+          {{ dry.plasmaProblem.value }}
+        </FieldDescription>
+        <FieldDescription v-else>
+          The most that each deposit and call below may use. One run has 200,000,000 in all, so a long
+          run may need a lower limit or fewer steps.
         </FieldDescription>
       </Field>
 
@@ -244,6 +262,35 @@ function onRun() {
             {{ row.details.decodeError }}
           </p>
           <EventList :events="row.details.events" />
+          <div v-if="row.withdrawals.length > 0" class="space-y-2" data-slot="dry-run-withdrawals">
+            <p class="text-ledger text-muted-foreground">Withdrawals to L1</p>
+            <p
+              v-for="(x, j) in row.withdrawals.map(payout)"
+              :key="j"
+              class="flex flex-wrap items-center gap-2 text-sm"
+            >
+              <Amount v-if="x.symbol" :value="x.value" :symbol="x.symbol" trailing-zeros="hide" />
+              <template v-else>
+                <span class="font-mono tabular-nums">{{ x.value }}</span> base units of
+                <Address :address="x.zts" :copy="false" />
+              </template>
+              to <Address :address="x.to" :copy="false" />
+            </p>
+          </div>
+          <div v-if="row.refunds.length > 0" class="space-y-2" data-slot="dry-run-refunds">
+            <p class="text-ledger text-muted-foreground">Deposit returned to the sender</p>
+            <p
+              v-for="(x, j) in row.refunds.map(payout)"
+              :key="j"
+              class="flex flex-wrap items-center gap-2 text-sm"
+            >
+              <Amount v-if="x.symbol" :value="x.value" :symbol="x.symbol" trailing-zeros="hide" />
+              <template v-else>
+                <span class="font-mono tabular-nums">{{ x.value }}</span> base units of
+                <Address :address="x.zts" :copy="false" />
+              </template>
+            </p>
+          </div>
         </template>
       </div>
     </CardContent>

@@ -130,6 +130,7 @@ describe('useDryRun', () => {
       contractId: CONTRACT,
       asset: ZNN_ASSET,
       amount: '1000',
+      plasmaLimit: 10_000_000,
     })
     expect(call).toEqual({
       op: 'call',
@@ -140,6 +141,7 @@ describe('useDryRun', () => {
         ZNN_ASSET +
         BigInt(400).toString(16).padStart(64, '0') +
         Buffer.from(Address.parse(RECIPIENT).getBytes()).toString('hex'),
+      plasmaLimit: 10_000_000,
     })
     expect(run.rows.value.map((r) => r.label)).toEqual([
       'Deploy',
@@ -223,6 +225,36 @@ describe('useDryRun', () => {
     expect(run.error.value).toBe(
       'Step 1: Enter the deposit in base units, a whole number above zero.'
     )
+  })
+
+  it('gives each deposit and call the plasma limit as it was at the click', async () => {
+    let release!: (value: unknown[]) => void
+    const first = new Promise<unknown[]>((resolve) => (release = resolve))
+    const { posts } = stubRunner([first, Promise.resolve([deployOk, ok(receipt()), ok(receipt()), ok(receipt())])])
+    const { run } = make(null)
+    run.addStep('deposit')
+    run.steps.value[0].amount = '1000'
+    run.addStep('call')
+    run.plasmaLimit.value = ' 100000000 '
+    const running = run.run()
+    await vi.waitFor(() => expect(posts).toHaveLength(1))
+    run.plasmaLimit.value = '5'
+    release([deployOk])
+    await running
+    expect(posts[1].commands.map((c) => c.plasmaLimit)).toEqual([undefined, undefined, 100_000_000, 100_000_000])
+  })
+
+  it.each([
+    ['', 'Enter the plasma limit as a whole number.'],
+    ['1.5', 'Enter the plasma limit as a whole number.'],
+    ['100000001', 'The plasma limit is above MaxInputGas 100000000.'],
+  ])('sends nothing with the plasma limit %j', async (text, problem) => {
+    const { fn } = stubRunner([])
+    const { run } = make()
+    run.plasmaLimit.value = text
+    await run.run()
+    expect(fn).not.toHaveBeenCalled()
+    expect(run.error.value).toBe(problem)
   })
 
   it('sends a raw payload in lowercase hex when there is no interface', async () => {

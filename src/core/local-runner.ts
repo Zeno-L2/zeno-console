@@ -7,12 +7,13 @@ export const ZENO_EXEC_RELEASES_URL = 'https://github.com/Zeno-L2/zeno-executor/
 export type RunnerCommand =
   | { op: 'deploy'; sender: string; module: string; metadata: 'immutable' }
   | { op: 'buyStorage'; sender: string; contractId: string; bytes: number }
-  | { op: 'deposit'; sender: string; contractId: string; asset: string; amount: string }
+  | { op: 'deposit'; sender: string; contractId: string; asset: string; amount: string; plasmaLimit: number }
   | {
       op: 'call'
       sender: string
       contractId: string
       payload: string
+      plasmaLimit: number
       deposit?: { asset: string; amount: string }
     }
 
@@ -135,7 +136,12 @@ function checkResult(result: unknown): RunnerResult {
           Array.isArray(e.topics) &&
           e.topics.every(isString)
       ) ||
-      !receipt.outbox.every((o) => isObject(o) && isIndex(o.inputIndex)) ||
+      !receipt.outbox.every(
+        (o) =>
+          isObject(o) &&
+          isIndex(o.inputIndex) &&
+          (o.kind !== 'L1_WITHDRAWAL' || [o.sourceContract, o.recipient, o.assetId, o.amount].every(isString))
+      ) ||
       (result.contractId !== undefined && typeof result.contractId !== 'string') ||
       !Array.isArray(receipt.stateDiff) ||
       !isString(receipt.contractId) ||

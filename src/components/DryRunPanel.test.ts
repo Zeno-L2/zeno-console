@@ -151,6 +151,34 @@ describe('DryRunPanel', () => {
     expect(w.text()).toContain('Enter the deposit in base units')
   })
 
+  it('runs the steps with the plasma limit that is typed, and says what is wrong with one', async () => {
+    const posts: { commands: { plasmaLimit?: number }[] }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/v1/version')) return Response.json({ version: '1.0.0', revision: 'abcdef0123456789', modified: false })
+        posts.push(JSON.parse(init?.body as string))
+        const deploy = ok(receipt(), { contractId: CONTRACT })
+        const spent = ok(receipt({ status: 'OUT_OF_GAS', gasUsed: 20_000_000 }))
+        return Response.json({ results: posts.length === 1 ? [deploy] : [deploy, ok(receipt()), spent] })
+      })
+    )
+    const w = render({ iface: null })
+    expect(w.find('label[for="dry-run-plasma"]').text()).toBe('Plasma limit (L2 gas)')
+    expect(w.text()).toContain('One run has 200,000,000 in all')
+    const limit = w.find('#dry-run-plasma')
+    expect((limit.element as HTMLInputElement).value).toBe('10000000')
+    await click(w, 'Add call')
+    await limit.setValue('200000000')
+    expect(w.text()).toContain('The plasma limit is above MaxInputGas 100000000.')
+    await limit.setValue('20000000')
+    expect(w.text()).not.toContain('MaxInputGas')
+    await click(w, 'Run')
+    await vi.waitFor(() => expect(w.findAll('[data-slot="dry-run-row"]')).toHaveLength(3))
+    expect(posts[1].commands[2].plasmaLimit).toBe(20_000_000)
+    expect(w.findAll('[data-slot="dry-run-row"]')[2].text()).toContain('with a higher plasma limit')
+  })
+
   it('gives each call step its own argument ids', async () => {
     const w = render()
     await click(w, 'Add call')
@@ -200,5 +228,55 @@ describe('DryRunPanel', () => {
     expect(w.text()).toContain('Deposit')
     expect(w.text()).toContain('SUCCESS')
     expect(w.text()).toContain('zeno-exec 1.0.0 (abcdef012345)')
+  })
+
+  it('lists what a step would pay out, and apart from it the deposit that comes back', async () => {
+    const to = 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp'
+    const message = { outboxId: null, sourceContract: CONTRACT, inputIndex: 3, outboxIndex: 0, targetContract: null, payload: '', kind: 'L1_WITHDRAWAL', recipient: to }
+    const refund = { ...message, sourceContract: '00'.repeat(32), recipient: 'z1qqqszqgpqyqszqgpqyqszqgpqyqszqgpd6w0ct' }
+    const other = '00'.repeat(22) + '00112233445566778899'
+    const deploy = ok(receipt(), { contractId: CONTRACT })
+    const answers = [
+      [deploy],
+      [
+        deploy,
+        ok(receipt()),
+        ok(
+          receipt({
+            outbox: [
+              { ...message, assetId: ZNN_ASSET, amount: '250000000' },
+              { ...message, kind: 'L1_BURN', recipient: null, assetId: ZNN_ASSET, amount: '7' },
+              { ...message, kind: 'L2_DELIVERY', recipient: null, assetId: null, amount: null },
+              { ...message, assetId: other, amount: '1500000' },
+              { ...refund, assetId: ZNN_ASSET, amount: '100000000' },
+            ],
+          })
+        ),
+        ok(receipt({ status: 'REVERT', abortCode: 2, outbox: [{ ...refund, assetId: other, amount: '300' }] })),
+      ],
+    ]
+    let posts = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        Response.json(url.endsWith('/v1/version') ? { version: '1.0.0', revision: 'abcdef0123456789', modified: false } : { results: answers[posts++] })
+      )
+    )
+    const w = render({ iface: null })
+    await click(w, 'Add call')
+    await click(w, 'Add call')
+    await click(w, 'Run')
+    await vi.waitFor(() => expect(w.findAll('[data-slot="dry-run-row"]')).toHaveLength(4))
+    const lists = (slot: string) => w.findAll('[data-slot="dry-run-row"]').map((r) => r.findAll(`[data-slot="${slot}"] p`).map((p) => p.text()))
+    const paid = lists('dry-run-withdrawals')
+    expect(paid.map((l) => l.length)).toEqual([0, 0, 3, 0])
+    expect(paid[2][0]).toBe('Withdrawals to L1')
+    expect(paid[2][1]).toMatch(/^2\.5\s*ZNN\s*to z1qxem/)
+    expect(paid[2][2]).toMatch(/^1500000 base units of\s*zts1.*to z1qxem/)
+    const returned = lists('dry-run-refunds')
+    expect(returned.map((l) => l.length)).toEqual([0, 0, 2, 2])
+    expect(returned[2][0]).toBe('Deposit returned to the sender')
+    expect(returned[2][1]).toMatch(/^1\s*ZNN$/)
+    expect(returned[3][1]).toMatch(/^300 base units of\s*zts1/)
   })
 })

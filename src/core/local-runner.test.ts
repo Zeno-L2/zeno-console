@@ -253,6 +253,17 @@ describe('result shape', () => {
     await reject({ ok: true, receipt: { ...receipt(), outbox: [{}] } })
   })
 
+  it('rejects a withdrawal without its source, recipient, asset or amount, and takes another kind without them', async () => {
+    const item = { inputIndex: 1, kind: 'L1_WITHDRAWAL', sourceContract: '11'.repeat(32), recipient: 'z1', assetId: '22'.repeat(32), amount: '5' }
+    for (const field of ['sourceContract', 'recipient', 'assetId', 'amount']) {
+      for (const value of [null, undefined, 5]) await reject({ ok: true, receipt: { ...receipt(), outbox: [{ ...item, [field]: value }] } })
+    }
+    for (const good of [item, { inputIndex: 1, kind: 'L1_BURN', recipient: null, assetId: '22'.repeat(32), amount: '5' }]) {
+      stubFetch(json({ results: [{ ok: true, receipt: { ...receipt(), outbox: [good] } }] }))
+      await expect(runCommands('http://127.0.0.1:8547', '', [deploy])).resolves.toHaveLength(1)
+    }
+  })
+
   it('rejects a gas, abort code, outbox or contract id of the wrong type', async () => {
     await reject({ ok: true, receipt: { ...receipt(), gasUsed: '1' } })
     await reject({ ok: true, receipt: { ...receipt(), abortCode: null } })
